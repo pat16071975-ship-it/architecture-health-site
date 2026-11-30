@@ -511,6 +511,42 @@ function Assert-MigrationPair($old,$new,[string]$bundle){
     $new.manifest.bundle_commit -cne $bundle -or
     $bundle -ceq $old.manifest.bundle_commit){throw 'NEW_PACKAGE_NOT_PINNED'}
 }
+
+# A migration marker is NOT an ordinary installation marker. Verify complete
+# provenance tuple, exact fields/types and ACL before commit, recover or rollback.
+function Assert-MigrationMarker([string]$path,$old,$new){
+ $null=Assert-Ordinary $path $false
+ Assert-ProtectedAcl $path $false $false
+ try{$m=Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop}
+ catch{throw 'MIGRATION_MARKER_CORRUPT'}
+ if($null -eq $m -or $m -isnot [pscustomobject]){throw 'MIGRATION_MARKER_CORRUPT'}
+ $required=@('source_commit','package_sha256','service','source_only',
+  'sql_provisioned','tunnel_key_provisioned','migrated_from_sha256','backup_directory')
+ $names=@($m.PSObject.Properties | ForEach-Object {$_.Name})
+ if($names.Count -ne $required.Count){throw 'MIGRATION_MARKER_FIELDS'}
+ foreach($name in $names){
+  if($name -cnotin $required){throw 'MIGRATION_MARKER_FIELDS'}
+ }
+ if($m.source_commit -cne $baseline -or $m.package_sha256 -cne $new.sha -or
+    $m.service -cne $serviceName -or $m.migrated_from_sha256 -cne $old.sha -or
+    $m.backup_directory -cne [IO.Path]::GetFileName($migrationBackup) -or
+    $m.source_only -isnot [bool] -or $m.source_only -cne $true -or
+    $m.sql_provisioned -isnot [bool] -or $m.sql_provisioned -cne $false -or
+    $m.tunnel_key_provisioned -isnot [bool] -or $m.tunnel_key_provisioned -cne $false){
+  throw 'MIGRATION_MARKER_MISMATCH'
+ }
+ return $true
+}
+# A prepared stage MUST NOT carry a final marker. A verified finalized stage
+# needs explicit operator handling; a foreign/corrupt marker stops even earlier.
+function Assert-MigrationStagePrepared($old,$new){
+ $stageMarker=Join-Path $migrationStage 'source-only-installation.json'
+ if(Test-Path -LiteralPath $stageMarker){
+  $null=Assert-MigrationMarker $stageMarker $old $new
+  throw 'MIGRATION_STAGE_FINALIZED'
+ }
+}
+
 function Assert-MigrationPaths {
  if($migrationStage -cne ($root+'-ident006d-stage') -or
     $migrationBackup -cne ($root+'-ident006d-old-backup')){throw 'MIGRATION_SCOPE'}
@@ -558,10 +594,11 @@ function Assert-MigrationBaseline($old,[bool]$ciMode){
  Assert-MigrationService $ciMode
  if(Test-Path -LiteralPath $migrationBackup){throw 'MIGRATION_BACKUP_EXISTS'}
 }
-function Stage-Migration($new){
+function Stage-Migration($old,$new){
  if(Test-Path -LiteralPath $migrationStage){
   Assert-ExistingAclTree $migrationStage $new.manifest
   Assert-ExactJournal (Join-Path $migrationStage 'install-intent.json') $new.sha
+  Assert-MigrationStagePrepared $old $new
  }else{
   Ensure-ProtectedDir $migrationStage $false
   Write-PrivateJson (Join-Path $migrationStage 'install-intent.json') ([ordered]@{
@@ -570,6 +607,7 @@ function Stage-Migration($new){
  }
  Copy-ManagedPayload $new (Get-ManagedMap $new.manifest) $migrationStage
  Assert-NewTree $migrationStage $new
+ Assert-MigrationStagePrepared $old $new
 }
 function Move-ExactDirectory([string]$from,[string]$to){
  Assert-MigrationPaths
@@ -578,14 +616,16 @@ function Move-ExactDirectory([string]$from,[string]$to){
  # Both siblings have the same protected NTFS parent. Rename never overwrites.
  [IO.Directory]::Move($from,$to)
 }
-function Restore-OldRoot($old,[bool]$ciMode){
+function Restore-OldRoot($old,$new,[bool]$ciMode){
  Assert-MigrationPaths
  if(-not (Test-Path -LiteralPath $migrationBackup)){throw 'MIGRATION_BACKUP_MISSING'}
  Assert-OldTree $migrationBackup $old
  Assert-MigrationService $ciMode
  if(Test-Path -LiteralPath $root){
   if(Test-Path -LiteralPath $migrationStage){throw 'MIGRATION_STAGE_CONFLICT'}
-  # Preserve the candidate intact, including unexpected content: no deletion.
+  # Reject foreign/corrupt root or marker BEFORE any directory rename.
+  Assert-NewTree $root $new
+  if(Test-Path -LiteralPath $marker){$null=Assert-MigrationMarker $marker $old $new}
   Move-ExactDirectory $root $migrationStage
  }
  Move-ExactDirectory $migrationBackup $root
@@ -596,7 +636,7 @@ function Restore-OldRoot($old,[bool]$ciMode){
 function Apply-PartialMigration($old,$new,[bool]$ciMode,[string]$ciFault){
  if($ciFault -and -not $ciMode){throw 'FAULT_INJECTION_FORBIDDEN'}
  Assert-MigrationBaseline $old $ciMode
- Stage-Migration $new
+ Stage-Migration $old $new
  Assert-NewTree $migrationStage $new
  Assert-OldTree $root $old
  Assert-MigrationService $ciMode
@@ -619,14 +659,14 @@ function Apply-PartialMigration($old,$new,[bool]$ciMode,[string]$ciFault){
    sql_provisioned=$false;tunnel_key_provisioned=$false;
    migrated_from_sha256=$old.sha;backup_directory=[IO.Path]::GetFileName($migrationBackup)
   })
-  $null=Assert-Marker $new.sha $false
+  $null=Assert-MigrationMarker $marker $old $new
   Assert-NewTree $root $new
   Assert-OldTree $migrationBackup $old
   Assert-MigrationService $ciMode
   Write-Host 'MIGRATION=PASS; SERVICE=STOPPED; OLD_BACKUP=RETAINED; SQL_CONNECTION=NONE; TUNNEL=NOT_STARTED'
  }catch{
   $reason=$_.Exception.Message
-  try{Restore-OldRoot $old $ciMode}
+  try{Restore-OldRoot $old $new $ciMode}
   catch{throw ('MIGRATION_HALTED_BACKUP_PRESERVED; ORIGINAL='+$reason+'; RESTORE='+$_.Exception.Message)}
   throw ('MIGRATION_FAILED_OLD_RESTORED; REASON='+$reason)
  }
@@ -638,6 +678,7 @@ function Recover-PartialMigration($old,$new,[bool]$ciMode){
   if((Test-Path -LiteralPath $root) -and (Test-Path -LiteralPath $migrationStage)){
    Assert-OldTree $root $old
    Assert-NewTree $migrationStage $new
+   Assert-MigrationStagePrepared $old $new
    Write-Host 'MIGRATION_PREPARED_ONLY=PASS; ORIGINAL_UNCHANGED=YES'
    return
   }
@@ -647,17 +688,16 @@ function Recover-PartialMigration($old,$new,[bool]$ciMode){
  if(Test-Path -LiteralPath $root){
   $null=Assert-Ordinary $root $true
   if(Test-Path -LiteralPath $migrationStage){throw 'MIGRATION_STAGE_CONFLICT'}
-  $done=$false
-  try{
-   Assert-NewTree $root $new
-   if(Test-Path -LiteralPath $marker){$null=Assert-Marker $new.sha $false;$done=$true}
-  }catch{$done=$false}
-  if($done){
+  # No swallowed errors: a foreign file, modified host, invalid ACL or marker
+  # must stop without moving an unproven candidate directory.
+  Assert-NewTree $root $new
+  if(Test-Path -LiteralPath $marker){
+   $null=Assert-MigrationMarker $marker $old $new
    Write-Host 'MIGRATION_RECOVER=ALREADY_COMMITTED; OLD_BACKUP=RETAINED; SERVICE=STOPPED'
    return
   }
  }
- Restore-OldRoot $old $ciMode
+ Restore-OldRoot $old $new $ciMode
  Write-Host 'MIGRATION_RECOVER=OLD_RESTORED; FILES_DELETED=NONE'
 }
 function Rollback-PartialMigration($old,$new,[bool]$ciMode){
@@ -666,11 +706,23 @@ function Rollback-PartialMigration($old,$new,[bool]$ciMode){
  if(Test-Path -LiteralPath $migrationStage){throw 'MIGRATION_STAGE_CONFLICT'}
  Assert-OldTree $migrationBackup $old
  Assert-NewTree $root $new
- $null=Assert-Marker $new.sha $false
- Restore-OldRoot $old $ciMode
+ $null=Assert-MigrationMarker $marker $old $new
+ Restore-OldRoot $old $new $ciMode
  Write-Host 'MIGRATION_ROLLBACK=PASS; ORIGINAL_RESTORED=YES; NEW_FILES_PRESERVED=YES'
 }
 
+
+
+# Shared by read-only CLI and Windows synthetic migration tests.
+function Verify-PartialMigration($old,$new,[bool]$ciMode){
+ Assert-MigrationPaths
+ Assert-MigrationService $ciMode
+ if(Test-Path -LiteralPath $migrationStage){throw 'MIGRATION_STAGE_CONFLICT'}
+ Assert-OldTree $migrationBackup $old
+ Assert-NewTree $root $new
+ $null=Assert-MigrationMarker $marker $old $new
+ Write-Host 'MIGRATION_VERIFY=PASS; OLD_BACKUP=RETAINED; SERVICE=STOPPED'
+}
 
 function Invoke-CIMigration{
  if($env:GITHUB_ACTIONS -cne 'true'){throw 'CI_ONLY'}
@@ -750,7 +802,8 @@ function Invoke-CIMigration{
   Apply-PartialMigration $oldPkg $newPkg $true ''
   Assert-NewTree $script:root $newPkg
   Assert-OldTree $script:migrationBackup $oldPkg
-  $null=Assert-Marker $newPkg.sha $false;$count++
+  $null=Assert-MigrationMarker $script:marker $oldPkg $newPkg
+  Verify-PartialMigration $oldPkg $newPkg $true;$count++
   # A committed migration is observed, not reverted.
   Recover-PartialMigration $oldPkg $newPkg $true
   Assert-NewTree $script:root $newPkg;$count++
@@ -775,14 +828,14 @@ function Invoke-CIMigration{
   Assert-NewTree $script:migrationStage $newPkg;$count++
   Remove-Item -LiteralPath $script:migrationStage -Recurse -Force
   # Process crash after old rename: recovery must restore old and preserve stage.
-  Stage-Migration $newPkg
+  Stage-Migration $oldPkg $newPkg
   Move-ExactDirectory $script:root $script:migrationBackup
   Recover-PartialMigration $oldPkg $newPkg $true
   Assert-OldTree $script:root $oldPkg
   Assert-NewTree $script:migrationStage $newPkg;$count++
   Remove-Item -LiteralPath $script:migrationStage -Recurse -Force
   # Process crash after new promotion but before a final success marker.
-  Stage-Migration $newPkg
+  Stage-Migration $oldPkg $newPkg
   Move-ExactDirectory $script:root $script:migrationBackup
   Move-ExactDirectory $script:migrationStage $script:root
   Recover-PartialMigration $oldPkg $newPkg $true
@@ -1027,13 +1080,7 @@ switch($Mode){
   try{$new=Inspect-Package $Package $ExpectedPackageSha256
    try{Assert-MigrationPair $old $new $ExpectedNewBundleCommit
     Invoke-AclPreflight
-    Assert-MigrationPaths
-    Assert-MigrationService $false
-    if(Test-Path -LiteralPath $migrationStage){throw 'MIGRATION_STAGE_CONFLICT'}
-    Assert-OldTree $migrationBackup $old
-    Assert-NewTree $root $new
-    $null=Assert-Marker $new.sha $false
-    Write-Host 'MIGRATION_VERIFY=PASS; OLD_BACKUP=RETAINED; SERVICE=STOPPED'
+    Verify-PartialMigration $old $new $false
    }finally{Remove-Item -LiteralPath $new.temp -Recurse -Force -ErrorAction SilentlyContinue}
   }finally{Remove-Item -LiteralPath $old.temp -Recurse -Force -ErrorAction SilentlyContinue}
  }
