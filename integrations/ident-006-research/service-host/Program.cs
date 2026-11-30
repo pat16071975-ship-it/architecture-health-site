@@ -257,6 +257,8 @@ internal static class HostProgram
     static int SelfTest()
     {
         int count=0;
+        try
+        {
         void Check(bool value){Guard.Require(value,"HOST_SELF_TEST");count++;}
         Check(ValidId("tunnel_0123456789abcdef0123456789abcdef"));
         Check(!ValidId("tunnel_bad"));
@@ -293,6 +295,13 @@ internal static class HostProgram
         Check(!Allowed(@"C:\",Ace("S-1-5-11",0)));
         Console.WriteLine($"IDENT_HOST_SELF_TEST={count}/{count} PASS; ROOT_CREATE_DIR_POLICY=PASS; SERVICE=NONE; TUNNEL=NONE; SQL_CONNECTION=NONE");
         return 0;
+        }
+        catch(Exception ex)
+        {
+            // Diagnostics reveal only the synthetic test ordinal and exception type.
+            Console.Error.WriteLine($"HOST_TEST_FAILURE_STEP={count+1}; TYPE={ex.GetType().Name}");
+            return 1;
+        }
     }
 
 }
