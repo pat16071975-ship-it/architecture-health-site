@@ -285,7 +285,7 @@
       if(saveStatus)saveStatus.textContent='Сохранение…';
       if(saveError)saveError.hidden=true;
       try{
-        const response=await fetch(form.action,{
+        const response=await fetch(form.getAttribute('action'),{
           method:'POST',body:payload,credentials:'same-origin',
           headers:{'Accept':'application/json','X-AZ-OCR-SAVE':'1'}
         });
