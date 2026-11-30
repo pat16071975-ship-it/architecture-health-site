@@ -517,7 +517,21 @@ function Assert-MigrationPair($old,$new,[string]$bundle){
 function Assert-MigrationMarker([string]$path,$old,$new){
  $null=Assert-Ordinary $path $false
  Assert-ProtectedAcl $path $false $false
- try{$m=Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop}
+ # ConvertFrom-Json in Windows PS 5.1/PS 7 discards duplicate JSON object keys,
+ # keeping the last value. Inspect RAW JSON before projecting any properties.
+ # Reject escaped key names too: e.g. "backup_\u0064irectory" must not bypass
+ # case-insensitive duplicate detection after JSON unescaping.
+ try{$raw=Get-Content -LiteralPath $path -Raw -Encoding UTF8 -ErrorAction Stop}
+ catch{throw 'MIGRATION_MARKER_CORRUPT'}
+ $rawKeys=[regex]::Matches($raw,'"((?:\\.|[^"\\])*)"\s*:')
+ $uniqueKeys=[Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+ foreach($key in $rawKeys){
+  $literalName=$key.Groups[1].Value
+  if($literalName.Contains('\') -or -not $uniqueKeys.Add($literalName)){
+   throw 'MIGRATION_MARKER_DUPLICATE_OR_ESCAPED_KEY'
+  }
+ }
+ try{$m=$raw | ConvertFrom-Json -ErrorAction Stop}
  catch{throw 'MIGRATION_MARKER_CORRUPT'}
  if($null -eq $m -or $m -isnot [pscustomobject]){throw 'MIGRATION_MARKER_CORRUPT'}
  $required=@('source_commit','package_sha256','service','source_only',
@@ -846,6 +860,37 @@ function Invoke-CIMigration{
   $null=Assert-MigrationMarker $script:marker $oldPkg $newPkg
   Write-Host 'NEGATIVE_MIGRATION_MARKER=CORRUPT_JSON PASS; NO_MOVE=YES';$count++
 
+
+  # MIG-01 residual: duplicate raw JSON names are collapsed by ConvertFrom-Json.
+  # Inject the foreign entry FIRST so a lossy parser would leave a valid value.
+  $duplicateKeys=@(
+   @{name='EXACT_BACKUP';key='backup_directory';inject='backup_directory';foreign='"foreign-backup"'},
+   @{name='EXACT_OLD_SHA';key='migrated_from_sha256';inject='migrated_from_sha256';foreign=('"'+('f'*64)+'"')},
+   @{name='CASE_BACKUP';key='backup_directory';inject='Backup_Directory';foreign='"foreign-backup"'},
+   @{name='CASE_OLD_SHA';key='migrated_from_sha256';inject='Migrated_From_Sha256';foreign=('"'+('f'*64)+'"')},
+   @{name='ESCAPED_BACKUP';key='backup_directory';inject='backup_\u0064irectory';foreign='"foreign-backup"'}
+  )
+  foreach($v in $duplicateKeys){
+   $sourceKey='"'+$v.key+'"'
+   if(-not $goodMarker.Contains($sourceKey)){throw 'DUPLICATE_TEST_SOURCE_KEY_MISSING'}
+   $injection='"'+$v.inject+'": '+$v.foreign+', '+$sourceKey
+   $attack=$goodMarker.Replace($sourceKey,$injection)
+   if($attack -ceq $goodMarker){throw 'DUPLICATE_TEST_NOT_INJECTED'}
+   [IO.File]::WriteAllText($script:marker,$attack)
+   Set-ProtectedAcl $script:marker $serviceSid $false $false
+   Assert-ExpectedFailure {Verify-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_DUPLICATE_OR_ESCAPED_KEY'
+   Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_DUPLICATE_OR_ESCAPED_KEY'
+   Assert-ExpectedFailure {Rollback-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_DUPLICATE_OR_ESCAPED_KEY'
+   if([IO.File]::ReadAllText($script:marker) -cne $attack -or
+      (Test-Path -LiteralPath $script:migrationStage)){throw 'DUPLICATE_MARKER_MOVED_OR_MODIFIED_ROOT'}
+   Assert-NewTree $script:root $newPkg
+   Assert-OldTree $script:migrationBackup $oldPkg
+   Write-Host "NEGATIVE_MIGRATION_DUPLICATE_KEY=$($v.name) PASS; NO_MOVE=YES";$count++
+  }
+  [IO.File]::WriteAllText($script:marker,$goodMarker)
+  Set-ProtectedAcl $script:marker $serviceSid $false $false
+  $null=Assert-MigrationMarker $script:marker $oldPkg $newPkg
+
   # MIG-02: recover is strictly read-only until exact candidate SHA/ACL/marker
   # and full old backup are proven. Foreign content and tamper must not move.
   $foreignRootFile=Join-Path $script:state 'patient.txt'
@@ -917,6 +962,20 @@ function Invoke-CIMigration{
   Assert-OldTree $script:root $oldPkg
   if(Test-Path -LiteralPath $script:migrationBackup){throw 'FOREIGN_STAGE_MOVED_OLD'}
   Write-Host 'NEGATIVE_MIGRATION_STAGE=FOREIGN_MARKER PASS; ORIGINAL_UNCHANGED=YES';$count++
+
+  # MIG-01: an ambiguous final marker in rolled-back stage is rejected
+  # by both stage classification paths without moving the old root.
+  $stageDuplicate=$finalStageMarker.Replace('"backup_directory"',
+    '"Backup_Directory": "foreign-backup", "backup_directory"')
+  if($stageDuplicate -ceq $finalStageMarker){throw 'DUPLICATE_STAGE_NOT_INJECTED'}
+  [IO.File]::WriteAllText($stageMarker,$stageDuplicate)
+  Set-ProtectedAcl $stageMarker $serviceSid $false $false
+  Assert-ExpectedFailure {Apply-PartialMigration $oldPkg $newPkg $true ''} 'MIGRATION_MARKER_DUPLICATE_OR_ESCAPED_KEY'
+  Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_DUPLICATE_OR_ESCAPED_KEY'
+  if([IO.File]::ReadAllText($stageMarker) -cne $stageDuplicate -or
+     (Test-Path -LiteralPath $script:migrationBackup)){throw 'DUPLICATE_STAGE_MOVED_OR_MODIFIED'}
+  Assert-OldTree $script:root $oldPkg
+  Write-Host 'NEGATIVE_MIGRATION_DUPLICATE_KEY=STAGE_CASE_VARIANT PASS; NO_MOVE=YES';$count++
   [IO.File]::WriteAllText($stageMarker,$finalStageMarker)
   Set-ProtectedAcl $stageMarker $serviceSid $false $false
   $null=Assert-MigrationMarker $stageMarker $oldPkg $newPkg
