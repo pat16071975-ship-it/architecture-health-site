@@ -271,7 +271,7 @@ internal static class HostProgram
         const int sync=(int)FileSystemRights.Synchronize;
         static CommonAce Ace(string sid,int mask,AceFlags flags=AceFlags.None,
                               AceQualifier qualifier=AceQualifier.AccessAllowed,bool callback=false)
-           => new(flags,qualifier,mask,new SecurityIdentifier(sid),callback,callback?new byte[]{1}:null);
+           => new(flags,qualifier,mask,new SecurityIdentifier(sid),callback,callback?new byte[]{1,2,3,4}:null);
         bool Allowed(string path,CommonAce ace)=>PrivateStore.IsDefaultCDriveRootCreateDirectoriesAce(path,ace);
         Check(Allowed(@"C:\",Ace("S-1-5-11",ad)));
         Check(Allowed(@"C:\",Ace("S-1-5-11",ad|sync)));
