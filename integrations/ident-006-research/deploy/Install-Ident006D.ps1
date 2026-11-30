@@ -514,7 +514,15 @@ function Assert-MigrationPair($old,$new,[string]$bundle){
 function Assert-MigrationPaths {
  if($migrationStage -cne ($root+'-ident006d-stage') -or
     $migrationBackup -cne ($root+'-ident006d-old-backup')){throw 'MIGRATION_SCOPE'}
- foreach($p in @($root,$migrationStage,$migrationBackup)){Assert-PlainPath $p}
+ foreach($p in @($root,$migrationStage,$migrationBackup)){
+  try{Assert-PlainPath $p}catch{
+   if($env:GITHUB_ACTIONS -ceq 'true'){
+    Write-Host "MIGRATION_CI_INVALID_PATH=$p"
+    Write-Host "MIGRATION_CI_CANONICAL_PATH=$([IO.Path]::GetFullPath($p))"
+   }
+   throw
+  }
+ }
  if([IO.Path]::GetDirectoryName($root) -cne [IO.Path]::GetDirectoryName($migrationStage) -or
     [IO.Path]::GetDirectoryName($root) -cne [IO.Path]::GetDirectoryName($migrationBackup)){throw 'MIGRATION_PARENT'}
 }
