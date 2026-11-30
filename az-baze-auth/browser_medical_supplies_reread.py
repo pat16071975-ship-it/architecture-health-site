@@ -309,13 +309,13 @@ def check_preview_token_cannot_select_another_page(browser):
         # destination page. This was accepted when tokens hashed OCR bytes only.
         page.locator('#ocr-review [name="page"]').evaluate("input => { input.value = '2'; }")
         with page.expect_response(lambda response: response.request.method == "POST"
-                                  and response.url.endswith("/automatic/apply")) as refused, \
-             page.expect_navigation():
+                                  and response.url.endswith("/automatic/apply")) as refused:
             page.get_by_role("button", name="Сохранить исправленный новый разбор для этой страницы", exact=True).click()
         assert refused.value.status == 409
-        assert page.get_by_role("alert").is_visible()
-        assert "Изменения не сохранены." in page.get_by_role("alert").inner_text()
-        assert page.get_by_role("link", name="Вернуться к медрасходке", exact=True).is_visible()
+        assert page.locator("#ocr-save-error").is_visible()
+        assert "Исправления в таблице не потеряны." in page.locator("#ocr-save-error").inner_text()
+        assert page.locator('#ocr-review [name="page"]').input_value() == "2"
+        assert page.get_by_role("heading", name="Новый разбор · страница 1", exact=True).is_visible()
         assert tuple(fixture.conn.iterdump()) == database_before
         assert saved_snapshot(fixture) == before
         assert state(fixture) == pending
@@ -331,7 +331,7 @@ def check_preview_token_cannot_select_another_page(browser):
                                   and response.url.endswith("/automatic/apply")) as applied, \
              page.expect_navigation():
             page.get_by_role("button", name="Сохранить исправленный новый разбор для этой страницы", exact=True).click()
-        assert applied.value.status == 303
+        assert applied.value.status == 200
         selected = state(fixture)
         assert selected["pages"]["1"] == pending["pages"]["1"]
         assert selected["pages"]["2"]["rows"][0]["name"] == LONG_NAME
