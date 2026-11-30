@@ -541,6 +541,15 @@ function Assert-MigrationMarker([string]$path,$old,$new){
  foreach($name in $names){
   if($name -cnotin $required){throw 'MIGRATION_MARKER_FIELDS'}
  }
+ # Comparisons with -cne are not scalar for JSON arrays: [] -cne 'expected'
+ # returns an empty collection, which an if-statement treats as false.
+ # The raw validated five provenance fields MUST be .NET strings first.
+ foreach($field in @('source_commit','package_sha256','service',
+                    'migrated_from_sha256','backup_directory')){
+  if($m.PSObject.Properties[$field].Value -isnot [string]){
+   throw 'MIGRATION_MARKER_STRING_TYPE'
+  }
+ }
  if($m.source_commit -cne $baseline -or $m.package_sha256 -cne $new.sha -or
     $m.service -cne $serviceName -or $m.migrated_from_sha256 -cne $old.sha -or
     $m.backup_directory -cne [IO.Path]::GetFileName($migrationBackup) -or
@@ -891,6 +900,47 @@ function Invoke-CIMigration{
   Set-ProtectedAcl $script:marker $serviceSid $false $false
   $null=Assert-MigrationMarker $script:marker $oldPkg $newPkg
 
+
+  # MIG-01-ARRAY: each of the five required strings must reject JSON [],
+  # ["correct value"] and {"value":"correct"} before any path rename.
+  # Use literal RAW JSON replacement to preserve the intended field shape
+  # even on Windows PowerShell 5.1 (avoid pipeline array unrolling).
+  foreach($field in @('source_commit','package_sha256','service',
+                     'migrated_from_sha256','backup_directory')){
+   $v=($goodMarker | ConvertFrom-Json).PSObject.Properties[$field].Value
+   if($v -isnot [string]){throw 'ARRAY_TEST_INVALID_GOOD_MARKER'}
+   $original='"'+$field+'": "'+$v+'"'
+   if(-not $goodMarker.Contains($original)){throw 'ARRAY_TEST_ORIGINAL_FIELD_NOT_FOUND'}
+   foreach($shape in @('EMPTY_ARRAY','CORRECT_VALUE_ARRAY','NESTED_OBJECT')){
+    $payload=switch($shape){
+     'EMPTY_ARRAY' {'[]'}
+     'CORRECT_VALUE_ARRAY' {'["'+$v+'"]'}
+     'NESTED_OBJECT' {'{"value":"'+$v+'"}'}
+    }
+    $attack=$goodMarker.Replace($original,('"'+$field+'": '+$payload))
+    if($attack -ceq $goodMarker){throw 'ARRAY_TEST_NOT_INJECTED'}
+    # Validate that the attack really changes this JSON value to a nonstring
+    # rather than silently testing a valid scalar or an invalid JSON file.
+    $parsed=$attack | ConvertFrom-Json -ErrorAction Stop
+    if($parsed.PSObject.Properties[$field].Value -is [string]){
+     throw 'ARRAY_TEST_VALUE_WAS_STRING'
+    }
+    [IO.File]::WriteAllText($script:marker,$attack)
+    Set-ProtectedAcl $script:marker $serviceSid $false $false
+    Assert-ExpectedFailure {Verify-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_STRING_TYPE'
+    Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_STRING_TYPE'
+    Assert-ExpectedFailure {Rollback-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_STRING_TYPE'
+    if([IO.File]::ReadAllText($script:marker) -cne $attack -or
+       (Test-Path -LiteralPath $script:migrationStage)){throw 'ARRAY_MARKER_MOVED_OR_MODIFIED_ROOT'}
+    Assert-NewTree $script:root $newPkg
+    Assert-OldTree $script:migrationBackup $oldPkg
+    Write-Host "NEGATIVE_MIGRATION_STRING_TYPE=ROOT_$($field)_$shape PASS; NO_MOVE=YES";$count++
+   }
+  }
+  [IO.File]::WriteAllText($script:marker,$goodMarker)
+  Set-ProtectedAcl $script:marker $serviceSid $false $false
+  $null=Assert-MigrationMarker $script:marker $oldPkg $newPkg
+
   # MIG-02: recover is strictly read-only until exact candidate SHA/ACL/marker
   # and full old backup are proven. Foreign content and tamper must not move.
   $foreignRootFile=Join-Path $script:state 'patient.txt'
@@ -976,6 +1026,38 @@ function Invoke-CIMigration{
      (Test-Path -LiteralPath $script:migrationBackup)){throw 'DUPLICATE_STAGE_MOVED_OR_MODIFIED'}
   Assert-OldTree $script:root $oldPkg
   Write-Host 'NEGATIVE_MIGRATION_DUPLICATE_KEY=STAGE_CASE_VARIANT PASS; NO_MOVE=YES';$count++
+
+  # The same malformed string types must not be accepted for a finalized
+  # candidate retained in stage after MigrationRollback.
+  foreach($field in @('source_commit','package_sha256','service',
+                     'migrated_from_sha256','backup_directory')){
+   $v=($finalStageMarker | ConvertFrom-Json).PSObject.Properties[$field].Value
+   if($v -isnot [string]){throw 'ARRAY_STAGE_TEST_INVALID_GOOD_MARKER'}
+   $original='"'+$field+'": "'+$v+'"'
+   if(-not $finalStageMarker.Contains($original)){throw 'ARRAY_STAGE_TEST_FIELD_NOT_FOUND'}
+   foreach($shape in @('EMPTY_ARRAY','CORRECT_VALUE_ARRAY','NESTED_OBJECT')){
+    $payload=switch($shape){
+     'EMPTY_ARRAY' {'[]'}
+     'CORRECT_VALUE_ARRAY' {'["'+$v+'"]'}
+     'NESTED_OBJECT' {'{"value":"'+$v+'"}'}
+    }
+    $attack=$finalStageMarker.Replace($original,('"'+$field+'": '+$payload))
+    if($attack -ceq $finalStageMarker){throw 'ARRAY_STAGE_TEST_NOT_INJECTED'}
+    $parsed=$attack | ConvertFrom-Json -ErrorAction Stop
+    if($parsed.PSObject.Properties[$field].Value -is [string]){
+     throw 'ARRAY_STAGE_TEST_VALUE_WAS_STRING'
+    }
+    [IO.File]::WriteAllText($stageMarker,$attack)
+    Set-ProtectedAcl $stageMarker $serviceSid $false $false
+    Assert-ExpectedFailure {Apply-PartialMigration $oldPkg $newPkg $true ''} 'MIGRATION_MARKER_STRING_TYPE'
+    Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_STRING_TYPE'
+    if([IO.File]::ReadAllText($stageMarker) -cne $attack -or
+       (Test-Path -LiteralPath $script:migrationBackup)){throw 'ARRAY_STAGE_MOVED_OR_MODIFIED'}
+    Assert-OldTree $script:root $oldPkg
+    Assert-NewTree $script:migrationStage $newPkg
+    Write-Host "NEGATIVE_MIGRATION_STRING_TYPE=STAGE_$($field)_$shape PASS; NO_MOVE=YES";$count++
+   }
+  }
   [IO.File]::WriteAllText($stageMarker,$finalStageMarker)
   Set-ProtectedAcl $stageMarker $serviceSid $false $false
   $null=Assert-MigrationMarker $stageMarker $oldPkg $newPkg
