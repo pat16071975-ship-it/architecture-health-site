@@ -3,6 +3,8 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -254,13 +256,43 @@ internal static class HostProgram
     }
     static int SelfTest()
     {
-        Guard.Require(ValidId("tunnel_0123456789abcdef0123456789abcdef"),"TEST_ID");
-        Guard.Require(!ValidId("tunnel_bad"),"TEST_ID");
-        Guard.Require(ValidKey("sk-TEST_TEST"),"TEST_KEY");
-        Guard.Require(!ValidKey("sk-TEST\nBAD"),"TEST_KEY");
-        Guard.Require(!ValidKey("other-token"),"TEST_KEY");
-        Guard.Require(!ValidKey("sk-TEST "),"TEST_KEY");
-        Console.WriteLine("IDENT_HOST_SELF_TEST=6/6 PASS; SERVICE=NONE; TUNNEL=NONE; SQL_CONNECTION=NONE");
+        int count=0;
+        void Check(bool value){Guard.Require(value,"HOST_SELF_TEST");count++;}
+        Check(ValidId("tunnel_0123456789abcdef0123456789abcdef"));
+        Check(!ValidId("tunnel_bad"));
+        Check(ValidKey("sk-TEST_TEST"));
+        Check(!ValidKey("sk-TEST\nBAD"));
+        Check(!ValidKey("other-token"));
+        Check(!ValidKey("sk-TEST "));
+
+        const int ad=(int)FileSystemRights.CreateDirectories;
+        const int sync=(int)FileSystemRights.Synchronize;
+        static CommonAce Ace(string sid,int mask,AceFlags flags=AceFlags.None,
+                              AceQualifier qualifier=AceQualifier.AccessAllowed,bool callback=false)
+           => new(flags,qualifier,mask,new SecurityIdentifier(sid),callback,callback?new byte[]{1}:null);
+        bool Allowed(string path,CommonAce ace)=>PrivateStore.IsDefaultCDriveRootCreateDirectoriesAce(path,ace);
+        Check(Allowed(@"C:\",Ace("S-1-5-11",ad)));
+        Check(Allowed(@"C:\",Ace("S-1-5-11",ad|sync)));
+        // No other drive, path, group, ACL inheritance, qualifier or mask.
+        Check(!Allowed(@"D:\",Ace("S-1-5-11",ad)));
+        Check(!Allowed(@"C:\Program Files",Ace("S-1-5-11",ad)));
+        Check(!Allowed(@"C:\Program Files\AZ-IDENT-RESEARCH",Ace("S-1-5-11",ad)));
+        Check(!Allowed(@"C:\",Ace("S-1-5-32-545",ad)));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",ad,AceFlags.ContainerInherit)));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",ad,AceFlags.ObjectInherit)));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",ad,AceFlags.InheritOnly)));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",ad,AceFlags.Inherited)));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",ad,AceFlags.None,AceQualifier.AccessDenied)));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",ad,AceFlags.None,AceQualifier.AccessAllowed,true)));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",ad|(int)FileSystemRights.CreateFiles)));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",ad|(int)FileSystemRights.Delete)));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",ad|(int)FileSystemRights.ChangePermissions)));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",ad|(int)FileSystemRights.ReadData)));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",ad|unchecked((int)0x40000000))));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",ad|unchecked((int)0x10000000))));
+        Check(!Allowed(@"C:\",Ace("S-1-5-11",0)));
+        Console.WriteLine($"IDENT_HOST_SELF_TEST={count}/{count} PASS; ROOT_CREATE_DIR_POLICY=PASS; SERVICE=NONE; TUNNEL=NONE; SQL_CONNECTION=NONE");
         return 0;
     }
+
 }

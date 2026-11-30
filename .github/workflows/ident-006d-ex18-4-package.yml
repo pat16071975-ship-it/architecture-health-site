@@ -1,9 +1,9 @@
 # SOURCE ONLY: build exact tested source; do not install.
-name: IDENT-006D Windows guarded installation candidate
+name: IDENT-006D Windows guarded installation candidate (security-only C drive AD)
 on:
   push:
     branches: [feat/ident-006d-research-mcp-20261127]
-    paths: [.github/workflows/ident-006d-ex18-4-package.yml, integrations/ident-006-research/service-host/**, integrations/ident-006-research/deploy/**]
+    paths: [.github/workflows/ident-006d-ex18-4-package.yml, integrations/ident-006-research/service-host/**, integrations/ident-006-research/deploy/**, integrations/ident-006-research/src/PrivateStore.cs]
 permissions:
   contents: read
 jobs:
@@ -31,7 +31,7 @@ jobs:
             'src/AzIdentResearch.csproj'='67d1493e5414a017bbe05a6cec8bc0f5a9a5de68'
             'src/Contract.cs'='cf1f38956d31f84ef3d5001606b4bb36a88ac58f'
             'src/Output.cs'='097c11ff182b247648b1cdbaba5e9e499492670e'
-            'src/PrivateStore.cs'='26b10de0a83ed5654d905e6a7ee58e320ac15767'
+            'src/PrivateStore.cs'='8a0937e7d502a67b91a2f61f2f9e068890d83884'
             'src/Program.cs'='ddafd3cfb2d39538bcfc72339b3bbec6ba86d1b1'
             'src/ResearchSql.cs'='abf3f59295f7410ab7e6ec052c9acd9518d2b2c4'
             'src/SelfTest.cs'='2d4e52e5dde7c7b44d1d75dbdf989092d0add32c'
@@ -45,7 +45,7 @@ jobs:
           }
           $lock=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research/src/packages.lock.json'
           if ((Get-FileHash $lock -Algorithm SHA256).Hash.ToLowerInvariant() -cne '73a8da26a0d3e14d58effd65f73ea8df4dbac87c68f484751da1e50be448a17a') { throw 'LOCK' }
-          Write-Host 'EXACT_SOURCE=PASS; LOCK=PASS'
+          Write-Host 'PINNED_SOURCE=PASS; ACL_SECURITY_PATCH=PINNED; BUSINESS_RULES=UNCHANGED; LOCK=PASS'
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
           dotnet-version: '10.0.404'
@@ -131,6 +131,9 @@ jobs:
             mode='SOURCE_ONLY_CANDIDATE'
             installation='NOT_EXECUTED'
             real_ident='NONE'
+            security_patch_scope='C-drive root Authenticated Users AD only'
+            security_patch_blob='8a0937e7d502a67b91a2f61f2f9e068890d83884'
+            original_source_baseline=$env:SOURCE_COMMIT
             official_tunnel_client='v0.0.21'
             official_tunnel_archive_sha256='2faf80ae62b58485fcef534cd3f78cd8b82e71cb04d14c2a5c73dbb4eb6c575a'
             files=$files

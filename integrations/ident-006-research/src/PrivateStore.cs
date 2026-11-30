@@ -37,6 +37,22 @@ internal static class PrivateStore
     // The service is not a trusted writer of installation ancestors.
     private static bool OwnerTrusted(string sid) => sid==Admin.Value || sid==SystemSid.Value || sid==TrustedInstaller;
 
+    // SOURCE-ONLY / EX18-4 ACL exception. Windows may grant non-inheriting
+    // Authenticated Users (AD) on C:\\ while Program Files is separately protected.
+    // Accept ONLY the exact local drive root, SID, non-inheriting Allow ACE and
+    // CreateDirectories bit (optionally with Synchronize). Other ancestor
+    // writes, inherited rights and generic rights still fail closed.
+    internal static bool IsDefaultCDriveRootCreateDirectoriesAce(string ancestor,CommonAce rule)
+    {
+        const int createDirectories=(int)FileSystemRights.CreateDirectories;
+        const int synchronize=(int)FileSystemRights.Synchronize;
+        return string.Equals(ancestor,@"C:\",StringComparison.OrdinalIgnoreCase) &&
+            rule.SecurityIdentifier.Value=="S-1-5-11" &&
+            rule.AceQualifier==AceQualifier.AccessAllowed &&
+            rule.AceFlags==AceFlags.None && !rule.IsCallback &&
+            (rule.AccessMask==createDirectories || rule.AccessMask==(createDirectories|synchronize));
+    }
+
     internal static void AssertAncestors(string path)
     {
         Guard.Require(Path.IsPathFullyQualified(path) && Path.GetFullPath(path)==path,"LOCAL_PATH_REQUIRED");
@@ -65,7 +81,11 @@ internal static class PrivateStore
                     rule.AceQualifier==AceQualifier.AccessDenied),"UNSAFE_ANCESTOR_ACL");
                 if(rule.AceQualifier==AceQualifier.AccessAllowed && !OwnerTrusted(rule.SecurityIdentifier.Value) &&
                     (rule.AceFlags&AceFlags.InheritOnly)==0)
-                    Guard.Require((rule.AccessMask&((int)danger|0x50000000))==0,"UNSAFE_ANCESTOR_ACL");
+                {
+                    bool defaultRootCreateDir=IsDefaultCDriveRootCreateDirectoriesAce(dir.FullName,rule);
+                    Guard.Require(defaultRootCreateDir ||
+                        (rule.AccessMask&((int)danger|0x50000000))==0,"UNSAFE_ANCESTOR_ACL");
+                }
             }
         }
     }
