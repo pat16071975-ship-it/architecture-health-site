@@ -909,15 +909,17 @@ function Invoke-CIMigration{
                      'migrated_from_sha256','backup_directory')){
    $v=($goodMarker | ConvertFrom-Json).PSObject.Properties[$field].Value
    if($v -isnot [string]){throw 'ARRAY_TEST_INVALID_GOOD_MARKER'}
-   $original='"'+$field+'": "'+$v+'"'
-   if(-not $goodMarker.Contains($original)){throw 'ARRAY_TEST_ORIGINAL_FIELD_NOT_FOUND'}
+   # PS 5.1 indents JSON with two spaces after ':'; PS 7 may use one.
+   # Target one exact property and its original scalar regardless of whitespace.
+   $original='"'+[regex]::Escape($field)+'"\s*:\s*"'+[regex]::Escape($v)+'"'
+   if([regex]::Matches($goodMarker,$original).Count -ne 1){throw 'ARRAY_TEST_ORIGINAL_FIELD_NOT_FOUND'}
    foreach($shape in @('EMPTY_ARRAY','CORRECT_VALUE_ARRAY','NESTED_OBJECT')){
     $payload=switch($shape){
      'EMPTY_ARRAY' {'[]'}
      'CORRECT_VALUE_ARRAY' {'["'+$v+'"]'}
      'NESTED_OBJECT' {'{"value":"'+$v+'"}'}
     }
-    $attack=$goodMarker.Replace($original,('"'+$field+'": '+$payload))
+    $attack=([regex]::new($original)).Replace($goodMarker,('"'+$field+'": '+$payload),1)
     if($attack -ceq $goodMarker){throw 'ARRAY_TEST_NOT_INJECTED'}
     # Validate that the attack really changes this JSON value to a nonstring
     # rather than silently testing a valid scalar or an invalid JSON file.
@@ -1033,15 +1035,15 @@ function Invoke-CIMigration{
                      'migrated_from_sha256','backup_directory')){
    $v=($finalStageMarker | ConvertFrom-Json).PSObject.Properties[$field].Value
    if($v -isnot [string]){throw 'ARRAY_STAGE_TEST_INVALID_GOOD_MARKER'}
-   $original='"'+$field+'": "'+$v+'"'
-   if(-not $finalStageMarker.Contains($original)){throw 'ARRAY_STAGE_TEST_FIELD_NOT_FOUND'}
+   $original='"'+[regex]::Escape($field)+'"\s*:\s*"'+[regex]::Escape($v)+'"'
+   if([regex]::Matches($finalStageMarker,$original).Count -ne 1){throw 'ARRAY_STAGE_TEST_FIELD_NOT_FOUND'}
    foreach($shape in @('EMPTY_ARRAY','CORRECT_VALUE_ARRAY','NESTED_OBJECT')){
     $payload=switch($shape){
      'EMPTY_ARRAY' {'[]'}
      'CORRECT_VALUE_ARRAY' {'["'+$v+'"]'}
      'NESTED_OBJECT' {'{"value":"'+$v+'"}'}
     }
-    $attack=$finalStageMarker.Replace($original,('"'+$field+'": '+$payload))
+    $attack=([regex]::new($original)).Replace($finalStageMarker,('"'+$field+'": '+$payload),1)
     if($attack -ceq $finalStageMarker){throw 'ARRAY_STAGE_TEST_NOT_INJECTED'}
     $parsed=$attack | ConvertFrom-Json -ErrorAction Stop
     if($parsed.PSObject.Properties[$field].Value -is [string]){
