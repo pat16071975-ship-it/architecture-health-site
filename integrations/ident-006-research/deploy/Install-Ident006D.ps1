@@ -529,7 +529,7 @@ function Assert-MigrationPaths {
 function Assert-MigrationService([bool]$ciMode){
  if($ciMode){
   if($env:GITHUB_ACTIONS -cne 'true' -or
-     -not $root.StartsWith((Join-Path $env:TEMP 'ident006d-migration-'),[StringComparison]::OrdinalIgnoreCase) -or
+     -not $root.StartsWith([IO.Path]::GetFullPath((Join-Path $env:TEMP 'ident006d-migration-')),[StringComparison]::OrdinalIgnoreCase) -or
      $null -eq $script:ciMigrationService){throw 'CI_ONLY'}
   Assert-ServiceDescriptor $script:ciMigrationService (Join-Path $app 'host\AzIdentResearchHost.exe')
  }else{ $null=Assert-ServiceOwned $false }
@@ -676,7 +676,7 @@ function Invoke-CIMigration{
  if($env:GITHUB_ACTIONS -cne 'true'){throw 'CI_ONLY'}
  $saved=@{root=$script:root;app=$script:app;state=$script:state;intent=$script:intent;marker=$script:marker;
   stage=$script:migrationStage;backup=$script:migrationBackup}
- $dir=Join-Path $env:TEMP ('ident006d-migration-'+[Guid]::NewGuid().ToString('N'))
+ $dir=[IO.Path]::GetFullPath((Join-Path $env:TEMP ('ident006d-migration-'+[Guid]::NewGuid().ToString('N'))))
  $script:root=Join-Path $dir 'AZ-IDENT-RESEARCH'
  $script:app=Join-Path $script:root 'app'
  $script:state=Join-Path $script:root 'state'
@@ -796,7 +796,7 @@ function Invoke-CIMigration{
   $script:ciMigrationService=$null
   # Recursive cleanup restricted to a temporary synthetic runner fixture.
   if($env:GITHUB_ACTIONS -ceq 'true' -and
-     $dir.StartsWith((Join-Path $env:TEMP 'ident006d-migration-'),[StringComparison]::OrdinalIgnoreCase) -and
+     $dir.StartsWith([IO.Path]::GetFullPath((Join-Path $env:TEMP 'ident006d-migration-')),[StringComparison]::OrdinalIgnoreCase) -and
      (Test-Path -LiteralPath $dir)){Remove-Item -LiteralPath $dir -Recurse -Force}
  }
 }
