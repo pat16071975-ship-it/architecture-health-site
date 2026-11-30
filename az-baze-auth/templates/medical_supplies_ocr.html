@@ -118,7 +118,7 @@
 <label class="ocr-check"><input type="checkbox" name="checked" value="1" {{ 'checked' if data.checked else '' }}> Проверено: товары, количество, единицы и стоимость сверены с оригиналом</label>
 <div class="ocr-actions"><button class="btn primary" type="submit">{{ 'Сохранить исправленный новый разбор для этой страницы' if view_automatic else 'Сохранить разбор' }}</button><span class="ocr-note">{{ 'Прежняя версия страницы будет сохранена в истории. Другие страницы не изменятся.' if view_automatic else 'Сохраняется разбор документа.' }} Приход на склад оформляется отдельно.</span></div>
 <p id="ocr-save-feedback" class="ocr-save-feedback" role="status" aria-live="polite" tabindex="-1">
-  {% if saved %}<strong>Изменения сохранены.</strong> {% elif applied %}<strong>Новый разбор сохранён. Предыдущая версия осталась в истории.</strong> {% elif noop %}<strong>Изменений нет — повторная запись не создана.</strong> {% endif %}
+  {% if saved %}<strong>Изменения сохранены.</strong> {% elif applied %}<strong>Новый разбор сохранён. Прежняя версия сохранена в истории.</strong> {% elif noop %}<strong>Изменений нет — повторная запись не создана.</strong> {% endif %}
   <span id="ocr-save-status">{{ 'Новый разбор ещё не сохранён.' if view_automatic else ('Страница проверена.' if data.checked else 'Сохранено, но не проверено. Чтобы отметить проверку, установите галочку и сохраните.') }}</span>
 </p>
 <p id="ocr-save-error" class="ocr-save-error" role="alert" hidden></p>
