@@ -804,12 +804,122 @@ function Invoke-CIMigration{
   Assert-OldTree $script:migrationBackup $oldPkg
   $null=Assert-MigrationMarker $script:marker $oldPkg $newPkg
   Verify-PartialMigration $oldPkg $newPkg $true;$count++
+
+  # MIG-01: an ordinary success marker, forged origin, backup, flags, types and
+  # unknown keys must fail the SAME recover/rollback/verify paths as real CLI.
+  $goodMarker=[IO.File]::ReadAllText($script:marker)
+  $invalid=@(
+   @{name='NORMAL_MARKER';drop=@('migrated_from_sha256','backup_directory');changes=@{};extra=@{};reason='MIGRATION_MARKER_FIELDS'},
+   @{name='WRONG_OLD_SHA';drop=@();changes=@{migrated_from_sha256=('f'*64)};extra=@{};reason='MIGRATION_MARKER_MISMATCH'},
+   @{name='WRONG_BACKUP';drop=@();changes=@{backup_directory='foreign-backup'};extra=@{};reason='MIGRATION_MARKER_MISMATCH'},
+   @{name='WRONG_NEW_SHA';drop=@();changes=@{package_sha256=('e'*64)};extra=@{};reason='MIGRATION_MARKER_MISMATCH'},
+   @{name='SOURCE_ONLY_FALSE';drop=@();changes=@{source_only=$false};extra=@{};reason='MIGRATION_MARKER_MISMATCH'},
+   @{name='SQL_PROVISIONED';drop=@();changes=@{sql_provisioned=$true};extra=@{};reason='MIGRATION_MARKER_MISMATCH'},
+   @{name='TUNNEL_PROVISIONED';drop=@();changes=@{tunnel_key_provisioned=$true};extra=@{};reason='MIGRATION_MARKER_MISMATCH'},
+   @{name='FLAG_STRING';drop=@();changes=@{source_only='True'};extra=@{};reason='MIGRATION_MARKER_MISMATCH'},
+   @{name='EXTRA_KEY';drop=@();changes=@{};extra=@{untrusted='YES'};reason='MIGRATION_MARKER_FIELDS'}
+  )
+  foreach($v in $invalid){
+   $m=$goodMarker | ConvertFrom-Json
+   foreach($name in $v.drop){$m.PSObject.Properties.Remove([string]$name)}
+   foreach($name in @($v.changes.Keys)){$m.PSObject.Properties[[string]$name].Value=$v.changes[$name]}
+   foreach($name in @($v.extra.Keys)){$m|Add-Member -NotePropertyName ([string]$name) -NotePropertyValue $v.extra[$name]}
+   [IO.File]::WriteAllText($script:marker,(ConvertTo-Json -InputObject $m -Depth 6))
+   Set-ProtectedAcl $script:marker $serviceSid $false $false
+   Assert-ExpectedFailure {Verify-PartialMigration $oldPkg $newPkg $true} $v.reason
+   Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} $v.reason
+   Assert-ExpectedFailure {Rollback-PartialMigration $oldPkg $newPkg $true} $v.reason
+   Assert-NewTree $script:root $newPkg
+   Assert-OldTree $script:migrationBackup $oldPkg
+   if(Test-Path -LiteralPath $script:migrationStage){throw 'INVALID_MARKER_MOVED_CANDIDATE'}
+   Write-Host "NEGATIVE_MIGRATION_MARKER=$($v.name) PASS; NO_MOVE=YES"
+   $count++
+  }
+  [IO.File]::WriteAllText($script:marker,'{"broken":')
+  Set-ProtectedAcl $script:marker $serviceSid $false $false
+  Assert-ExpectedFailure {Verify-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_CORRUPT'
+  Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_CORRUPT'
+  Assert-ExpectedFailure {Rollback-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_CORRUPT'
+  if(Test-Path -LiteralPath $script:migrationStage){throw 'CORRUPT_MARKER_MOVED_CANDIDATE'}
+  [IO.File]::WriteAllText($script:marker,$goodMarker)
+  Set-ProtectedAcl $script:marker $serviceSid $false $false
+  $null=Assert-MigrationMarker $script:marker $oldPkg $newPkg
+  Write-Host 'NEGATIVE_MIGRATION_MARKER=CORRUPT_JSON PASS; NO_MOVE=YES';$count++
+
+  # MIG-02: recover is strictly read-only until exact candidate SHA/ACL/marker
+  # and full old backup are proven. Foreign content and tamper must not move.
+  $foreignRootFile=Join-Path $script:state 'patient.txt'
+  [IO.File]::WriteAllText($foreignRootFile,'PRESERVE_FOREIGN')
+  Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} 'UNRECOGNIZED_INSTALL_FILE'
+  if((Get-Content $foreignRootFile -Raw).Trim() -cne 'PRESERVE_FOREIGN' -or
+      (Test-Path -LiteralPath $script:migrationStage)){throw 'FOREIGN_ROOT_MOVED'}
+  Assert-OldTree $script:migrationBackup $oldPkg
+  Remove-Item -LiteralPath $foreignRootFile -Force
+  Write-Host 'NEGATIVE_MIGRATION_RECOVER=FOREIGN_ROOT PASS; NO_MOVE=YES';$count++
+  $newExe=Join-Path $script:app 'host\AzIdentResearchHost.exe'
+  [IO.File]::WriteAllText($newExe,'TAMPERED_HOST')
+  Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} 'MODIFIED_INSTALLED_FILE'
+  if((Get-Content $newExe -Raw).Trim() -cne 'TAMPERED_HOST' -or
+     (Test-Path -LiteralPath $script:migrationStage)){throw 'TAMPERED_ROOT_MOVED'}
+  Assert-OldTree $script:migrationBackup $oldPkg
+  Copy-Item -LiteralPath (Join-Path $newSource 'payload/host/AzIdentResearchHost.exe') -Destination $newExe -Force
+  Set-ProtectedAcl $newExe $serviceSid $false $false
+  Write-Host 'NEGATIVE_MIGRATION_RECOVER=TAMPERED_HOST PASS; NO_MOVE=YES';$count++
+  $acl=Get-Acl -LiteralPath $newExe
+  $svcAccess=@($acl.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]) |
+    Where-Object {$_.IdentityReference.Value -ceq $serviceSid.Value})
+  if($svcAccess.Count -ne 1){throw 'MIGRATION_ACL_TEST_INVALID'}
+  $null=$acl.RemoveAccessRuleSpecific($svcAccess[0])
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+   $serviceSid,[Security.AccessControl.FileSystemRights]::FullControl,
+   [Security.AccessControl.AccessControlType]::Allow))
+  Set-Acl -LiteralPath $newExe -AclObject $acl
+  Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} 'ACL_EXACT_RIGHTS_REQUIRED'
+  if(Test-Path -LiteralPath $script:migrationStage){throw 'FOREIGN_ACL_ROOT_MOVED'}
+  Set-ProtectedAcl $newExe $serviceSid $false $false
+  Assert-NewTree $script:root $newPkg
+  Assert-OldTree $script:migrationBackup $oldPkg
+  Write-Host 'NEGATIVE_MIGRATION_RECOVER=FOREIGN_ACL PASS; NO_MOVE=YES';$count++
+  Verify-PartialMigration $oldPkg $newPkg $true
   # A committed migration is observed, not reverted.
   Recover-PartialMigration $oldPkg $newPkg $true
   Assert-NewTree $script:root $newPkg;$count++
   Rollback-PartialMigration $oldPkg $newPkg $true
   Assert-OldTree $script:root $oldPkg
   if(-not (Test-Path $script:migrationStage)){throw 'CANDIDATE_LOST'};$count++
+
+  # MIG-03: rollback preserves the finalized candidate in stage. A second
+  # MigratePartial and prepared-only Recover must both reject BEFORE rename.
+  $stageMarker=Join-Path $script:migrationStage 'source-only-installation.json'
+  $finalStageMarker=[IO.File]::ReadAllText($stageMarker)
+  $null=Assert-MigrationMarker $stageMarker $oldPkg $newPkg
+  Assert-ExpectedFailure {Apply-PartialMigration $oldPkg $newPkg $true ''} 'MIGRATION_STAGE_FINALIZED'
+  Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_STAGE_FINALIZED'
+  Assert-OldTree $script:root $oldPkg
+  if(Test-Path -LiteralPath $script:migrationBackup){throw 'FINALIZED_STAGE_RETRY_MOVED_OLD'}
+  if([IO.File]::ReadAllText($stageMarker) -cne $finalStageMarker){throw 'FINALIZED_STAGE_MARKER_CHANGED'}
+  Write-Host 'NEGATIVE_MIGRATION_STAGE=FINALIZED_RETRY PASS; ORIGINAL_UNCHANGED=YES';$count++
+  # If a forged or damaged final marker occupies stage, do not adopt it.
+  [IO.File]::WriteAllText($stageMarker,'{"invalid":')
+  Set-ProtectedAcl $stageMarker $serviceSid $false $false
+  Assert-ExpectedFailure {Apply-PartialMigration $oldPkg $newPkg $true ''} 'MIGRATION_MARKER_CORRUPT'
+  Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_CORRUPT'
+  Assert-OldTree $script:root $oldPkg
+  if(Test-Path -LiteralPath $script:migrationBackup){throw 'CORRUPT_STAGE_MOVED_OLD'}
+  Write-Host 'NEGATIVE_MIGRATION_STAGE=CORRUPT_MARKER PASS; ORIGINAL_UNCHANGED=YES';$count++
+  $stageOrdinary=ConvertFrom-Json $finalStageMarker
+  $stageOrdinary.PSObject.Properties.Remove('migrated_from_sha256')
+  $stageOrdinary.PSObject.Properties.Remove('backup_directory')
+  [IO.File]::WriteAllText($stageMarker,(ConvertTo-Json -InputObject $stageOrdinary -Depth 6))
+  Set-ProtectedAcl $stageMarker $serviceSid $false $false
+  Assert-ExpectedFailure {Apply-PartialMigration $oldPkg $newPkg $true ''} 'MIGRATION_MARKER_FIELDS'
+  Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} 'MIGRATION_MARKER_FIELDS'
+  Assert-OldTree $script:root $oldPkg
+  if(Test-Path -LiteralPath $script:migrationBackup){throw 'FOREIGN_STAGE_MOVED_OLD'}
+  Write-Host 'NEGATIVE_MIGRATION_STAGE=FOREIGN_MARKER PASS; ORIGINAL_UNCHANGED=YES';$count++
+  [IO.File]::WriteAllText($stageMarker,$finalStageMarker)
+  Set-ProtectedAcl $stageMarker $serviceSid $false $false
+  $null=Assert-MigrationMarker $stageMarker $oldPkg $newPkg
   Remove-Item -LiteralPath $script:migrationStage -Recurse -Force
   # Simulated failure immediately after old directory rename.
   $blocked=$false
@@ -838,6 +948,16 @@ function Invoke-CIMigration{
   Stage-Migration $oldPkg $newPkg
   Move-ExactDirectory $script:root $script:migrationBackup
   Move-ExactDirectory $script:migrationStage $script:root
+
+  # MIG-02 with no final marker: a promoted but foreign root must not be moved.
+  $crashForeign=Join-Path $script:state 'patient.txt'
+  [IO.File]::WriteAllText($crashForeign,'PRESERVE_CRASH_FOREIGN')
+  Assert-ExpectedFailure {Recover-PartialMigration $oldPkg $newPkg $true} 'UNRECOGNIZED_INSTALL_FILE'
+  if((Get-Content $crashForeign -Raw).Trim() -cne 'PRESERVE_CRASH_FOREIGN' -or
+     (Test-Path $script:migrationStage)){throw 'CRASH_FOREIGN_ROOT_MOVED'}
+  Assert-OldTree $script:migrationBackup $oldPkg
+  Remove-Item -LiteralPath $crashForeign -Force
+  Write-Host 'NEGATIVE_MIGRATION_RECOVER=CRASH_FOREIGN_ROOT PASS; NO_MOVE=YES';$count++
   Recover-PartialMigration $oldPkg $newPkg $true
   Assert-OldTree $script:root $oldPkg
   Assert-NewTree $script:migrationStage $newPkg;$count++
