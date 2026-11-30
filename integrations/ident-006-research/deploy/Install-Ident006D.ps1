@@ -3,11 +3,14 @@
 # Windows PowerShell 5.1 and PowerShell 7.x: no .NET Core-only Path APIs.
 [CmdletBinding()]
 param(
- [ValidateSet('Preflight','CIInspect','CISafety','Apply','Recover','Verify','Rollback')]
+ [ValidateSet('Preflight','CIInspect','CISafety','Apply','Recover','Verify','Rollback','MigrationPreflight','MigratePartial','MigrationRecover','MigrationRollback','MigrationVerify')]
  [string]$Mode='Preflight',
  [string]$Package,
  [string]$ExpectedPackageSha256,
- [string]$ApprovalPhrase
+ [string]$ApprovalPhrase,
+ [string]$OldPackage,
+ [string]$ExpectedOldPackageSha256,
+ [string]$ExpectedNewBundleCommit
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -19,6 +22,8 @@ $app=Join-Path $root 'app'
 $state=Join-Path $root 'state'
 $intent=Join-Path $root 'install-intent.json'
 $marker=Join-Path $root 'source-only-installation.json'
+$migrationStage=$root+'-ident006d-stage'
+$migrationBackup=$root+'-ident006d-old-backup'
 $adminSid=[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
 $systemSid=[Security.Principal.SecurityIdentifier]::new('S-1-5-18')
 $serviceSid=$null
@@ -495,6 +500,169 @@ function Rollback-KnownOnly($pkg){
  Complete-EmptyRollbackRoot $root
  Write-Host 'OWNED_FILES_ROLLBACK=PASS; ROOT_REMOVED_IF_EMPTY=YES; IDENT=UNTOUCHED'
 }
+
+# SOURCE-ONLY. A complete, byte-verified old partial installation is atomically
+# moved to a sibling backup. Candidate files are staged separately and never
+# overwrite old files. All failed candidates remain available for inspection.
+function Assert-MigrationPair($old,$new,[string]$bundle){
+ if($old.sha -cne '05bdf444266d3941c5a6f88ba9a61366eae369f0e3e2197c46c3fdd9d2a424fb' -or
+    $old.manifest.bundle_commit -cne '7829b9021980ae3667750695f8fc0d53b20368f5'){throw 'OLD_PACKAGE_NOT_AUDITED'}
+ if($new.sha -ceq $old.sha -or $bundle -cnotmatch '^[a-f0-9]{40}$' -or
+    $new.manifest.bundle_commit -cne $bundle -or
+    $bundle -ceq $old.manifest.bundle_commit){throw 'NEW_PACKAGE_NOT_PINNED'}
+}
+function Assert-MigrationPaths {
+ if($migrationStage -cne ($root+'-ident006d-stage') -or
+    $migrationBackup -cne ($root+'-ident006d-old-backup')){throw 'MIGRATION_SCOPE'}
+ foreach($p in @($root,$migrationStage,$migrationBackup)){Assert-PlainPath $p}
+ if([IO.Path]::GetDirectoryName($root) -cne [IO.Path]::GetDirectoryName($migrationStage) -or
+    [IO.Path]::GetDirectoryName($root) -cne [IO.Path]::GetDirectoryName($migrationBackup)){throw 'MIGRATION_PARENT'}
+}
+function Assert-MigrationService([bool]$ciMode){
+ if($ciMode){
+  if($env:GITHUB_ACTIONS -cne 'true' -or
+     -not $root.StartsWith((Join-Path $env:TEMP 'ident006d-migration-'),[StringComparison]::OrdinalIgnoreCase) -or
+     $null -eq $script:ciMigrationService){throw 'CI_ONLY'}
+  Assert-ServiceDescriptor $script:ciMigrationService (Join-Path $app 'host\AzIdentResearchHost.exe')
+ }else{ $null=Assert-ServiceOwned $false }
+}
+function Assert-ExactJournal([string]$path,[string]$sha){
+ $null=Assert-Ordinary $path $false
+ try{$j=Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop}catch{throw 'INSTALL_INTENT_CORRUPT'}
+ if($null -eq $j -or $j.schema -ne 1 -or $j.operation -cne 'EX18_4_SOURCE_ONLY_INSTALL' -or
+    $j.source_commit -cne $baseline -or $j.package_sha256 -cne $sha){throw 'INSTALL_INTENT_MISMATCH'}
+}
+function Assert-OldTree([string]$place,$pkg){
+ $null=Assert-Ordinary $place $true
+ Assert-CompleteTree $place $pkg.manifest
+ Assert-ExactJournal (Join-Path $place 'install-intent.json') $pkg.sha
+ if(Test-Path -LiteralPath (Join-Path $place 'source-only-installation.json')){throw 'OLD_INSTALL_ALREADY_COMPLETED'}
+}
+function Assert-NewTree([string]$place,$pkg){
+ $null=Assert-Ordinary $place $true
+ Assert-CompleteTree $place $pkg.manifest
+ Assert-ExactJournal (Join-Path $place 'install-intent.json') $pkg.sha
+}
+function Assert-MigrationBaseline($old,[bool]$ciMode){
+ Assert-MigrationPaths
+ if(-not (Test-Path -LiteralPath $root)){throw 'PARTIAL_INSTALLATION_NOT_FOUND'}
+ Assert-OldTree $root $old
+ Assert-MigrationService $ciMode
+ if(Test-Path -LiteralPath $migrationBackup){throw 'MIGRATION_BACKUP_EXISTS'}
+}
+function Stage-Migration($new){
+ if(Test-Path -LiteralPath $migrationStage){
+  Assert-ExistingAclTree $migrationStage $new.manifest
+  Assert-ExactJournal (Join-Path $migrationStage 'install-intent.json') $new.sha
+ }else{
+  Ensure-ProtectedDir $migrationStage $false
+  Write-PrivateJson (Join-Path $migrationStage 'install-intent.json') ([ordered]@{
+   schema=1;operation='EX18_4_SOURCE_ONLY_INSTALL';source_commit=$baseline;package_sha256=$new.sha
+  })
+ }
+ Copy-ManagedPayload $new (Get-ManagedMap $new.manifest) $migrationStage
+ Assert-NewTree $migrationStage $new
+}
+function Move-ExactDirectory([string]$from,[string]$to){
+ Assert-MigrationPaths
+ $null=Assert-Ordinary $from $true
+ if(Test-Path -LiteralPath $to){throw 'MIGRATION_DESTINATION_EXISTS'}
+ # Both siblings have the same protected NTFS parent. Rename never overwrites.
+ [IO.Directory]::Move($from,$to)
+}
+function Restore-OldRoot($old,[bool]$ciMode){
+ Assert-MigrationPaths
+ if(-not (Test-Path -LiteralPath $migrationBackup)){throw 'MIGRATION_BACKUP_MISSING'}
+ Assert-OldTree $migrationBackup $old
+ Assert-MigrationService $ciMode
+ if(Test-Path -LiteralPath $root){
+  if(Test-Path -LiteralPath $migrationStage){throw 'MIGRATION_STAGE_CONFLICT'}
+  # Preserve the candidate intact, including unexpected content: no deletion.
+  Move-ExactDirectory $root $migrationStage
+ }
+ Move-ExactDirectory $migrationBackup $root
+ Assert-OldTree $root $old
+ Assert-MigrationService $ciMode
+ Write-Host 'MIGRATION_OLD_RESTORED=PASS; CANDIDATE_PRESERVED=YES; SERVICE=STOPPED'
+}
+function Apply-PartialMigration($old,$new,[bool]$ciMode,[string]$ciFault){
+ if($ciFault -and -not $ciMode){throw 'FAULT_INJECTION_FORBIDDEN'}
+ Assert-MigrationBaseline $old $ciMode
+ Stage-Migration $new
+ Assert-NewTree $migrationStage $new
+ Assert-OldTree $root $old
+ Assert-MigrationService $ciMode
+ try{
+  Move-ExactDirectory $root $migrationBackup
+  if($ciFault -ceq 'old-moved'){throw 'SYNTHETIC_FAULT'}
+  Move-ExactDirectory $migrationStage $root
+  if($ciFault -ceq 'new-moved'){throw 'SYNTHETIC_FAULT'}
+  Assert-NewTree $root $new
+  Assert-MigrationService $ciMode
+  if(-not $ciMode){
+   $m=Get-ManagedMap $new.manifest
+   $exe=Join-Path $app 'host\AzIdentResearchHost.exe'
+   Assert-PayloadDigest $exe $m['app/host/AzIdentResearchHost.exe'] 'HOST_SHA256_MISMATCH'
+   & $exe '--verify-staging'
+   if($LASTEXITCODE -ne 0){throw 'MIGRATED_HOST_LAYOUT_INVALID'}
+  }
+  Write-PrivateJson $marker ([ordered]@{
+   source_commit=$baseline;package_sha256=$new.sha;service=$serviceName;source_only=$true;
+   sql_provisioned=$false;tunnel_key_provisioned=$false;
+   migrated_from_sha256=$old.sha;backup_directory=[IO.Path]::GetFileName($migrationBackup)
+  })
+  $null=Assert-Marker $new.sha $false
+  Assert-NewTree $root $new
+  Assert-OldTree $migrationBackup $old
+  Assert-MigrationService $ciMode
+  Write-Host 'MIGRATION=PASS; SERVICE=STOPPED; OLD_BACKUP=RETAINED; SQL_CONNECTION=NONE; TUNNEL=NOT_STARTED'
+ }catch{
+  $reason=$_.Exception.Message
+  try{Restore-OldRoot $old $ciMode}
+  catch{throw ('MIGRATION_HALTED_BACKUP_PRESERVED; ORIGINAL='+$reason+'; RESTORE='+$_.Exception.Message)}
+  throw ('MIGRATION_FAILED_OLD_RESTORED; REASON='+$reason)
+ }
+}
+function Recover-PartialMigration($old,$new,[bool]$ciMode){
+ Assert-MigrationPaths
+ Assert-MigrationService $ciMode
+ if(-not (Test-Path -LiteralPath $migrationBackup)){
+  if((Test-Path -LiteralPath $root) -and (Test-Path -LiteralPath $migrationStage)){
+   Assert-OldTree $root $old
+   Assert-NewTree $migrationStage $new
+   Write-Host 'MIGRATION_PREPARED_ONLY=PASS; ORIGINAL_UNCHANGED=YES'
+   return
+  }
+  throw 'MIGRATION_RECOVERY_EVIDENCE_MISSING'
+ }
+ Assert-OldTree $migrationBackup $old
+ if(Test-Path -LiteralPath $root){
+  $null=Assert-Ordinary $root $true
+  if(Test-Path -LiteralPath $migrationStage){throw 'MIGRATION_STAGE_CONFLICT'}
+  $done=$false
+  try{
+   Assert-NewTree $root $new
+   if(Test-Path -LiteralPath $marker){$null=Assert-Marker $new.sha $false;$done=$true}
+  }catch{$done=$false}
+  if($done){
+   Write-Host 'MIGRATION_RECOVER=ALREADY_COMMITTED; OLD_BACKUP=RETAINED; SERVICE=STOPPED'
+   return
+  }
+ }
+ Restore-OldRoot $old $ciMode
+ Write-Host 'MIGRATION_RECOVER=OLD_RESTORED; FILES_DELETED=NONE'
+}
+function Rollback-PartialMigration($old,$new,[bool]$ciMode){
+ Assert-MigrationPaths
+ Assert-MigrationService $ciMode
+ if(Test-Path -LiteralPath $migrationStage){throw 'MIGRATION_STAGE_CONFLICT'}
+ Assert-OldTree $migrationBackup $old
+ Assert-NewTree $root $new
+ $null=Assert-Marker $new.sha $false
+ Restore-OldRoot $old $ciMode
+ Write-Host 'MIGRATION_ROLLBACK=PASS; ORIGINAL_RESTORED=YES; NEW_FILES_PRESERVED=YES'
+}
+
 function Assert-ExpectedFailure([scriptblock]$action,[string]$reason){
  $caught=$false
  try{$null=& $action}catch{
@@ -669,6 +837,68 @@ function Invoke-CISafety {
 }
 
 switch($Mode){
+ 'MigrationPreflight' {
+  Assert-Host $true
+  $old=Inspect-Package $OldPackage $ExpectedOldPackageSha256
+  try{$new=Inspect-Package $Package $ExpectedPackageSha256
+   try{Assert-MigrationPair $old $new $ExpectedNewBundleCommit
+    Invoke-AclPreflight
+    Assert-MigrationBaseline $old $false
+    if(Test-Path -LiteralPath $migrationStage){throw 'MIGRATION_STAGE_EXISTS'}
+    Write-Host 'MIGRATION_PREFLIGHT=PASS; TARGET_UNMODIFIED=YES; SERVICE=STOPPED'
+   }finally{Remove-Item -LiteralPath $new.temp -Recurse -Force -ErrorAction SilentlyContinue}
+  }finally{Remove-Item -LiteralPath $old.temp -Recurse -Force -ErrorAction SilentlyContinue}
+ }
+ 'MigratePartial' {
+  Assert-Host $true
+  if($ApprovalPhrase -cne 'AZ-IDENT-EX18-4-AUDITED-PARTIAL-MIGRATION'){throw 'MIGRATION_NOT_AUTHORIZED'}
+  $old=Inspect-Package $OldPackage $ExpectedOldPackageSha256
+  try{$new=Inspect-Package $Package $ExpectedPackageSha256
+   try{Assert-MigrationPair $old $new $ExpectedNewBundleCommit
+    Invoke-AclPreflight
+    Apply-PartialMigration $old $new $false ''
+   }finally{Remove-Item -LiteralPath $new.temp -Recurse -Force -ErrorAction SilentlyContinue}
+  }finally{Remove-Item -LiteralPath $old.temp -Recurse -Force -ErrorAction SilentlyContinue}
+ }
+ 'MigrationRecover' {
+  Assert-Host $true
+  if($ApprovalPhrase -cne 'AZ-IDENT-EX18-4-AUDITED-MIGRATION-RECOVER'){throw 'MIGRATION_RECOVER_NOT_AUTHORIZED'}
+  $old=Inspect-Package $OldPackage $ExpectedOldPackageSha256
+  try{$new=Inspect-Package $Package $ExpectedPackageSha256
+   try{Assert-MigrationPair $old $new $ExpectedNewBundleCommit
+    Invoke-AclPreflight
+    Recover-PartialMigration $old $new $false
+   }finally{Remove-Item -LiteralPath $new.temp -Recurse -Force -ErrorAction SilentlyContinue}
+  }finally{Remove-Item -LiteralPath $old.temp -Recurse -Force -ErrorAction SilentlyContinue}
+ }
+ 'MigrationRollback' {
+  Assert-Host $true
+  if($ApprovalPhrase -cne 'AZ-IDENT-EX18-4-AUDITED-MIGRATION-ROLLBACK'){throw 'MIGRATION_ROLLBACK_NOT_AUTHORIZED'}
+  $old=Inspect-Package $OldPackage $ExpectedOldPackageSha256
+  try{$new=Inspect-Package $Package $ExpectedPackageSha256
+   try{Assert-MigrationPair $old $new $ExpectedNewBundleCommit
+    Invoke-AclPreflight
+    Rollback-PartialMigration $old $new $false
+   }finally{Remove-Item -LiteralPath $new.temp -Recurse -Force -ErrorAction SilentlyContinue}
+  }finally{Remove-Item -LiteralPath $old.temp -Recurse -Force -ErrorAction SilentlyContinue}
+ }
+ 'MigrationVerify' {
+  Assert-Host $true
+  $old=Inspect-Package $OldPackage $ExpectedOldPackageSha256
+  try{$new=Inspect-Package $Package $ExpectedPackageSha256
+   try{Assert-MigrationPair $old $new $ExpectedNewBundleCommit
+    Invoke-AclPreflight
+    Assert-MigrationPaths
+    Assert-MigrationService $false
+    if(Test-Path -LiteralPath $migrationStage){throw 'MIGRATION_STAGE_CONFLICT'}
+    Assert-OldTree $migrationBackup $old
+    Assert-NewTree $root $new
+    $null=Assert-Marker $new.sha $false
+    Write-Host 'MIGRATION_VERIFY=PASS; OLD_BACKUP=RETAINED; SERVICE=STOPPED'
+   }finally{Remove-Item -LiteralPath $new.temp -Recurse -Force -ErrorAction SilentlyContinue}
+  }finally{Remove-Item -LiteralPath $old.temp -Recurse -Force -ErrorAction SilentlyContinue}
+ }
+
  'CIInspect' {
   if($env:GITHUB_ACTIONS -cne 'true'){throw 'CI_ONLY'}
   $pkg=Inspect-Package $Package $ExpectedPackageSha256
