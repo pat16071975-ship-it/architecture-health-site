@@ -102,7 +102,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'WINPS51_SAFETY' }
           & pwsh -NoProfile -NonInteractive -File $installer -Mode CISafety
           if ($LASTEXITCODE -ne 0) { throw 'PWSH7_SAFETY' }
-          Write-Host 'OFFICIAL_CLIENT=PASS; INSTALLER_SYNTAX=PASS; WINPS51_SAFETY=PASS; PWSH7_SAFETY=PASS'
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $installer -Mode CIMigration
+          if ($LASTEXITCODE -ne 0) { throw 'WINPS51_MIGRATION' }
+          & pwsh -NoProfile -NonInteractive -File $installer -Mode CIMigration
+          if ($LASTEXITCODE -ne 0) { throw 'PWSH7_MIGRATION' }
+          Write-Host 'OFFICIAL_CLIENT=PASS; INSTALLER_SYNTAX=PASS; WINPS51_SAFETY=PASS; PWSH7_SAFETY=PASS; WINPS51_MIGRATION=PASS; PWSH7_MIGRATION=PASS'
       - name: Manifest, hashes, source-only ZIP and offline package inspection
         run: |
           $ErrorActionPreference='Stop'

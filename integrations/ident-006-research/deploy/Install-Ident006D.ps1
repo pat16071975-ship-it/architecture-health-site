@@ -3,7 +3,7 @@
 # Windows PowerShell 5.1 and PowerShell 7.x: no .NET Core-only Path APIs.
 [CmdletBinding()]
 param(
- [ValidateSet('Preflight','CIInspect','CISafety','Apply','Recover','Verify','Rollback','MigrationPreflight','MigratePartial','MigrationRecover','MigrationRollback','MigrationVerify')]
+ [ValidateSet('CIMigration','Preflight','CIInspect','CISafety','Apply','Recover','Verify','Rollback','MigrationPreflight','MigratePartial','MigrationRecover','MigrationRollback','MigrationVerify')]
  [string]$Mode='Preflight',
  [string]$Package,
  [string]$ExpectedPackageSha256,
@@ -663,6 +663,136 @@ function Rollback-PartialMigration($old,$new,[bool]$ciMode){
  Write-Host 'MIGRATION_ROLLBACK=PASS; ORIGINAL_RESTORED=YES; NEW_FILES_PRESERVED=YES'
 }
 
+
+function Invoke-CIMigration{
+ if($env:GITHUB_ACTIONS -cne 'true'){throw 'CI_ONLY'}
+ $saved=@{root=$script:root;app=$script:app;state=$script:state;intent=$script:intent;marker=$script:marker;
+  stage=$script:migrationStage;backup=$script:migrationBackup}
+ $dir=Join-Path $env:TEMP ('ident006d-migration-'+[Guid]::NewGuid().ToString('N'))
+ $script:root=Join-Path $dir 'AZ-IDENT-RESEARCH'
+ $script:app=Join-Path $script:root 'app'
+ $script:state=Join-Path $script:root 'state'
+ $script:intent=Join-Path $script:root 'install-intent.json'
+ $script:marker=Join-Path $script:root 'source-only-installation.json'
+ $script:migrationStage=$script:root+'-ident006d-stage'
+ $script:migrationBackup=$script:root+'-ident006d-old-backup'
+ $script:ciMigrationService=[pscustomobject]@{
+  State='Stopped';PathName=('"'+(Join-Path $script:app 'host\AzIdentResearchHost.exe')+'"');
+  StartName='NT SERVICE\AzIdentResearch';StartMode='Manual'
+ }
+ $oldSource=Join-Path $dir 'old'
+ $newSource=Join-Path $dir 'new'
+ $oldPkg=@{sha=('a'*64);temp=$oldSource}
+ $newPkg=@{sha=('b'*64);temp=$newSource}
+ $count=0
+ try{
+  Invoke-AclPreflight
+  foreach($src in @($oldSource,$newSource)){
+   foreach($sub in @('bridge','host','tunnel')){New-Item -ItemType Directory -Force -Path (Join-Path $src ('payload\'+$sub)) | Out-Null}
+  }
+  $oldFiles=@();$newFiles=@()
+  foreach($f in @('bridge/AzIdentResearch.exe','host/AzIdentResearchHost.exe','tunnel/tunnel-client.exe')){
+   $relative='payload/'+$f
+   $o=Join-Path $oldSource $relative;$n=Join-Path $newSource $relative
+   [IO.File]::WriteAllText($o,'OLD-'+$f)
+   [IO.File]::WriteAllText($n,'NEW-'+$f)
+   $oldFiles+=([pscustomobject]@{path=$relative;length=(Get-Item $o).Length;sha256=(Get-FileHash $o).Hash.ToLowerInvariant()})
+   $newFiles+=([pscustomobject]@{path=$relative;length=(Get-Item $n).Length;sha256=(Get-FileHash $n).Hash.ToLowerInvariant()})
+  }
+  $oldPkg.manifest=[pscustomobject]@{files=$oldFiles}
+  $newPkg.manifest=[pscustomobject]@{files=$newFiles}
+  Ensure-ProtectedDir $script:root $false
+  Copy-ManagedPayload $oldPkg (Get-ManagedMap $oldPkg.manifest) $script:root
+  Write-PrivateJson $script:intent ([ordered]@{
+   schema=1;operation='EX18_4_SOURCE_ONLY_INSTALL';source_commit=$baseline;package_sha256=$oldPkg.sha
+  })
+  Assert-MigrationBaseline $oldPkg $true;$count++
+  # Unrecognized file: migration must reject and preserve the file.
+  $unknown=Join-Path $script:state 'unknown.dat'
+  [IO.File]::WriteAllText($unknown,'PRESERVE')
+  Assert-ExpectedFailure {Assert-MigrationBaseline $oldPkg $true} 'UNRECOGNIZED_INSTALL_FILE'
+  if((Get-Content $unknown -Raw).Trim() -cne 'PRESERVE'){throw 'UNKNOWN_DESTROYED'}
+  Remove-Item -LiteralPath $unknown -Force;$count++
+  # Modified old binary: must block before moving any install paths.
+  $exe=Join-Path $script:app 'host\AzIdentResearchHost.exe'
+  [IO.File]::WriteAllText($exe,'TAMPER')
+  Assert-ExpectedFailure {Assert-MigrationBaseline $oldPkg $true} 'MODIFIED_INSTALLED_FILE'
+  Copy-Item (Join-Path $oldSource 'payload/host/AzIdentResearchHost.exe') $exe -Force
+  Set-ProtectedAcl $exe $serviceSid $false $false;$count++
+  # Foreign old journal is never adopted.
+  $validJournal=Get-Content $script:intent -Raw
+  [IO.File]::WriteAllText($script:intent,$validJournal.Replace($oldPkg.sha,('f'*64)))
+  Assert-ExpectedFailure {Assert-MigrationBaseline $oldPkg $true} 'INSTALL_INTENT_MISMATCH'
+  [IO.File]::WriteAllText($script:intent,$validJournal);$count++
+  # Service identity, command and status must remain exact.
+  $script:ciMigrationService.State='Running'
+  Assert-ExpectedFailure {Assert-MigrationBaseline $oldPkg $true} 'FOREIGN_OR_RUNNING_SERVICE'
+  $script:ciMigrationService.State='Stopped';$count++
+  $script:ciMigrationService.StartName='LocalSystem'
+  Assert-ExpectedFailure {Assert-MigrationBaseline $oldPkg $true} 'FOREIGN_OR_RUNNING_SERVICE'
+  $script:ciMigrationService.StartName='NT SERVICE\AzIdentResearch';$count++
+  # Foreign stage with an unknown child: no adoption, no deletion.
+  New-Item -ItemType Directory -Path $script:migrationStage | Out-Null
+  $foreign=Join-Path $script:migrationStage 'foreign.txt'
+  [IO.File]::WriteAllText($foreign,'PRESERVE')
+  Assert-ExpectedFailure {Apply-PartialMigration $oldPkg $newPkg $true ''} 'UNRECOGNIZED_INSTALL_FILE'
+  if((Get-Content $foreign -Raw).Trim() -cne 'PRESERVE'){throw 'FOREIGN_STAGE_DESTROYED'}
+  Remove-Item -LiteralPath $script:migrationStage -Recurse -Force;$count++
+  # Full install migration; old manifest and journal remain byte-verifiable.
+  Apply-PartialMigration $oldPkg $newPkg $true ''
+  Assert-NewTree $script:root $newPkg
+  Assert-OldTree $script:migrationBackup $oldPkg
+  $null=Assert-Marker $newPkg.sha $false;$count++
+  # A committed migration is observed, not reverted.
+  Recover-PartialMigration $oldPkg $newPkg $true
+  Assert-NewTree $script:root $newPkg;$count++
+  Rollback-PartialMigration $oldPkg $newPkg $true
+  Assert-OldTree $script:root $oldPkg
+  if(-not (Test-Path $script:migrationStage)){throw 'CANDIDATE_LOST'};$count++
+  Remove-Item -LiteralPath $script:migrationStage -Recurse -Force
+  # Simulated failure immediately after old directory rename.
+  $blocked=$false
+  try{Apply-PartialMigration $oldPkg $newPkg $true 'old-moved'}
+  catch{if($_.Exception.Message -like 'MIGRATION_FAILED_OLD_RESTORED*'){$blocked=$true}else{throw}}
+  if(-not $blocked){throw 'FAULT_NOT_TRIGGERED'}
+  Assert-OldTree $script:root $oldPkg
+  Assert-NewTree $script:migrationStage $newPkg;$count++
+  Remove-Item -LiteralPath $script:migrationStage -Recurse -Force
+  # Simulated failure after new directory promotion.
+  $blocked=$false
+  try{Apply-PartialMigration $oldPkg $newPkg $true 'new-moved'}
+  catch{if($_.Exception.Message -like 'MIGRATION_FAILED_OLD_RESTORED*'){$blocked=$true}else{throw}}
+  if(-not $blocked){throw 'FAULT_NOT_TRIGGERED'}
+  Assert-OldTree $script:root $oldPkg
+  Assert-NewTree $script:migrationStage $newPkg;$count++
+  Remove-Item -LiteralPath $script:migrationStage -Recurse -Force
+  # Process crash after old rename: recovery must restore old and preserve stage.
+  Stage-Migration $newPkg
+  Move-ExactDirectory $script:root $script:migrationBackup
+  Recover-PartialMigration $oldPkg $newPkg $true
+  Assert-OldTree $script:root $oldPkg
+  Assert-NewTree $script:migrationStage $newPkg;$count++
+  Remove-Item -LiteralPath $script:migrationStage -Recurse -Force
+  # Process crash after new promotion but before a final success marker.
+  Stage-Migration $newPkg
+  Move-ExactDirectory $script:root $script:migrationBackup
+  Move-ExactDirectory $script:migrationStage $script:root
+  Recover-PartialMigration $oldPkg $newPkg $true
+  Assert-OldTree $script:root $oldPkg
+  Assert-NewTree $script:migrationStage $newPkg;$count++
+  Write-Host "CI_MIGRATION=$count/$count PASS; ORIGINAL_PRESERVED=YES; UNKNOWN_PRESERVED=YES; SERVICE=NONE; SQL_CONNECTION=NONE; TUNNEL=NONE"
+ }finally{
+  $script:root=$saved.root;$script:app=$saved.app;$script:state=$saved.state
+  $script:intent=$saved.intent;$script:marker=$saved.marker
+  $script:migrationStage=$saved.stage;$script:migrationBackup=$saved.backup
+  $script:ciMigrationService=$null
+  # Recursive cleanup restricted to a temporary synthetic runner fixture.
+  if($env:GITHUB_ACTIONS -ceq 'true' -and
+     $dir.StartsWith((Join-Path $env:TEMP 'ident006d-migration-'),[StringComparison]::OrdinalIgnoreCase) -and
+     (Test-Path -LiteralPath $dir)){Remove-Item -LiteralPath $dir -Recurse -Force}
+ }
+}
+
 function Assert-ExpectedFailure([scriptblock]$action,[string]$reason){
  $caught=$false
  try{$null=& $action}catch{
@@ -837,6 +967,7 @@ function Invoke-CISafety {
 }
 
 switch($Mode){
+ 'CIMigration' {Invoke-CIMigration}
  'MigrationPreflight' {
   Assert-Host $true
   $old=Inspect-Package $OldPackage $ExpectedOldPackageSha256
