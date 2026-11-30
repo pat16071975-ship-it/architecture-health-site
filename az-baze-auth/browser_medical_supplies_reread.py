@@ -403,6 +403,71 @@ def check_edit_preview_unit_cost_and_section(browser):
         print("MED_OCR_REREAD_BROWSER EDIT_PREVIEW_COST_SECTION_ARCHIVE_PASS", flush=True)
 
 
+def check_save_feedback_inline_error_noop_and_verified_state(browser):
+    """Page 7 analogue: unchanged saves must not create history entries."""
+    with local_session(browser, 1365) as session:
+        page, fixture = session.page, session.fixture
+        fields = json.loads(fixture.get_doc()["fields_json"])
+        fields[ocr.KEY]["pages"]["2"]["checked"] = False
+        fixture.conn.execute(
+            "UPDATE med_supply_documents SET fields_json=? WHERE id=1",
+            (json.dumps(fields, ensure_ascii=False),)
+        )
+        fixture.conn.commit()
+        old_stock = OCRRouteTests.snapshot_stock(fixture)
+        page.goto(session.origin + PATH + "?p=2")
+        assert "Сохранено, но не проверено" in page.locator("#ocr-save-status").inner_text()
+        assert "1 / 2 проверено" in page.locator("#ocr-progress").inner_text()
+        page.locator('#ocr-review [name="name"]').first.fill("Проверенное вручную имя")
+        assert "Есть несохранённые изменения" in page.locator("#ocr-save-status").inner_text()
+        with page.expect_navigation():
+            page.get_by_role("button", name="Сохранить разбор", exact=True).click()
+        assert "saved=1" in page.url
+        assert "#ocr-save-feedback" in page.url
+        assert "Изменения сохранены" in page.locator("#ocr-save-feedback").inner_text()
+        assert "Сохранено, но не проверено" in page.locator("#ocr-save-status").inner_text()
+        assert page.locator("#ocr-save-feedback").is_visible()
+        assert page.locator("#ocr-save-feedback").evaluate(
+            "el => el.getBoundingClientRect().top < innerHeight"
+        )
+        after_first = saved_snapshot(fixture)
+        assert not state(fixture)["pages"]["2"]["checked"]
+
+        with page.expect_navigation():
+            page.get_by_role("button", name="Сохранить разбор", exact=True).click()
+        assert "noop=1" in page.url
+        assert "#ocr-save-feedback" in page.url
+        assert "Изменений нет" in page.locator("#ocr-save-feedback").inner_text()
+        assert saved_snapshot(fixture) == after_first
+
+        page.locator('#ocr-review [name="quantity"]').first.fill("не число")
+        before_error = saved_snapshot(fixture)
+        url = page.url
+        with page.expect_response(lambda response: response.request.method == "POST"
+                                  and response.url.endswith("/save")) as rejected:
+            page.get_by_role("button", name="Сохранить разбор", exact=True).click()
+        assert rejected.value.status == 400
+        assert page.url == url
+        assert page.locator('#ocr-review [name="quantity"]').first.input_value() == "не число"
+        assert page.locator("#ocr-save-error").is_visible()
+        assert "Исправления в таблице не потеряны" in page.locator("#ocr-save-error").inner_text()
+        assert page.get_by_role("button", name="Сохранить разбор", exact=True).is_enabled()
+        assert saved_snapshot(fixture) == before_error
+
+        page.locator('#ocr-review [name="quantity"]').first.fill("2")
+        page.locator('#ocr-review [name="checked"]').check()
+        with page.expect_navigation():
+            page.get_by_role("button", name="Сохранить разбор", exact=True).click()
+        assert "#ocr-save-feedback" in page.url
+        assert "Страница проверена" in page.locator("#ocr-save-status").inner_text()
+        assert "2 / 2 проверено" in page.locator("#ocr-progress").inner_text()
+        assert state(fixture)["pages"]["2"]["checked"] is True
+        assert saved_snapshot(fixture)[2] == after_first[2] + 1
+        assert OCRRouteTests.snapshot_stock(fixture) == old_stock
+        assert not session.errors, session.errors
+        print("MED_OCR_REREAD_BROWSER INLINE_SAVE_NOOP_ERROR_PRESERVED_CHECKED_PASS", flush=True)
+
+
 if __name__ == "__main__":
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     with sync_playwright() as playwright:
@@ -415,5 +480,6 @@ if __name__ == "__main__":
             check_missing_preview_and_initial_recognition(browser)
             check_preview_token_cannot_select_another_page(browser)
             check_edit_preview_unit_cost_and_section(browser)
+            check_save_feedback_inline_error_noop_and_verified_state(browser)
         finally:
             browser.close()

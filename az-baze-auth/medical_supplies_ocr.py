@@ -1099,7 +1099,7 @@ def document(conn,doc_id,raw=False):
     return row,fields,state
 
 
-def store(conn,doc_id,version,sha,mutate,actor,action,details,archive_page=None):
+def store(conn,doc_id,version,sha,mutate,actor,action,details,archive_page=None,skip_noop=False):
     conn.execute("BEGIN IMMEDIATE")
     try:
         row,fields,state=document(conn,doc_id,raw=archive_page is not None)
@@ -1115,7 +1115,13 @@ def store(conn,doc_id,version,sha,mutate,actor,action,details,archive_page=None)
             archive=json.dumps(before,ensure_ascii=False,sort_keys=True,allow_nan=False)
             if len(archive.encode("utf-8"))>MAX_JSON:
                 raise ValueError("Прежний разбор слишком велик для записи в историю. Он не заменён.")
+        original_state=copy.deepcopy(state) if skip_noop else None
         mutate(state)
+        if skip_noop and state==original_state:
+            # Successful repeated saves are not new events or document updates.
+            # Roll back the write transaction without changing version/history.
+            conn.rollback()
+            return version
         fields[KEY]=state
         payload=json.dumps(fields,ensure_ascii=False,separators=(",",":"),allow_nan=False)
         if len(payload.encode("utf-8"))>MAX_JSON:
@@ -1402,6 +1408,23 @@ def parse_review(form,page_data,items,folders):
     return review
 
 
+def _ocr_feedback_success(location,version,checked,changed=True):
+    """JSON for the in-page save control; legacy HTML callers keep PRG."""
+    if request.headers.get("X-AZ-OCR-SAVE")=="1":
+        return jsonify(ok=True,redirect=location,version=version,
+                       checked=bool(checked),changed=bool(changed))
+    return redirect(location,code=303)
+
+
+def _ocr_feedback_error(message,status,back):
+    # The browser preserves all typed fields on an inline validation failure.
+    # No server HTML from this response is inserted into the DOM.
+    if request.headers.get("X-AZ-OCR-SAVE")=="1":
+        return jsonify(ok=False,error=message),status
+    return render_template("medical_supplies_error.html",
+                           title="Разбор документа",error=message,back=back),status
+
+
 def register(app,db,permission_required,require_csrf,csrf_token,can_manage):
     base="/accounting/medical-supplies/incoming/<int:doc_id>/ocr"
     @app.get(base)
@@ -1474,7 +1497,8 @@ def register(app,db,permission_required,require_csrf,csrf_token,can_manage):
                 can_apply_automatic=automatic_available and draft is not None and not automatic_reason,
                 automatic_unavailable_reason=automatic_reason,automatic_token=automatic_choice,
                 items=items,folders=folders,types=inbox.TYPES,csrf=csrf_token(),can_manage=can_manage(),
-                saved=request.args.get("saved")=="1",applied=request.args.get("applied")=="1"))
+                saved=request.args.get("saved")=="1",applied=request.args.get("applied")=="1",
+                noop=request.args.get("noop")=="1"))
             response.headers["Cache-Control"]="private, no-store"
             return response
         except LookupError:
@@ -1608,7 +1632,8 @@ def register(app,db,permission_required,require_csrf,csrf_token,can_manage):
                     and marker.get("token")==token==automatic_token(scope,marker["automatic_sha256"])):
                 # Only an immediate duplicate, with no intervening document
                 # edit, can succeed without another write or history event.
-                return redirect(url_for("medical_supplies_ocr_page",doc_id=doc_id,p=page,applied=1),code=303)
+                location=url_for("medical_supplies_ocr_page",doc_id=doc_id,p=page,applied=1)+"#ocr-save-feedback"
+                return _ocr_feedback_success(location,row["version"],previous.get("checked",False),changed=False)
             if version!=row["version"]:
                 raise inbox.Conflict("Карточка изменилась. Обновите страницу.")
             selected,expected,reason=automatic_draft(previous,**context)
@@ -1652,16 +1677,19 @@ def register(app,db,permission_required,require_csrf,csrf_token,can_manage):
                  "checked":review["checked"] if editing else False,
                  "review_scope":"goods","automatic_token":token,
                  "edited_before_apply":editing},archive_page=page)
-            return redirect(url_for("medical_supplies_ocr_page",doc_id=doc_id,p=page,applied=1),code=303)
+            location=url_for("medical_supplies_ocr_page",doc_id=doc_id,p=page,applied=1)+"#ocr-save-feedback"
+            return _ocr_feedback_success(location,version+1,review["checked"] if editing else False)
         except LookupError:
             abort(404)
         except inbox.Conflict as exc:
-            return render_template("medical_supplies_error.html",title="Разбор документа",error=str(exc),
-                back=url_for("medical_supplies_ocr_page",doc_id=doc_id,p=request.form.get("page","1"),view="automatic")),409
+            return _ocr_feedback_error(str(exc),409,
+                url_for("medical_supplies_ocr_page",doc_id=doc_id,
+                        p=request.form.get("page","1"),view="automatic"))
         except (ValueError,sqlite3.Error) as exc:
             message=str(exc) if isinstance(exc,ValueError) else "Не удалось сохранить новый разбор и его историю."
-            return render_template("medical_supplies_error.html",title="Разбор документа",error=message,
-                back=url_for("medical_supplies_ocr_page",doc_id=doc_id,p=request.form.get("page","1"),view="automatic")),400
+            return _ocr_feedback_error(message,400,
+                url_for("medical_supplies_ocr_page",doc_id=doc_id,
+                        p=request.form.get("page","1"),view="automatic"))
 
     @app.post(base+"/save")
     @permission_required("accounting")
@@ -1701,15 +1729,19 @@ def register(app,db,permission_required,require_csrf,csrf_token,can_manage):
                 target["candidates"]=data["candidates"]
                 target["extractor_version"]=EXTRACTOR_VERSION
                 target.update(review)
-            store(conn,doc_id,version,row["sha256"],mutate,g.user["id"],"ocr_review",
+            next_version=store(conn,doc_id,version,row["sha256"],mutate,g.user["id"],"ocr_review",
                   {"page":page,"rows":len(review["rows"]),"checked":review["checked"],
-                   "review_scope":review["review_scope"]})
-            return redirect(url_for("medical_supplies_ocr_page",doc_id=doc_id,p=page,saved=1),code=303)
+                   "review_scope":review["review_scope"]},skip_noop=True)
+            changed=next_version!=version
+            target=url_for("medical_supplies_ocr_page",doc_id=doc_id,p=page,
+                           **({"saved":1} if changed else {"noop":1}))+"#ocr-save-feedback"
+            return _ocr_feedback_success(target,next_version,review["checked"],changed=changed)
         except LookupError:
             abort(404)
         except inbox.Conflict as exc:
-            return render_template("medical_supplies_error.html",title="Разбор документа",error=str(exc),
-                back=url_for("medical_supplies_ocr_page",doc_id=doc_id)),409
-        except ValueError as exc:
-            return render_template("medical_supplies_error.html",title="Разбор документа",error=str(exc),
-                back=url_for("medical_supplies_ocr_page",doc_id=doc_id)),400
+            return _ocr_feedback_error(str(exc),409,
+                url_for("medical_supplies_ocr_page",doc_id=doc_id))
+        except (ValueError,sqlite3.Error) as exc:
+            message=str(exc) if isinstance(exc,ValueError) else "Не удалось сохранить разбор."
+            return _ocr_feedback_error(message,400,
+                url_for("medical_supplies_ocr_page",doc_id=doc_id))
