@@ -415,6 +415,15 @@ def check_save_feedback_inline_error_noop_and_verified_state(browser):
         )
         fixture.conn.commit()
         old_stock = OCRRouteTests.snapshot_stock(fixture)
+        before_open = saved_snapshot(fixture)
+        page.goto(session.origin + "/accounting/medical-supplies/incoming/?id=1")
+        opener = page.get_by_role("link", name="Открыть разбор", exact=True)
+        assert opener.is_visible()
+        assert opener.get_attribute("data-ocr-document") is None
+        with page.expect_navigation():
+            opener.click()
+        assert saved_snapshot(fixture) == before_open
+        # The complete OCR is opened, not run again by a misleading button.
         page.goto(session.origin + PATH + "?p=2")
         assert "Сохранено, но не проверено" in page.locator("#ocr-save-status").inner_text()
         assert "1 / 2 проверено" in page.locator("#ocr-progress").inner_text()
