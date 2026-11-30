@@ -553,6 +553,26 @@ def register(app, db, permission_required, require_csrf, csrf_token, user_permis
             selected = _document(conn, int(chosen)) if chosen else None
             if chosen and not selected:
                 abort(404)
+            ocr_started = ocr_complete = False
+            if selected and selected["content_type"]=="application/pdf":
+                # Only small OCR progress metadata is needed for the action label.
+                # Never read the original PDF blob or trigger OCR on this GET.
+                source=conn.execute(
+                    "SELECT fields_json FROM med_supply_documents WHERE id=?",
+                    (selected["id"],)
+                ).fetchone()
+                try:
+                    metadata=json.loads(source["fields_json"] or "{}")
+                    ocr_data=metadata.get("ocr_review_v1",{})
+                    pages=ocr_data.get("pages",{}) if isinstance(ocr_data,dict) else {}
+                    total=ocr_data.get("page_count") if isinstance(ocr_data,dict) else None
+                    if isinstance(pages,dict):
+                        ocr_started=bool(pages)
+                        ocr_complete=(ocr_started and isinstance(total,int)
+                                      and not isinstance(total,bool) and 1<=total<=20
+                                      and all(str(i) in pages for i in range(1,total+1)))
+                except (ValueError,TypeError,AttributeError):
+                    pass
             events = []
             if selected:
                 events = [
@@ -569,6 +589,7 @@ def register(app, db, permission_required, require_csrf, csrf_token, user_permis
                 "medical_supplies_documents.html",
                 title="Входящие документы — Медрасходка",
                 setup_pending=False, documents=rows, selected=selected,
+                ocr_started=ocr_started,ocr_complete=ocr_complete,
                 events=events, count=count, page_num=int(page_num),
                 can_manage=can_manage(), csrf=csrf_token(), error=error,
                 types=TYPES, statuses=STATUSES, q=q,

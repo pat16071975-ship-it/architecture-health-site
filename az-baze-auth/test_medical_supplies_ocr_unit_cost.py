@@ -105,6 +105,95 @@ class GoodsReviewRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code,200,response.get_data(as_text=True))
         return captured[0]
 
+    def test_unchecked_page_saves_once_then_noop_without_extra_history(self):
+        # The real page-7 failure: a click is not a confirmation checkbox.
+        self.seed()
+        stock=self.snapshot_stock()
+        headers={"X-AZ-OCR-SAVE":"1","Accept":"application/json"}
+        first=self.client(2).post(fixtures.PREFIX+"/save",
+            data=self.form(checked=""),headers=headers)
+        self.assertEqual(first.status_code,200,first.get_data(as_text=True))
+        self.assertTrue(first.json["ok"])
+        self.assertTrue(first.json["changed"])
+        self.assertFalse(first.json["checked"])
+        self.assertIn("saved=1",first.json["redirect"])
+        self.assertIn("#ocr-save-feedback",first.json["redirect"])
+        after_first=list(self.conn.iterdump())
+        doc=dict(self.get_doc())
+        count=self.conn.execute(
+            "SELECT count(*) FROM med_supply_document_events WHERE action='ocr_review'"
+        ).fetchone()[0]
+        self.assertFalse(self.state()["pages"]["1"]["checked"])
+        second=self.client(2).post(fixtures.PREFIX+"/save",
+            data=self.form(version=str(doc["version"]),checked=""),headers=headers)
+        self.assertEqual(second.status_code,200,second.get_data(as_text=True))
+        self.assertTrue(second.json["ok"])
+        self.assertFalse(second.json["changed"])
+        self.assertFalse(second.json["checked"])
+        self.assertEqual(second.json["version"],doc["version"])
+        self.assertIn("noop=1",second.json["redirect"])
+        self.assertIn("#ocr-save-feedback",second.json["redirect"])
+        self.assertEqual(dict(self.get_doc()),doc)
+        self.assertEqual(list(self.conn.iterdump()),after_first)
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM med_supply_document_events WHERE action='ocr_review'"
+        ).fetchone()[0],count)
+        self.assertEqual(self.snapshot_stock(),stock)
+        # A checked page must still generate a real review and history entry.
+        checked=self.client(2).post(fixtures.PREFIX+"/save",
+            data=self.form(version=str(doc["version"])),headers=headers)
+        self.assertEqual(checked.status_code,200)
+        self.assertTrue(checked.json["changed"])
+        self.assertTrue(checked.json["checked"])
+        self.assertEqual(checked.json["version"],doc["version"]+1)
+        self.assertTrue(self.state()["pages"]["1"]["checked"])
+        self.assertEqual(self.conn.execute(
+            "SELECT count(*) FROM med_supply_document_events WHERE action='ocr_review'"
+        ).fetchone()[0],count+1)
+        self.assertEqual(self.snapshot_stock(),stock)
+        # No-op must not bypass stale form version protection.
+        snapshot=list(self.conn.iterdump())
+        stale=self.client(2).post(fixtures.PREFIX+"/save",
+            data=self.form(version=str(doc["version"])),headers=headers)
+        self.assertEqual(stale.status_code,409)
+        self.assertEqual(list(self.conn.iterdump()),snapshot)
+
+    def test_ajax_validation_error_keeps_input_and_leaves_database_unchanged(self):
+        self.seed()
+        headers={"X-AZ-OCR-SAVE":"1","Accept":"application/json"}
+        snapshot=list(self.conn.iterdump())
+        for fields,code in (
+            ({"quantity":"ошибка"},400),
+            ({"version":"1"},409),
+            ({"folder_id":"999999999"},400),
+            ({"value":"невозможно"},400),
+        ):
+            with self.subTest(fields=fields):
+                result=self.client(2).post(fixtures.PREFIX+"/save",
+                    data=self.form(**fields),headers=headers)
+                self.assertEqual(result.status_code,code,result.get_data(as_text=True))
+                self.assertFalse(result.json["ok"])
+                self.assertTrue(result.json["error"])
+                self.assertEqual(list(self.conn.iterdump()),snapshot)
+
+    def test_html_success_and_noop_redirect_to_confirmation_by_button(self):
+        self.seed()
+        first=self.submit(checked="")
+        self.assertEqual(first.status_code,303)
+        self.assertIn("#ocr-save-feedback",first.location)
+        saved=self.client(2).get(first.location)
+        self.assertEqual(saved.status_code,200)
+        html=saved.get_data(as_text=True)
+        self.assertIn('id="ocr-save-feedback"',html)
+        self.assertIn("Изменения сохранены",html)
+        self.assertIn("Сохранено, но не проверено",html)
+        second=self.submit(version=str(self.get_doc()["version"]),checked="")
+        self.assertEqual(second.status_code,303)
+        self.assertIn("noop=1",second.location)
+        self.assertIn("#ocr-save-feedback",second.location)
+        view=self.client(2).get(second.location)
+        self.assertIn("Изменений нет",view.get_data(as_text=True))
+
     def test_goods_confirmation_without_metadata_recomputes_and_records_its_scope(self):
         self.seed()
         stock=self.snapshot_stock()

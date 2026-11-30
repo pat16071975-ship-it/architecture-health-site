@@ -204,7 +204,10 @@ with sync_playwright() as p:
         page = new_page(browser, fixture, origin, 1365)
         with patch.object(ocr, "recognize_pdf_page", side_effect=AssertionError("legacy view must not re-OCR")):
             page.goto(origin + "/accounting/medical-supplies/incoming/?id=1")
-            page.get_by_role("link", name="Разобрать документ", exact=True).click()
+            opener=page.get_by_role("link", name="Открыть разбор", exact=True)
+            assert opener.is_visible()
+            assert opener.get_attribute("data-ocr-document") is None
+            opener.click()
             page.wait_for_selector("#ocr-rows .ocr-row")
             assert page.locator('[name="value"]').input_value() == "289.20"
         assert fixture.get_doc()["fields_json"] == before

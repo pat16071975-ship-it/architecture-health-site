@@ -26,6 +26,9 @@
 .ocr-check{display:flex;align-items:flex-start;gap:9px;font-size:12px;line-height:1.6;margin:12px 0}.ocr-check input{margin-top:3px;flex-shrink:0}
 .ocr-sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .ocr-readonly td{line-height:1.6}
+.ocr-save-feedback{margin:8px 0 0;font-size:13px;line-height:1.6;scroll-margin-top:100px}
+.ocr-save-error{margin:8px 0;font-size:13px;font-weight:600;color:var(--red);line-height:1.6}
+.ocr-save-feedback:focus{outline:none}
 @media(max-width:850px){
   .ocr-table,.ocr-table>tbody,.ocr-table tr,.ocr-table td{display:block;width:100%}.ocr-table colgroup,.ocr-table thead{display:none}
   .ocr-table .ocr-row{display:block;border:1px solid var(--line);border-radius:9px;margin:12px 0;overflow:hidden}
@@ -42,11 +45,12 @@
   <div class="ocr-actions">
     <a class="btn" href="{{ url_for('medical_supplies_inbox_view',doc_id=doc.id) }}#page={{ page }}" target="_blank" rel="noopener noreferrer">Открыть оригинал</a>
     {% if can_manage %}<button type="button" class="btn {{ '' if data else 'primary' }}" id="ocr-start" data-url="{{ url_for('medical_supplies_ocr_run',doc_id=doc.id) }}" data-csrf="{{ csrf }}" data-version="{{ doc.version }}" data-count="{{ state.page_count or 0 }}" data-stored="{{ state.pages|length }}" data-document="{{ doc.id }}" data-page="{{ page }}" data-current="{{ url_for('medical_supplies_ocr_page',doc_id=doc.id,p=page) }}" data-preview="{{ url_for('medical_supplies_ocr_page',doc_id=doc.id,p=page,view='automatic') }}">{{ 'Обновить разбор' if data else 'Разобрать документ' }}</button>{% endif %}
-    <span id="ocr-progress" class="ocr-progress" role="status">{{ state.pages|length }} / {{ state.page_count or '?' }} страниц распознано</span>
+    {% set progress=namespace(checked=0) %}{% for entry in state.pages.values() %}{% if entry.checked %}{% set progress.checked=progress.checked+1 %}{% endif %}{% endfor %}
+    <span id="ocr-progress" class="ocr-progress" role="status">{{ state.pages|length }} / {{ state.page_count or '?' }} страниц распознано · {{ progress.checked }} / {{ state.page_count or '?' }} проверено</span>
   </div>
   {% if state.page_count %}<nav class="ocr-pager" aria-label="Страницы документа">{% for p in range(1,state.page_count+1) %}<a class="btn {{ 'selected' if p==page else '' }}" href="{{ url_for('medical_supplies_ocr_page',doc_id=doc.id,p=p,view='automatic' if view_automatic else none) }}" {{ 'aria-current=page' if p==page else '' }}>Стр. {{ p }}{% if not view_automatic and state.pages.get(p|string,{}).get('checked') %} ✓{% endif %}</a>{% endfor %}</nav>{% endif %}
-  {% if saved %}<p class="ocr-note" role="status">Разбор сохранён.</p>{% endif %}
-  {% if applied %}<p class="ocr-note" role="status">Новый разбор выбран для страницы {{ page }}. Прежняя версия сохранена в истории.</p>{% endif %}
+  {% if saved %}<p class="ocr-note">Страница {{ page }}: изменения сохранены.</p>{% endif %}
+  {% if applied %}<p class="ocr-note">Новый разбор страницы {{ page }} сохранён, предыдущая версия — в истории.</p>{% endif %}
   {% if automatic_missing %}<p class="ocr-note" role="status">{{ automatic_unavailable_reason }}</p>{% endif %}
   {% if not data %}<p class="ocr-note">После распознавания здесь появятся товары. Оригинал уже сохранён.</p>{% endif %}
   <a class="btn" id="ocr-show-saved" href="{{ url_for('medical_supplies_ocr_page',doc_id=doc.id,p=page) }}" hidden>Показать сохранённые строки</a>
@@ -113,6 +117,11 @@
 <label class="ocr-check"><input type="checkbox" name="no_items" value="1" {{ 'checked' if data.no_items else '' }}> На странице нет товарных позиций</label>
 <label class="ocr-check"><input type="checkbox" name="checked" value="1" {{ 'checked' if data.checked else '' }}> Проверено: товары, количество, единицы и стоимость сверены с оригиналом</label>
 <div class="ocr-actions"><button class="btn primary" type="submit">{{ 'Сохранить исправленный новый разбор для этой страницы' if view_automatic else 'Сохранить разбор' }}</button><span class="ocr-note">{{ 'Прежняя версия страницы будет сохранена в истории. Другие страницы не изменятся.' if view_automatic else 'Сохраняется разбор документа.' }} Приход на склад оформляется отдельно.</span></div>
+<p id="ocr-save-feedback" class="ocr-save-feedback" role="status" aria-live="polite" tabindex="-1">
+  {% if saved %}<strong>Изменения сохранены.</strong> {% elif applied %}<strong>Новый разбор сохранён. Прежняя версия сохранена в истории.</strong> {% elif noop %}<strong>Изменений нет — повторная запись не создана.</strong> {% endif %}
+  <span id="ocr-save-status">{{ 'Новый разбор ещё не сохранён.' if view_automatic else ('Страница проверена.' if data.checked else 'Сохранено, но не проверено. Чтобы отметить проверку, установите галочку и сохраните.') }}</span>
+</p>
+<p id="ocr-save-error" class="ocr-save-error" role="alert" hidden></p>
 </form>
 {% else %}
 {% if not view_automatic %}<p class="ocr-note">{{ 'Страница проверена' if data.checked else 'Ещё не проверено' }} · Только просмотр</p>{% endif %}
@@ -133,6 +142,9 @@
   const applyForm=document.getElementById('ocr-apply-automatic');
   const add=document.getElementById('ocr-add'),template=document.getElementById('ocr-new');
   const catalog=document.getElementById('ocr-catalog-options');
+  const saveStatus=document.getElementById('ocr-save-status');
+  const saveFeedback=document.getElementById('ocr-save-feedback');
+  const saveError=document.getElementById('ocr-save-error');
   let dirty=false,newRow=0,staleForm=false;
   document.querySelectorAll('[data-ocr-view]').forEach(link=>link.addEventListener('click',event=>{
     if(dirty){event.preventDefault();msg.textContent='Сначала сохраните изменения в таблице.';}
@@ -206,7 +218,12 @@
     fitNames();
     if(document.fonts)document.fonts.ready.then(fitNames);
   }
-  if(form){form.addEventListener('input',()=>{dirty=true;});form.addEventListener('change',()=>{dirty=true;});}
+  function markUnsaved(){
+    dirty=true;
+    if(saveStatus)saveStatus.textContent='Есть несохранённые изменения.';
+    if(saveError)saveError.hidden=true;
+  }
+  if(form){form.addEventListener('input',markUnsaved);form.addEventListener('change',markUnsaved);}
   function emptyState(){const empty=document.getElementById('ocr-empty');if(empty)empty.hidden=rows.querySelectorAll('.ocr-row').length>0;}
   function rowState(row){const action=row.querySelector('[name="action"]').value;row.querySelector('.ocr-row-state').textContent=({new:'Новая позиция',existing:'Из справочника',skip:'Пропустить строку'})[action]||'';}
   function detailState(row,open){
@@ -239,6 +256,59 @@
       }
       if(event.target===action&&action.value==='new')item.value='';
       rowState(row);
+    });
+  }
+  function showSaveError(message){
+    if(saveError){
+      saveError.textContent=message+' Исправления в таблице не потеряны.';
+      saveError.hidden=false;
+    }
+    if(saveStatus)saveStatus.textContent='Изменения не сохранены.';
+    if(saveFeedback)saveFeedback.scrollIntoView({block:'nearest'});
+  }
+  if(form){
+    form.addEventListener('submit',async function(event){
+      event.preventDefault();
+      if(form.dataset.saving==='1')return;
+      if(staleForm){
+        showSaveError('Карточка обновлена другим действием. Проверьте свежую версию перед сохранением.');
+        return;
+      }
+      const submit=form.querySelector('button[type="submit"]');
+      const originalLabel=submit.textContent;
+      const payload=new URLSearchParams(new FormData(form));
+      const controls=Array.from(form.elements).filter(element=>!element.disabled);
+      form.dataset.saving='1';
+      form.setAttribute('aria-busy','true');
+      controls.forEach(element=>{element.disabled=true;});
+      submit.textContent='Сохранение…';
+      if(saveStatus)saveStatus.textContent='Сохранение…';
+      if(saveError)saveError.hidden=true;
+      try{
+        const response=await fetch(form.getAttribute('action'),{
+          method:'POST',body:payload,credentials:'same-origin',
+          headers:{'Accept':'application/json','X-AZ-OCR-SAVE':'1'}
+        });
+        const contentType=response.headers.get('content-type')||'';
+        const result=contentType.includes('application/json')?await response.json():null;
+        if(!response.ok||!result||result.ok!==true||typeof result.redirect!=='string'){
+          throw new Error(result&&typeof result.error==='string'?result.error:
+            'Сервер не подтвердил сохранение. Проверьте состояние документа перед повторным нажатием.');
+        }
+        // The server supplies only a same-origin, relative page URL.
+        const dest=new URL(result.redirect,location.origin);
+        if(dest.origin!==location.origin||!dest.pathname.endsWith('/ocr')){
+          throw new Error('Некорректный адрес подтверждения сохранения.');
+        }
+        dirty=false;
+        location.assign(dest.pathname+dest.search+dest.hash);
+      }catch(error){
+        controls.forEach(element=>{element.disabled=false;});
+        submit.textContent=originalLabel;
+        form.dataset.saving='0';
+        form.removeAttribute('aria-busy');
+        showSaveError(error instanceof Error?error.message:'Не удалось подтвердить сохранение.');
+      }
     });
   }
   async function recognize(){
