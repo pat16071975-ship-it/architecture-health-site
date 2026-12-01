@@ -725,6 +725,77 @@ def is_owner(user):
     return bool(user and OWNER_EMAIL and str(user["email"]).strip().lower() == OWNER_EMAIL)
 
 
+def _verify_clinical_acl_schema(source):
+    """Require the actual AZ-CP-001 identity/ACL schema before accepting no grants.
+
+    Merely being able to SELECT actor_id is insufficient: a truncated or
+    constraint-free database can otherwise make an account falsely unprotected.
+    Validate both full table shapes and the identity/ACL integrity constraints.
+    This is strictly READ-ONLY, including all PRAGMA calls.
+    """
+    expected = {
+        "cp_cases": (
+            ("id", "TEXT", 0, None, 1),
+            ("scope_key", "TEXT", 1, None, 0),
+            ("case_code", "TEXT", 1, None, 0),
+            ("doctor_label", "TEXT", 1, None, 0),
+            ("exam_type", "TEXT", 1, None, 0),
+            ("description", "TEXT", 1, "''", 0),
+            ("created_by", "INTEGER", 1, None, 0),
+            ("created_at", "TEXT", 1, None, 0),
+        ),
+        "cp_access": (
+            ("case_id", "TEXT", 1, None, 1),
+            ("actor_id", "INTEGER", 1, None, 2),
+            ("capability", "TEXT", 1, None, 3),
+        ),
+    }
+    schema = {}
+    for table, definition in expected.items():
+        rows = source.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+            (table,),
+        ).fetchall()
+        if len(rows) != 1 or not isinstance(rows[0][0], str):
+            abort(403)
+        schema[table] = re.sub(r"\\s+", "", rows[0][0]).lower()
+        columns = source.execute(f'PRAGMA table_info("{table}")').fetchall()
+        observed = tuple(
+            (row[1], str(row[2]).upper(), row[3], row[4], row[5])
+            for row in columns
+        )
+        if observed != definition:
+            abort(403)
+
+    # These are integrity constraints, not just column names and a readable JOIN.
+    if "check(exam_typein('functional','before_after','timeline'))" not in schema["cp_cases"]:
+        abort(403)
+    if "check(capabilityin('view','edit','export','manage'))" not in schema["cp_access"]:
+        abort(403)
+    foreign = source.execute('PRAGMA foreign_key_list("cp_access")').fetchall()
+    if len(foreign) != 1 or (
+        foreign[0][2], foreign[0][3], foreign[0][4]
+    ) != ("cp_cases", "case_id", "id"):
+        abort(403)
+
+    def has_unique_columns(table, names):
+        for index in source.execute(f'PRAGMA index_list("{table}")').fetchall():
+            if index[2] != 1 or index[4] != 0:
+                continue
+            index_name = index[1].replace('"', '""')
+            columns = source.execute(
+                f'PRAGMA index_info("{index_name}")'
+            ).fetchall()
+            if tuple(column[2] for column in columns) == names:
+                return True
+        return False
+
+    if not has_unique_columns("cp_cases", ("scope_key", "case_code")):
+        abort(403)
+    if not has_unique_columns("cp_access", ("case_id", "actor_id", "capability")):
+        abort(403)
+
+
 def has_protected_clinical_case_access(user_id):
     """Read the real case ACL through an isolated, read-only clinical database.
 
@@ -758,6 +829,7 @@ def has_protected_clinical_case_access(user_id):
             "AND name IN ('users','permissions') LIMIT 1"
         ).fetchone():
             abort(403)
+        _verify_clinical_acl_schema(source)
         # Each capability is a genuine cp_access row tied to a real case.
         # ALL case grants count as sensitive, including view-only grants.
         row = source.execute(
