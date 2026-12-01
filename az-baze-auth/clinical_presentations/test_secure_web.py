@@ -303,6 +303,49 @@ class SecureHTTPTests(unittest.TestCase):
         self.assertNotIn(b"synthetic-v1", denied.data)
         self.assertEqual(denied.headers["Cache-Control"], "no-store, private")
 
+    def test_corrupted_encrypted_version_fails_closed_over_http(self):
+        cid, *_ = self.two_photos()
+        vid = self.render(cid)
+        with self.db() as db:
+            audit_before = db.execute(
+                "SELECT COUNT(*) FROM cp_audit").fetchone()[0]
+            db.execute(
+                "UPDATE cp_enc_versions SET ciphertext=? WHERE id=?",
+                (b"tampered encrypted zip", vid),
+            )
+        response = self.client.get(
+            f"/clinical-presentations/cases/{cid}/versions/{vid}"
+        )
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn(b"ciphertext", response.data.lower())
+        self.assertNotIn(b"tampered", response.data.lower())
+        with self.db() as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM cp_audit").fetchone()[0], audit_before)
+
+    def test_mixed_auth_and_medical_database_fails_closed(self):
+        # A separate synthetic Flask app wired to the WRONG database must
+        # never create clinical tables or disclose medical content.
+        untrusted = Flask("mixed-clinical", template_folder="../templates")
+        untrusted.config.update(TESTING=True, SECRET_KEY="synthetic-wrong-db")
+        untrusted.register_blueprint(make_secure_blueprint(
+            trusted_principal=lambda: (7, "az-baze"),
+            open_private_case_db=lambda: sqlite3.connect(self.auth_path),
+            existing_auth_db=lambda: self.auth,
+            explicit_create_permission=lambda: True,
+            encryption_keyring=lambda: self.current_ring,
+            local_antivirus_scan=lambda raw, mime: True,
+            font_paths=lambda: ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"),
+            synthetic_test_font=True,
+        ))
+        response = untrusted.test_client().get("/clinical-presentations")
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn(b"users", response.data)
+        with sqlite3.connect(self.auth_path) as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'cp_%'"
+            ).fetchone()[0], 0)
+
     def test_acl_manager_uses_existing_auth_db_without_default_admin_bypass(self):
         cid = self.create_case()
         result = self.client.post(
