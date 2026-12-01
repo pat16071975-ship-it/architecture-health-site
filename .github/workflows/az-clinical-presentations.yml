@@ -21,4 +21,13 @@ jobs:
       - run: python -m pip install Pillow==11.3.0 Flask==3.1.1 cryptography==50.0.1
       - name: Synthetic JPEG/ZIP regression — no patients, no network
         working-directory: az-baze-auth
-        run: python -B -m unittest -v clinical_presentations.test_engine clinical_presentations.test_case_store clinical_presentations.test_web clinical_presentations.test_template_geometry clinical_presentations.test_integration clinical_presentations.test_rights_management clinical_presentations.test_encrypted_store clinical_presentations.test_case_access clinical_presentations.test_secure_web clinical_presentations.test_secure_integration
+        run: python -B -m unittest -v clinical_presentations.test_engine clinical_presentations.test_case_store clinical_presentations.test_web clinical_presentations.test_template_geometry clinical_presentations.test_integration clinical_presentations.test_rights_management clinical_presentations.test_encrypted_store clinical_presentations.test_case_access clinical_presentations.test_secure_web clinical_presentations.test_secure_integration clinical_presentations.test_draft_30slide_renderer
+      - name: Generate 30 synthetic draft JPEG slides (no patient media)
+        working-directory: az-baze-auth
+        run: python -B -m clinical_presentations.synthetic_demo_30slides --output ./_draft_30slides_preview
+      - name: Upload synthetic-only draft preview ZIP (not a release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: az-cp004-synthetic-jpeg-preview
+          path: az-baze-auth/_draft_30slides_preview/az-cp004-synthetic-30-slides.zip
+          if-no-files-found: error
