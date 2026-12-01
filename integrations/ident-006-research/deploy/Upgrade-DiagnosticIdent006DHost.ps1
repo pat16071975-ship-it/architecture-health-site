@@ -1217,25 +1217,59 @@ function Invoke-CISynthetic {
   $f=New-Fixture 'previous-upgrade-evidence'
   $prevDir=Join-Path $f.folder 'host-ident006d-upgrade-backup'
   [IO.Directory]::CreateDirectory($prevDir) | Out-Null
+  $priorFiles=@{
+   'AzIdentResearchHost.dll'='pinned-original-9df97f2a-host-dll'
+   'AzIdentResearchHost.exe'='pinned-original-9df97f2a-host-exe'
+  }
+  $originalBackupMap=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+  foreach($name in $priorFiles.Keys){
+   $source=Join-Path $prevDir $name
+   [IO.File]::WriteAllText($source,$priorFiles[$name],[Text.UTF8Encoding]::new($false))
+   $originalBackupMap.Add($name,@{length=(Get-Item $source).Length;sha256=(Sha-File $source)})
+  }
   $prior=Previous-ReceiptText $f.proof
   $prevIntent=Join-Path $f.folder 'host-ident006d-upgrade-intent.json'
   $prevComplete=Join-Path $f.folder 'host-ident006d-upgrade-complete.json'
   [IO.File]::WriteAllText($prevIntent,$prior,[Text.UTF8Encoding]::new($false))
   [IO.File]::WriteAllText($prevComplete,$prior,[Text.UTF8Encoding]::new($false))
-  if((Assert-PreviousUpgrade $f.folder $f.proof $false) -cne 'PREVIOUS_UPGRADE=PINNED'){Stop-Unsafe 'CI_PREVIOUS_EVIDENCE_VALID'}
+  if((Assert-PreviousUpgrade $f.folder $f.proof $originalBackupMap $false) -cne 'PREVIOUS_UPGRADE=PINNED'){Stop-Unsafe 'CI_PREVIOUS_EVIDENCE_VALID'}
   $originalIntentSha=Sha-File $prevIntent
   [IO.File]::WriteAllText($prevComplete,($prior.Substring(0,$prior.Length-2)),[Text.UTF8Encoding]::new($false))
   $damagedSha=Sha-File $prevComplete
-  Expected-Error {Assert-PreviousUpgrade $f.folder $f.proof $false} 'STOP_PREVIOUS_RECEIPT_MISMATCH'
+  Expected-Error {Assert-PreviousUpgrade $f.folder $f.proof $originalBackupMap $false} 'STOP_PREVIOUS_RECEIPT_MISMATCH'
   if((Sha-File $prevComplete) -cne $damagedSha -or (Sha-File $prevIntent) -cne $originalIntentSha){Stop-Unsafe 'CI_PREVIOUS_EVIDENCE_TOUCHED'}
   [IO.File]::WriteAllText($prevComplete,$prior,[Text.UTF8Encoding]::new($false))
   $foreignPath=$prevComplete+'.pending'
   [IO.File]::WriteAllText($foreignPath,'FOREIGN',[Text.UTF8Encoding]::new($false))
   $foreignHash=Sha-File $foreignPath
-  Expected-Error {Assert-PreviousUpgrade $f.folder $f.proof $false} 'STOP_PREVIOUS_UPGRADE_INCOMPLETE_OR_ROLLED_BACK'
+  Expected-Error {Assert-PreviousUpgrade $f.folder $f.proof $originalBackupMap $false} 'STOP_PREVIOUS_UPGRADE_INCOMPLETE_OR_ROLLED_BACK'
   if((Sha-File $foreignPath) -cne $foreignHash){Stop-Unsafe 'CI_PREVIOUS_FOREIGN_CHANGED'}
   Remove-Item -LiteralPath $foreignPath -Force
-  if((Assert-PreviousUpgrade $f.folder $f.proof $false) -cne 'PREVIOUS_UPGRADE=PINNED'){Stop-Unsafe 'CI_PREVIOUS_VALID_RETRY'}
+  if((Assert-PreviousUpgrade $f.folder $f.proof $originalBackupMap $false) -cne 'PREVIOUS_UPGRADE=PINNED'){Stop-Unsafe 'CI_PREVIOUS_VALID_RETRY'}
+  # IDENT-283-02 negative cases: full, partial, corrupted and foreign.
+  $oldDll=Join-Path $prevDir 'AzIdentResearchHost.dll'
+  $oldExe=Join-Path $prevDir 'AzIdentResearchHost.exe'
+  $validOldDllSha=Sha-File $oldDll
+  [IO.File]::WriteAllText($oldDll,('X'*$priorFiles['AzIdentResearchHost.dll'].Length),[Text.UTF8Encoding]::new($false))
+  $damagedBackupSha=Sha-File $oldDll
+  Expected-Error {Assert-PreviousUpgrade $f.folder $f.proof $originalBackupMap $false} 'STOP_HOST_TREE_DIGEST'
+  if((Sha-File $oldDll) -cne $damagedBackupSha -or (Sha-File $prevIntent) -cne $originalIntentSha){Stop-Unsafe 'CI_DAMAGED_PREVIOUS_BACKUP_TOUCHED'}
+  [IO.File]::WriteAllText($oldDll,$priorFiles['AzIdentResearchHost.dll'],[Text.UTF8Encoding]::new($false))
+  if((Sha-File $oldDll) -cne $validOldDllSha){Stop-Unsafe 'CI_ORIGINAL_BACKUP_BYTES'}
+  [IO.File]::Move($oldExe,($oldExe+'.temporarily-absent'))
+  $absentSha=Sha-File ($oldExe+'.temporarily-absent')
+  Expected-Error {Assert-PreviousUpgrade $f.folder $f.proof $originalBackupMap $false} 'STOP_HOST_TREE_COUNT'
+  if((Sha-File ($oldExe+'.temporarily-absent')) -cne $absentSha){Stop-Unsafe 'CI_MISSING_BACKUP_TOUCHED'}
+  [IO.File]::Move(($oldExe+'.temporarily-absent'),$oldExe)
+  $foreignBackup=Join-Path $prevDir 'foreign-not-owned'
+  [IO.File]::WriteAllText($foreignBackup,'NEVER_DELETE',[Text.UTF8Encoding]::new($false))
+  $foreignSha=Sha-File $foreignBackup
+  Expected-Error {Assert-PreviousUpgrade $f.folder $f.proof $originalBackupMap $false} 'STOP_HOST_TREE_COUNT'
+  if((Sha-File $foreignBackup) -cne $foreignSha){Stop-Unsafe 'CI_FOREIGN_BACKUP_TOUCHED'}
+  Remove-Item -LiteralPath $foreignBackup -Force
+  if((Assert-PreviousUpgrade $f.folder $f.proof $originalBackupMap $false) -cne 'PREVIOUS_UPGRADE=PINNED'){Stop-Unsafe 'CI_PREVIOUS_BACKUP_RECOVERED'}
+  Proof $f
+  Write-Host 'IDENT_283_02_BACKUP=PASS; BYTES=PINNED; CORRUPT=STOP; MISSING=STOP; FOREIGN=STOP; OLD_BACKUP=RETAINED; DPAPI=UNCHANGED'
   Proof $f
   Write-Host 'DIAG_PREVIOUS_RECEIPTS=PASS; CANONICAL=YES; FOREIGN_PENDING=STOP; ORIGINAL_EVIDENCE=RETAINED; DPAPI=UNCHANGED'
 
