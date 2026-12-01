@@ -316,6 +316,13 @@ function Classify-CompletionText([string]$raw,$source){
   # Valid conflicting receipts, duplicate keys and tampering are hard STOP.
   if($_.Exception.Message -cne 'STOP_RECEIPT_PARSE' -and
      $_.Exception.Message -cne 'STOP_RECEIPT_FORMAT'){throw}
+  # A broken complete is recoverable only when it is a literal truncated
+  # prefix of the expected canonical intent. This blocks duplicate-key JSON,
+  # conflicting field values and forged malformed receipts from bypassing
+  # the cross-receipt consistency requirement.
+  $expected=Receipt-Text $source.secrets
+  if($raw.Length -ge $expected.Length -or
+     -not $expected.StartsWith($raw,[StringComparison]::Ordinal)){Stop-Unsafe 'RECEIPT_UNTRUSTED_CORRUPTION'}
   return @{present=$true;corrupt=$true}
  }
 }
@@ -692,6 +699,7 @@ function Invoke-CISynthetic {
   Expected-Error {Classify-CompletionText $escaped $record} 'STOP_RECEIPT_NONCANONICAL'
   $wrong=$raw.Replace('"schema":1','"schema":"1"')
   Expected-Error {Classify-CompletionText $wrong $record} 'STOP_RECEIPT_NONCANONICAL'
+  Expected-Error {Classify-CompletionText '{"schema":999' $record} 'STOP_RECEIPT_UNTRUSTED_CORRUPTION'
   Assert-HostTree $f.h $f.new $false
   Assert-HostTree $f.bk $f.old $false
   Proof $f
