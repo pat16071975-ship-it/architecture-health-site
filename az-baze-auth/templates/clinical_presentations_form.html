@@ -1,0 +1,131 @@
+{# SOURCE-ONLY: do not register without independent review of clinical ACL/storage. #}
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Клинические презентации — внутренний раздел</title>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;background:#f6f8fa;color:#111;font-family:Montserrat,Arial,sans-serif}
+    header{background:white;border-top:6px solid #2080c4;border-bottom:1px solid #dfe5e9;padding:18px max(16px,calc((100vw - 1080px)/2))}
+    h1{font-size:23px;margin:0 0 6px}
+    h2{font-size:18px;margin:0 0 16px}
+    p,small{line-height:1.55}
+    main{max-width:1080px;margin:20px auto;padding:0 16px}
+    section{background:white;border:1px solid #dfe5e9;border-radius:12px;padding:22px;margin:0 0 18px}
+    form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+    label{display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600}
+    input,select{width:100%;font:inherit;padding:12px;border:1px solid #adbcc5;border-radius:7px;background:white}
+    input[type=file]{padding:10px}
+    button{cursor:pointer;border:none;background:#2080c4;color:white;font:inherit;font-weight:600;padding:12px 20px;border-radius:8px;align-self:end}
+    button:disabled{background:#a7bac8;cursor:not-allowed}
+    a{color:#1768a6}
+    .wide,.info,form button{grid-column:1/-1}
+    .info{color:#737373;font-size:12px;margin:0}
+    .case-list{display:flex;gap:12px;flex-wrap:wrap;padding:0;list-style:none}
+    .case-list a{display:block;border:1px solid #cbd6db;padding:12px;border-radius:8px}
+    .active{border-left:5px solid #debc19}
+    table{width:100%;border-collapse:collapse}
+    th,td{font-size:13px;text-align:left;padding:9px;border-bottom:1px solid #e8edef}
+    .scroll{overflow-x:auto}
+    @media(max-width:600px){form{grid-template-columns:1fr}section{padding:16px}h1{font-size:20px}}
+  </style>
+</head>
+<body>
+<header>
+  <h1>Клинические презентации</h1>
+  <small>Внутренние материалы. Оригинальные исследования и прежние версии сохраняются.</small>
+</header>
+<main>
+<section>
+  <h2>Кейсы</h2>
+  <ul class="case-list">
+    {% for c in cases %}
+    <li><a href="{{ url_for('clinical_presentations.index', case=c[0]) }}">{{ c[1] }}</a></li>
+    {% else %}
+    <li>Кейсов с доступом пока нет.</li>
+    {% endfor %}
+  </ul>
+  <h2>Новый кейс</h2>
+  <form method="post" action="{{ url_for('clinical_presentations.create') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Код кейса (без ФИО и телефона)<input name="case_code" maxlength="80" required placeholder="CASE_001"></label>
+    <label>Врач<input name="doctor_label" maxlength="120" required></label>
+    <button type="submit">Создать кейс</button>
+    <p class="info">Права и принадлежность к клинике определяются сервером, а не формой.</p>
+  </form>
+</section>
+{% if selected %}
+<section class="active">
+  <h2>Кейс {{ selected[1] }}</h2>
+  <p>Врач: {{ selected[2] }}</p>
+  <h2>Добавить дату обследования</h2>
+  <form method="post" action="{{ url_for('clinical_presentations.stage', case_id=selected[0]) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Дата обследования<input type="date" name="stage_date" required></label>
+    <button type="submit">Добавить дату</button>
+  </form>
+</section>
+{% if dates %}
+<section>
+  <h2>Загрузить фотографию к существующей дате</h2>
+  <form method="post" enctype="multipart/form-data"
+        action="{{ url_for('clinical_presentations.upload', case_id=selected[0]) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Дата обследования
+      <select name="stage_id" required>
+        {% set unique_stages = namespace(ids=[]) %}
+        {% for t in timeline %}
+          {% if t[1] not in unique_stages.ids %}
+          <option value="{{ t[1] }}">{{ t[0] }}</option>
+          {% set unique_stages.ids = unique_stages.ids + [t[1]] %}
+          {% endif %}
+        {% endfor %}
+      </select>
+    </label>
+    <label>Диагностический план
+      <select name="slot_id" required>
+      {% for slot in slots %}
+        {% if not slot.allow_video %}
+        <option value="{{ slot.id }}">{{ slot.title }}</option>
+        {% endif %}
+      {% endfor %}
+      </select>
+    </label>
+    <label class="wide">Оригинал JPEG/PNG (до 12 МБ)
+      <input type="file" name="photo" accept="image/jpeg,image/png" required>
+    </label>
+    <button type="submit">Сохранить фотографию</button>
+    <p class="info">При повторной загрузке прежний оригинал не заменяется. Сохраняется новая ревизия того же плана.</p>
+  </form>
+</section>
+<section>
+  <h2>Собрать сравнение двух дат</h2>
+  <form method="post" action="{{ url_for('clinical_presentations.build', case_id=selected[0]) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Первая дата
+      <select name="date_a" required>{% for day in dates %}<option value="{{ day }}">{{ day }}</option>{% endfor %}</select>
+    </label>
+    <label>Вторая дата
+      <select name="date_b" required>{% for day in dates|reverse %}<option value="{{ day }}">{{ day }}</option>{% endfor %}</select>
+    </label>
+    <button type="submit" {% if dates|length < 2 %}disabled{% endif %}>Создать новую версию JPEG/ZIP</button>
+    <p class="info">Только внутренний экспорт, одинаковый план и две реальные даты. Пустые ракурсы не подменяются. Требуется проверка выравнивания.</p>
+  </form>
+</section>
+<section>
+  <h2>История исследований</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Дата</th><th>План</th><th>Ревизия</th><th>Контрольная сумма</th></tr></thead>
+    <tbody>{% for row in timeline %}
+      {% if row[2] %}<tr><td>{{ row[0] }}</td><td>{{ row[2] }}</td><td>{{ row[3] }}</td><td>{{ row[5][:12] }}…</td></tr>{% endif %}
+    {% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
+</main>
+{% endif %}
+</body>
+</html>
