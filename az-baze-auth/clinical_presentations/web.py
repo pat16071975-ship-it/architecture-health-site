@@ -188,7 +188,7 @@ def make_blueprint(*, trusted_principal, open_database, font_paths):
     @bp.route("/cases/<case_id>/versions/<version_id>/slides/<filename>",
               methods=["GET"])
     def download_slide(case_id, version_id, filename):
-        if not re.fullmatch(r"[0-9]{2}-[a-z0-9_]{2,40}\\.jpg", filename):
+        if not re.fullmatch(r"[0-9]{2}-[a-z0-9_]{2,40}[.]jpg", filename):
             abort(404)
         actor, scope = principal()
         bundle = store.get_version(
