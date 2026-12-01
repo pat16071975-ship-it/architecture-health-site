@@ -283,6 +283,16 @@ def render_version(conn, *, case_id, scope_key, actor_id, date_a, date_b,
     return version_id, version
 
 
+def list_versions(conn, *, case_id, scope_key, actor_id):
+    """Only explicit export grantees can discover historical ZIP snapshots."""
+    _require(conn, case_id, scope_key, actor_id, "export")
+    return conn.execute(
+        "SELECT id,version,before_date,after_date,sha256,created_at "
+        "FROM cp_versions WHERE case_id=? ORDER BY version DESC",
+        (case_id,),
+    ).fetchall()
+
+
 def get_version(conn, *, case_id, scope_key, actor_id, version_id):
     _require(conn, case_id, scope_key, actor_id, "export")
     row = conn.execute("SELECT zip_bytes,sha256 FROM cp_versions "
