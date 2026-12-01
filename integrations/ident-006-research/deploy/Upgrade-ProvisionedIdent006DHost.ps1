@@ -409,6 +409,34 @@ function Inspect-IncompleteCompletion([string]$pendingPath,$source,[bool]$checkA
  # "complete". Preserve the original file byte-for-byte for later inspection.
  return (Sha-File $pendingPath)
 }
+# An interrupted rollback.pending is uncommitted evidence, not proof of
+# rollback. Inspect it before ANY host rename. Only a byte-exact canonical
+# prefix of the verified intent can be retained as our interrupted write.
+function Inspect-PendingRollback([string]$path,$source,[bool]$checkAcl){
+ if(-not (Test-Path -LiteralPath $path)){
+  return @{present=$false;partial=$false;sha=$null;evidence=$null}
+ }
+ Assert-PlainPath $path $false
+ if($checkAcl){Assert-Acl $path $false}else{Assert-SyntheticPath $path}
+ $bytes=[IO.File]::ReadAllBytes($path)
+ $expected=Receipt-Text $source.secrets
+ if($bytes.Length -gt [Text.Encoding]::UTF8.GetByteCount($expected) -or $bytes.Length -gt 4096){
+  Stop-Unsafe 'PENDING_ROLLBACK_UNTRUSTED'
+ }
+ try{$raw=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)}
+ catch{Stop-Unsafe 'PENDING_ROLLBACK_UNTRUSTED'}
+ if(-not $expected.StartsWith($raw,[StringComparison]::Ordinal)){
+  Stop-Unsafe 'PENDING_ROLLBACK_UNTRUSTED'
+ }
+ $sha=Sha-File $path
+ $partial=$raw.Length -lt $expected.Length
+ $evidence=$null
+ if($partial){
+  $evidence=$path+'.interrupted-'+$sha
+  if(Test-Path -LiteralPath $evidence){Stop-Unsafe 'PENDING_ROLLBACK_EVIDENCE_CONFLICT'}
+ }
+ return @{present=$true;partial=$partial;sha=$sha;evidence=$evidence}
+}
 # Full recovery path shared between the physically guarded Recover mode and
 # the Windows synthetic fault tests. Does not rename/delete complete.pending.
 function Recover-PendingCompletion([string]$h,[string]$st,[string]$bak,
@@ -419,8 +447,9 @@ function Recover-PendingCompletion([string]$h,[string]$st,[string]$bak,
  if(Test-Path -LiteralPath $finalPath){Stop-Unsafe 'PENDING_AND_COMPLETE_CONFLICT'}
  $pendingSha=Inspect-IncompleteCompletion $pendingPath $source $checkAcl
  & $guard
+ $rollbackPendingPath=$rollbackPath+'.pending'
  if(Test-Path -LiteralPath $rollbackPath){
-  if(Test-Path -LiteralPath ($rollbackPath+'.pending')){Stop-Unsafe 'ROLLBACK_RECEIPT_CONFLICT'}
+  if(Test-Path -LiteralPath $rollbackPendingPath){Stop-Unsafe 'ROLLBACK_RECEIPT_CONFLICT'}
   $rb=Read-Record $rollbackPath $checkAcl
   Assert-ReceiptPair $source $rb
   if(Test-Path -LiteralPath $bak){Stop-Unsafe 'ALREADY_RESTORED_BACKUP_CONFLICT'}
@@ -430,6 +459,12 @@ function Recover-PendingCompletion([string]$h,[string]$st,[string]$bak,
   if((Sha-File $pendingPath) -cne $pendingSha){Stop-Unsafe 'PENDING_COMPLETE_CHANGED'}
   return 'ALREADY_RECOVERED'
  }
+ # Foreign rollback.pending must fail BEFORE the first host rename.
+ $pendingRollback=Inspect-PendingRollback $rollbackPendingPath $source $checkAcl
+ & $guard
+ if($pendingRollback.present){
+  if((Sha-File $rollbackPendingPath) -cne $pendingRollback.sha){Stop-Unsafe 'PENDING_ROLLBACK_CHANGED'}
+ }elseif(Test-Path -LiteralPath $rollbackPendingPath){Stop-Unsafe 'PENDING_ROLLBACK_APPEARED'}
  $result=Restore-Layout $h $st $bak $oldMap $newMap $checkAcl $guard $fault
  if($result -cnotin @('OLD_HOST_RESTORED','ALREADY_RESTORED')){
   Stop-Unsafe 'PENDING_COMPLETE_RECOVERY_LAYOUT'
@@ -438,9 +473,33 @@ function Recover-PendingCompletion([string]$h,[string]$st,[string]$bak,
  Assert-HostTree $st $newMap $checkAcl
  & $guard
  if((Sha-File $pendingPath) -cne $pendingSha){Stop-Unsafe 'PENDING_COMPLETE_CHANGED'}
- # A separately verified rollback receipt records this safe STOP/restore.
- # It must match intent exactly and is never derived from pending data.
- Write-Record $rollbackPath $source $checkAcl
+ # Preserve an interrupted rollback.pending byte-for-byte, never delete,
+ # overwrite or use it as the rollback receipt. A full matching pending is
+ # still uncommitted and can only be promoted after both trees are verified.
+ if($pendingRollback.present){
+  Assert-PlainPath $rollbackPendingPath $false
+  if($checkAcl){Assert-Acl $rollbackPendingPath $false}else{Assert-SyntheticPath $rollbackPendingPath}
+  if((Sha-File $rollbackPendingPath) -cne $pendingRollback.sha){Stop-Unsafe 'PENDING_ROLLBACK_CHANGED'}
+  if($pendingRollback.partial){
+   if(Test-Path -LiteralPath $pendingRollback.evidence){Stop-Unsafe 'PENDING_ROLLBACK_EVIDENCE_CONFLICT'}
+   & $guard
+   if((Sha-File $rollbackPendingPath) -cne $pendingRollback.sha){Stop-Unsafe 'PENDING_ROLLBACK_CHANGED'}
+   [IO.File]::Move($rollbackPendingPath,$pendingRollback.evidence)
+   Assert-PlainPath $pendingRollback.evidence $false
+   if($checkAcl){Assert-Acl $pendingRollback.evidence $false}else{Assert-SyntheticPath $pendingRollback.evidence}
+   if((Sha-File $pendingRollback.evidence) -cne $pendingRollback.sha){Stop-Unsafe 'PENDING_ROLLBACK_EVIDENCE_CHANGED'}
+   if($fault -ceq 'rollback-after-evidence-move'){
+    if($checkAcl){Stop-Unsafe 'FAULT_INJECTION_FORBIDDEN'}
+    throw 'CI_SYNTHETIC_CRASH'
+   }
+  }
+ }
+ # Write a NEW canonical receipt from verified intent (or atomically
+ # promote complete pending); never turn truncated bytes into a receipt.
+ $writeFault=''
+ if($fault -ceq 'rollback-after-create'){$writeFault='after-create'}
+ if($fault -ceq 'rollback-after-partial-write'){$writeFault='after-partial-write'}
+ Write-Record $rollbackPath $source $checkAcl $writeFault
  $rb=Read-Record $rollbackPath $checkAcl
  Assert-ReceiptPair $source $rb
  Assert-HostTree $h $oldMap $checkAcl
@@ -937,6 +996,122 @@ function Invoke-CISynthetic {
   Assert-HostTree $f.bk $f.old $false
   Proof $f
   Write-Host 'UPD_02_PENDING_COMPLETE_CONFLICT=PASS; STOP_BEFORE_RENAME=YES; BOTH_RECEIPTS=RETAINED; DPAPI=UNCHANGED'
+
+  # Crash while writing rollback.pending during complete.pending recovery:
+  # repeat the identical Recover, preserve the interrupted bytes, and never
+  # accept incomplete pending as a committed receipt.
+  foreach($writeCrash in @('after-create','after-partial-write')){
+   $f=New-Fixture ('rollback-pending-'+$writeCrash)
+   $g=Guard-For $f
+   $record=[pscustomobject](Canonical-Receipt $f.proof)
+   $pending=Join-Path $f.folder 'complete.pending'
+   $final=Join-Path $f.folder 'complete'
+   $rb=Join-Path $f.folder 'rollback'
+   $rbPending=$rb+'.pending'
+   [IO.File]::WriteAllText($pending,(Receipt-Text $record.secrets).Substring(0,35),[Text.UTF8Encoding]::new($false))
+   $completeSha=Sha-File $pending
+   Expected-Error {Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g ('rollback-'+$writeCrash)} 'CI_SYNTHETIC_CRASH'
+   if(-not (Test-Path $rbPending) -or (Test-Path $rb) -or (Test-Path $f.bk)){
+    Stop-Unsafe 'CI_ROLLBACK_PENDING_CRASH_LAYOUT'
+   }
+   $rollbackSha=Sha-File $rbPending
+   $evidence=$rbPending+'.interrupted-'+$rollbackSha
+   Assert-HostTree $f.h $f.old $false
+   Assert-HostTree $f.st $f.new $false
+   Proof $f
+   $result=Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g
+   if($result -cne 'OLD_HOST_RESTORED' -or
+      (Test-Path $rbPending) -or -not (Test-Path $evidence) -or
+      (Sha-File $evidence) -cne $rollbackSha -or
+      (Sha-File $pending) -cne $completeSha -or (Test-Path $final)){
+    Stop-Unsafe 'CI_ROLLBACK_PENDING_RECOVERY'
+   }
+   Assert-ReceiptPair $record (Read-Record $rb $false)
+   Assert-HostTree $f.h $f.old $false
+   Assert-HostTree $f.st $f.new $false
+   Proof $f
+   $result=Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g
+   if($result -cne 'ALREADY_RECOVERED' -or (Sha-File $evidence) -cne $rollbackSha -or
+      (Sha-File $pending) -cne $completeSha){Stop-Unsafe 'CI_ROLLBACK_PENDING_REPEAT'}
+   Assert-HostTree $f.h $f.old $false
+   Assert-HostTree $f.st $f.new $false
+   Proof $f
+   Write-Host "UPD_02_ROLLBACK_PENDING_$writeCrash=PASS; REPEATED_RECOVER=PASS; EVIDENCE=RETAINED; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; DPAPI=UNCHANGED"
+  }
+
+  # A second crash after preserving the partial rollback receipt must
+  # remain recoverable without deleting the retained evidence.
+  $f=New-Fixture 'rollback-pending-evidence-crash'
+  $g=Guard-For $f
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $pending=Join-Path $f.folder 'complete.pending'
+  $final=Join-Path $f.folder 'complete'
+  $rb=Join-Path $f.folder 'rollback'
+  $rbPending=$rb+'.pending'
+  [IO.File]::WriteAllText($pending,(Receipt-Text $record.secrets).Substring(0,38),[Text.UTF8Encoding]::new($false))
+  $completeSha=Sha-File $pending
+  Expected-Error {Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g 'rollback-after-partial-write'} 'CI_SYNTHETIC_CRASH'
+  $rollbackSha=Sha-File $rbPending
+  $evidence=$rbPending+'.interrupted-'+$rollbackSha
+  Expected-Error {Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g 'rollback-after-evidence-move'} 'CI_SYNTHETIC_CRASH'
+  if((Test-Path $rbPending) -or (Test-Path $rb) -or (Test-Path $f.bk) -or
+     (Sha-File $evidence) -cne $rollbackSha -or
+     (Sha-File $pending) -cne $completeSha){Stop-Unsafe 'CI_ROLLBACK_EVIDENCE_CRASH'}
+  $result=Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g
+  if($result -cne 'OLD_HOST_RESTORED' -or (Sha-File $evidence) -cne $rollbackSha){
+   Stop-Unsafe 'CI_ROLLBACK_EVIDENCE_RESUME'
+  }
+  Assert-ReceiptPair $record (Read-Record $rb $false)
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  Write-Host 'UPD_02_ROLLBACK_EVIDENCE_CRASH=PASS; RECOVERY=REPEATABLE; EVIDENCE=RETAINED; DPAPI=UNCHANGED'
+
+  # A foreign rollback.pending MUST fail before the first host rename.
+  $f=New-Fixture 'rollback-pending-foreign'
+  $g=Guard-For $f
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $pending=Join-Path $f.folder 'complete.pending'
+  $final=Join-Path $f.folder 'complete'
+  $rb=Join-Path $f.folder 'rollback'
+  $rbPending=$rb+'.pending'
+  [IO.File]::WriteAllText($pending,(Receipt-Text $record.secrets).Substring(0,42),[Text.UTF8Encoding]::new($false))
+  [IO.File]::WriteAllText($rbPending,'{"foreign":"unowned"}',[Text.UTF8Encoding]::new($false))
+  $completeSha=Sha-File $pending
+  $foreignSha=Sha-File $rbPending
+  Expected-Error {Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g} 'STOP_PENDING_ROLLBACK_UNTRUSTED'
+  if((Sha-File $rbPending) -cne $foreignSha -or (Sha-File $pending) -cne $completeSha -or
+     (Test-Path $rb) -or (Test-Path $f.st) -or (Test-Path $final)){
+   Stop-Unsafe 'CI_FOREIGN_ROLLBACK_PENDING_CHANGED'
+  }
+  Assert-HostTree $f.h $f.new $false
+  Assert-HostTree $f.bk $f.old $false
+  Proof $f
+  Write-Host 'UPD_02_ROLLBACK_PENDING_FOREIGN=PASS; STOP_BEFORE_RENAME=YES; FOREIGN_EVIDENCE=RETAINED; HOSTS=UNCHANGED; DPAPI=UNCHANGED'
+
+  # An existing evidence destination belongs to nobody we may overwrite.
+  $f=New-Fixture 'rollback-pending-evidence-conflict'
+  $g=Guard-For $f
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $pending=Join-Path $f.folder 'complete.pending'
+  $final=Join-Path $f.folder 'complete'
+  $rb=Join-Path $f.folder 'rollback'
+  $rbPending=$rb+'.pending'
+  [IO.File]::WriteAllText($pending,(Receipt-Text $record.secrets).Substring(0,40),[Text.UTF8Encoding]::new($false))
+  [IO.File]::WriteAllText($rbPending,(Receipt-Text $record.secrets).Substring(0,25),[Text.UTF8Encoding]::new($false))
+  $rollbackSha=Sha-File $rbPending
+  $evidence=$rbPending+'.interrupted-'+$rollbackSha
+  [IO.File]::WriteAllText($evidence,'FOREIGN_EVIDENCE',[Text.UTF8Encoding]::new($false))
+  $evidenceSha=Sha-File $evidence
+  Expected-Error {Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g} 'STOP_PENDING_ROLLBACK_EVIDENCE_CONFLICT'
+  if((Sha-File $evidence) -cne $evidenceSha -or (Sha-File $rbPending) -cne $rollbackSha -or
+     (Test-Path $f.st) -or (Test-Path $rb)){
+   Stop-Unsafe 'CI_ROLLBACK_EVIDENCE_CONFLICT_CHANGED'
+  }
+  Assert-HostTree $f.h $f.new $false
+  Assert-HostTree $f.bk $f.old $false
+  Proof $f
+  Write-Host 'UPD_02_ROLLBACK_EVIDENCE_CONFLICT=PASS; STOP_BEFORE_RENAME=YES; FILES=RETAINED; DPAPI=UNCHANGED'
 
   $af=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
   $bf=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
