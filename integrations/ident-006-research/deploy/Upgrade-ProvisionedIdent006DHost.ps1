@@ -374,6 +374,66 @@ function Promote-Pending([string]$path,$source){
  [IO.File]::Move($pending,$path)
  Assert-Acl $path $false
 }
+# An interrupted complete.pending is evidence, never a trusted completion.
+# Only a strict byte-prefix of the current canonical intent is attributable
+# to this write; a foreign, altered or noncanonical file triggers STOP.
+function Inspect-IncompleteCompletion([string]$pendingPath,$source,[bool]$checkAcl){
+ Assert-PlainPath $pendingPath $false
+ if($checkAcl){Assert-Acl $pendingPath $false}else{Assert-SyntheticPath $pendingPath}
+ $rawBytes=[IO.File]::ReadAllBytes($pendingPath)
+ $expected=Receipt-Text $source.secrets
+ if($rawBytes.Length -gt [Text.Encoding]::UTF8.GetByteCount($expected) -or $rawBytes.Length -gt 4096){
+  Stop-Unsafe 'PENDING_COMPLETE_UNTRUSTED'
+ }
+ try{$raw=[Text.UTF8Encoding]::new($false,$true).GetString($rawBytes)}
+ catch{Stop-Unsafe 'PENDING_COMPLETE_UNTRUSTED'}
+ if(-not $expected.StartsWith($raw,[StringComparison]::Ordinal)){
+  Stop-Unsafe 'PENDING_COMPLETE_UNTRUSTED'
+ }
+ # Even a complete matching pending is uncommitted; never promote it as
+ # "complete". Preserve the original file byte-for-byte for later inspection.
+ return (Sha-File $pendingPath)
+}
+# Full recovery path shared between the physically guarded Recover mode and
+# the Windows synthetic fault tests. Does not rename/delete complete.pending.
+function Recover-PendingCompletion([string]$h,[string]$st,[string]$bak,
+ [string]$pendingPath,[string]$finalPath,[string]$rollbackPath,
+ $source,$oldMap,$newMap,[bool]$checkAcl,[scriptblock]$guard,
+ [string]$fault=''){
+ if(-not (Test-Path -LiteralPath $pendingPath)){Stop-Unsafe 'PENDING_COMPLETE_NOT_FOUND'}
+ if(Test-Path -LiteralPath $finalPath){Stop-Unsafe 'PENDING_AND_COMPLETE_CONFLICT'}
+ $pendingSha=Inspect-IncompleteCompletion $pendingPath $source $checkAcl
+ & $guard
+ if(Test-Path -LiteralPath $rollbackPath){
+  if(Test-Path -LiteralPath ($rollbackPath+'.pending')){Stop-Unsafe 'ROLLBACK_RECEIPT_CONFLICT'}
+  $rb=Read-Record $rollbackPath $checkAcl
+  Assert-ReceiptPair $source $rb
+  if(Test-Path -LiteralPath $bak){Stop-Unsafe 'ALREADY_RESTORED_BACKUP_CONFLICT'}
+  Assert-HostTree $h $oldMap $checkAcl
+  Assert-HostTree $st $newMap $checkAcl
+  & $guard
+  if((Sha-File $pendingPath) -cne $pendingSha){Stop-Unsafe 'PENDING_COMPLETE_CHANGED'}
+  return 'ALREADY_RECOVERED'
+ }
+ $result=Restore-Layout $h $st $bak $oldMap $newMap $checkAcl $guard $fault
+ if($result -cnotin @('OLD_HOST_RESTORED','ALREADY_RESTORED')){
+  Stop-Unsafe 'PENDING_COMPLETE_RECOVERY_LAYOUT'
+ }
+ Assert-HostTree $h $oldMap $checkAcl
+ Assert-HostTree $st $newMap $checkAcl
+ & $guard
+ if((Sha-File $pendingPath) -cne $pendingSha){Stop-Unsafe 'PENDING_COMPLETE_CHANGED'}
+ # A separately verified rollback receipt records this safe STOP/restore.
+ # It must match intent exactly and is never derived from pending data.
+ Write-Record $rollbackPath $source $checkAcl
+ $rb=Read-Record $rollbackPath $checkAcl
+ Assert-ReceiptPair $source $rb
+ Assert-HostTree $h $oldMap $checkAcl
+ Assert-HostTree $st $newMap $checkAcl
+ & $guard
+ if((Sha-File $pendingPath) -cne $pendingSha){Stop-Unsafe 'PENDING_COMPLETE_CHANGED'}
+ return 'OLD_HOST_RESTORED'
+}
 function Stage-NewHost($new,$oldMap,$newMap){
  [IO.Directory]::CreateDirectory($stage) | Out-Null
  Set-Acl -LiteralPath $stage -AclObject (Get-Acl -LiteralPath $hostDir)
@@ -516,6 +576,11 @@ function Invoke-Source {
   if($Mode -eq 'Recover'){
    if($ApprovalPhrase -cne 'AZ-IDENT-EX18-4-HOST-RECOVER-AUDITED'){Stop-Unsafe 'RECOVERY_NOT_AUTHORIZED'}
    if(Test-Path -LiteralPath ($intent+'.pending')){Stop-Unsafe 'UNFINALIZED_INTENT'}
+   if(Test-Path -LiteralPath ($complete+'.pending')){
+    $result=Recover-PendingCompletion $hostDir $stage $backup ($complete+'.pending') $complete $rollbackReceipt $j $oldMap $newMap $true $realGuard
+    Write-Host "HOST_UPGRADE_RECOVER=PENDING_COMPLETE_$result; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; PENDING_EVIDENCE=RETAINED; RECEIPT=UNTRUSTED; DPAPI=UNCHANGED; SERVICE=STOPPED"
+    return
+   }
    $completion=Read-CompletionForRecovery $j
    if(Test-Path -LiteralPath $rollbackReceipt){
     $rb=Read-Record $rollbackReceipt
