@@ -135,10 +135,8 @@ internal static class HistoryTests
             Check(item.FirstDay==new DateOnly(2026,10,1) && item.SourceRecords==500 && item.ObservedAt==Now);
         });
         Test("EMPTY_NULL_DATE_REJECTED",()=>{
-            Rejected("NO_HISTORICAL_PAYMENTS",()=>Read(new DataTable("empty")
-            {
-                Columns = {{"first_payment_day",typeof(string)},{"payment_records_count",typeof(long)}}
-            }));
+            var empty=FirstTable();empty.Rows.Clear();
+            Rejected("NO_HISTORICAL_PAYMENTS",()=>Read(empty));
             Rejected("NO_HISTORICAL_PAYMENTS",()=>Read(FirstTable(null,0)));
         });
         Test("ZERO_COUNT_AND_EXTRA_RECORD_REJECTED",()=>{
@@ -147,7 +145,9 @@ internal static class HistoryTests
             Rejected("FIRST_DAY_COUNT_OR_EXTRA_RESULT",()=>Read(table));
         });
         Test("EXTRA_RESULT_SET_REJECTED",()=>{
-            using var set=new DataSet(); set.Tables.Add(FirstTable());set.Tables.Add(FirstTable());
+            using var set=new DataSet();
+            set.Tables.Add(FirstTable());
+            var extra=FirstTable();extra.TableName="extra";set.Tables.Add(extra);
             using var reader=set.CreateDataReader();
             Rejected("FIRST_DAY_COUNT_OR_EXTRA_RESULT",()=>FirstDateReader.ReadResult(reader,Now));
         });
