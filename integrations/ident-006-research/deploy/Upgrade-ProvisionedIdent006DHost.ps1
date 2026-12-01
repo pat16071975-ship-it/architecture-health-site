@@ -791,6 +791,57 @@ function Invoke-CISynthetic {
   Proof $f
   Write-Host 'UPD_03_MALFORMED_OR_DUPLICATE_RECEIPT=PASS; STOP=YES; HOSTS=UNCHANGED; DPAPI=UNCHANGED'
 
+
+  # Exercise the real pending-completion recovery helper end-to-end.
+  $f=New-Fixture 'complete-pending-truncated'
+  $g=Guard-For $f
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $pending=Join-Path $f.folder 'complete.pending'
+  $final=Join-Path $f.folder 'complete'
+  $rb=Join-Path $f.folder 'rollback'
+  $full=Receipt-Text $record.secrets
+  [IO.File]::WriteAllText($pending,$full.Substring(0,$full.Length-17),[Text.UTF8Encoding]::new($false))
+  $pendingBefore=Sha-File $pending
+  $result=Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g
+  if($result -cne 'OLD_HOST_RESTORED' -or (Test-Path $f.bk) -or
+     (Test-Path $final) -or -not (Test-Path $pending) -or
+     (Sha-File $pending) -cne $pendingBefore){Stop-Unsafe 'CI_PENDING_COMPLETION_RECOVERY'}
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Assert-ReceiptPair $record (Read-Record $rb $false)
+  Proof $f
+  Write-Host 'UPD_02_PENDING_TRUNCATED=PASS; FULL_RECOVERY=PASS; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; PENDING=RETAINED; DPAPI=UNCHANGED'
+  $result=Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g
+  if($result -cne 'ALREADY_RECOVERED' -or (Sha-File $pending) -cne $pendingBefore){
+   Stop-Unsafe 'CI_PENDING_COMPLETION_IDEMPOTENCE'
+  }
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  Write-Host 'UPD_02_PENDING_REPEAT=PASS; RECOVERY=IDEMPOTENT; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; DPAPI=UNCHANGED'
+
+  # Crash after first rename during recovery; resume from exact same helper.
+  $f=New-Fixture 'complete-pending-crash-during-rollback'
+  $g=Guard-For $f
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $pending=Join-Path $f.folder 'complete.pending'
+  $final=Join-Path $f.folder 'complete'
+  $rb=Join-Path $f.folder 'rollback'
+  [IO.File]::WriteAllText($pending,(Receipt-Text $record.secrets).Substring(0,40),[Text.UTF8Encoding]::new($false))
+  $pendingBefore=Sha-File $pending
+  Expected-Error {Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g 'after-first-rename'} 'CI_SYNTHETIC_CRASH'
+  if(Test-Path $f.h){Stop-Unsafe 'CI_PENDING_FIRST_CRASH_HOST'}
+  Assert-HostTree $f.bk $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  $result=Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g
+  if($result -cne 'OLD_HOST_RESTORED' -or (Sha-File $pending) -cne $pendingBefore){Stop-Unsafe 'CI_PENDING_CRASH_RETRY'}
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Assert-ReceiptPair $record (Read-Record $rb $false)
+  Proof $f
+  Write-Host 'UPD_02_PENDING_RECOVERY_CRASH=PASS; RESTORE_RETRY=PASS; BOTH_HOSTS=VERIFIED; PENDING=RETAINED; DPAPI=UNCHANGED'
+
   $af=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
   $bf=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
   $names=@('payload/bridge/AzIdentResearch.dll','payload/bridge/AzIdentResearch.exe',
