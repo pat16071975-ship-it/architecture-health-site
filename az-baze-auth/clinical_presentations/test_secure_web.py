@@ -276,7 +276,6 @@ class SecureHTTPTests(unittest.TestCase):
     def test_missing_av_scan_refuses_upload_without_writing(self):
         cid = self.create_case()
         sid = self.stage(cid, "2026-01-01")
-        scanner = self.app.view_functions["clinical_presentations.upload"]
         # The AV gate is supplied only through a trusted dependency; direct
         # storage entrypoint must also reject the omitted callback.
         with self.db() as db:
@@ -296,8 +295,13 @@ class SecureHTTPTests(unittest.TestCase):
             write_key_id="wrong",
             keys={"wrong": bytes(range(32, 64))},
         )
-        with self.assertRaises(RuntimeError):
-            self.client.get(f"/clinical-presentations/cases/{cid}/versions/{vid}")
+        denied = self.client.get(
+            f"/clinical-presentations/cases/{cid}/versions/{vid}"
+        )
+        self.assertEqual(denied.status_code, 503)
+        self.assertNotIn(b"key", denied.data.lower())
+        self.assertNotIn(b"synthetic-v1", denied.data)
+        self.assertEqual(denied.headers["Cache-Control"], "no-store, private")
 
     def test_acl_manager_uses_existing_auth_db_without_default_admin_bypass(self):
         cid = self.create_case()
