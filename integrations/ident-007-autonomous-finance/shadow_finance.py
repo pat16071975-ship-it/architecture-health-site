@@ -343,7 +343,6 @@ def read_period(path: Path, scope: Scope, date_from: str, date_to_exclusive: str
     with closing(_open_ro(path)) as db:
         try:
             count, scale, seed_start, maximum_end, expected = _metadata(db, scope)
-            _verify_projection(db, expected)
             seed_first = day(seed_start)
             source_end = day(maximum_end)
             first_day, last_day, day_count = db.execute(
@@ -386,6 +385,7 @@ def read_period(path: Path, scope: Scope, date_from: str, date_to_exclusive: str
                 "ORDER BY sequence DESC LIMIT 1"
             ).fetchone()
             require(last is not None and last[2] == scale, "SCHEMA_DRIFT")
+            _verify_projection(db, expected)
             db.commit()
         except BaseException:
             db.rollback()
