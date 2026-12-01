@@ -52,9 +52,9 @@ jobs:
       - name: Build exact audited Windows host
         run: |
           $ErrorActionPreference='Stop'
-          if((dotnet --version).Trim() -cne '10.0.404'){throw 'SDK_VERSION'}
           $root=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research'
           Set-Location $root
+          if((dotnet --version).Trim() -cne '10.0.404'){throw 'SDK_VERSION'}
           dotnet restore service-host/AzIdentResearchHost.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
           if($LASTEXITCODE -ne 0){throw 'LOCKED_RESTORE'}
           $out=Join-Path $env:RUNNER_TEMP 'new-host'
