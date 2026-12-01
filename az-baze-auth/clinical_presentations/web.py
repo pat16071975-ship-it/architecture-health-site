@@ -114,6 +114,8 @@ def make_blueprint(*, trusted_principal, open_database, font_paths):
             database(), actor_id=actor, scope_key=scope,
             case_code=request.form.get("case_code", ""),
             doctor_label=request.form.get("doctor_label", ""),
+            exam_type=request.form.get("exam_type", "functional"),
+            description=request.form.get("description", ""),
         )
         return redirect(url_for(".index", case=cid), code=303)
 
@@ -123,6 +125,8 @@ def make_blueprint(*, trusted_principal, open_database, font_paths):
         store.add_stage(
             database(), case_id=case_id, scope_key=scope, actor_id=actor,
             stage_date=request.form.get("stage_date", ""),
+            stage_label=request.form.get("stage_label", ""),
+            note=request.form.get("note", ""),
         )
         return redirect(url_for(".index", case=case_id), code=303)
 
