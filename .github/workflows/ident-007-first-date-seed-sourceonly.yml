@@ -1,0 +1,69 @@
+# SOURCE ONLY: never connect to real IDENT or run any Production deployment.
+name: IDENT-007-02 first payment and history seed source-only
+on:
+  push:
+    branches: ['feat/ident-007-first-date-seed-sourceonly-20261201']
+    paths:
+      - 'integrations/ident-007-historical-seed/**'
+      - '.github/workflows/ident-007-first-date-seed-sourceonly.yml'
+permissions:
+  contents: read
+jobs:
+  static-and-reference-seed-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify independent PASS/CLOSE base, immutable SQL and exactly five new files
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=eba34fd71c25968a65eee0d73db826a1ed0f0df7
+          git cat-file -e "$base^{commit}"
+          for spec in \
+            'integrations/ident-006-sender/src/Journal.cs 6bdda52b278646c5005356ba2172d87174b1e4a5' \
+            'integrations/ident-006-sender/src/Program.cs e554976297d669727609513ce08c3cfab52e4181' \
+            'integrations/ident-006-sender/src/SqlReader.cs d478aee6b78afc253ea1282a298f0444d26ecd61' \
+            'integrations/ident-006-receiver/gateway.py 233865f4c961e6a2e9fe9fac9fd50a8c1ab222c4' \
+            'integrations/ident-006-receiver/core/receiver.py 4f882ccf71909a6aa4c7fd68ec9759c00e4e3162' \
+            'integrations/ident-006-sender/sql/payments_daily_v1.sql 8c4be81f272a06a2c90140f0d0801c3106f95d13' \
+            'integrations/ident-007-autonomous-finance/shadow_finance.py 16fcaa56fc26aa95bb65a84d79041ed3c983832b' \
+            'integrations/ident-007-autonomous-finance/tests/test_shadow_finance.py 848e5b33fc1371ea7eb6ec667988a0c63ddd9449'
+          do
+            read -r path expected <<< "$spec"
+            test "$(git rev-parse "$base:$path")" = "$expected"
+            test "$(git rev-parse "HEAD:$path")" = "$expected"
+          done
+          git diff --name-only "$base" HEAD | LC_ALL=C sort > /tmp/actual.txt
+          printf '%s\n' \
+            .github/workflows/ident-007-first-date-seed-sourceonly.yml \
+            integrations/ident-007-historical-seed/README.md \
+            integrations/ident-007-historical-seed/first_payment_day.sql \
+            integrations/ident-007-historical-seed/history_seed.py \
+            integrations/ident-007-historical-seed/tests/test_history_seed.py | LC_ALL=C sort > /tmp/expected.txt
+          diff -u /tmp/expected.txt /tmp/actual.txt
+          echo 'IDENT00702_EXACT_FIVE_FILES=PASS; IDENT006A_C_AND_ORIGINAL_SQL=UNCHANGED; INDEPENDENT_BASE=PINNED'
+      - name: Synthetic typed first-date, C# packet envelope compatibility and negative cases
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -m unittest discover -s integrations/ident-007-historical-seed/tests -p 'test_*.py' -v
+          echo 'IDENT00702_HISTORICAL_SEED_TESTS=PASS; LIVE_IDENT=NONE; SEED_WRITE=NONE'
+      - name: Regression of independently approved finance shadow
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s integrations/ident-007-autonomous-finance/tests -p 'test_*.py' -v
+          echo 'IDENT00701_INDEPENDENT_BASE_REGRESSION=PASS; ORIGINAL_SQL=UNCHANGED'
+      - name: Source-only STOP
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -f integrations/ident-007-historical-seed/.env
+          test ! -d integrations/ident-007-historical-seed/data
+          test "$(git diff --name-only eba34fd71c25968a65eee0d73db826a1ed0f0df7 HEAD | wc -l)" -eq 5
+          echo 'IDENT00702_SOURCE_ONLY=PASS; DEPLOY=NO; SQL_EXECUTION=NO; EX18_4=UNTOUCHED; AZ_BAZE=UNMODIFIED'
