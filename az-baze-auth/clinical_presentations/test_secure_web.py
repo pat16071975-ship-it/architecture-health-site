@@ -164,6 +164,61 @@ class SecureClinicalHttpTests(unittest.TestCase):
                     (self.case, actor_id, cap),
                 )
 
+    def test_real_az_baze_binding_rejects_inactive_untrusted_and_reset_users(self):
+        from clinical_presentations.secure_integration import (
+            build_secure_source_only_adapter,
+        )
+        secure = Flask("synthetic-existing-auth-binding",
+                       template_folder="../templates")
+        secure.config.update(TESTING=True, SECRET_KEY="synthetic-binding-only")
+
+        @secure.before_request
+        def add_actual_principal():
+            g.user = self.user
+
+        def auth():
+            if "synthetic_secure_auth" not in g:
+                g.synthetic_secure_auth = sqlite3.connect(self.auth_path)
+            return g.synthetic_secure_auth
+
+        @secure.teardown_appcontext
+        def close_auth(_err):
+            connection = g.pop("synthetic_secure_auth", None)
+            if connection is not None:
+                connection.close()
+
+        secure.register_blueprint(build_secure_source_only_adapter(
+            existing_auth_db=auth,
+            open_private_case_db=self.open_db,
+            external_key_ring=lambda: self.ring,
+            local_antivirus_scan=lambda payload, mime: True,
+            font_paths=lambda: ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"),
+        ))
+        client = secure.test_client()
+        with client.session_transaction() as state:
+            state["csrf"] = "synthetic-csrf"
+
+        for invalid in (
+            None, {},
+            {"id": "7", "active": 1, "must_change_password": 0},
+            {"id": 7, "active": 0, "must_change_password": 0},
+            {"id": 7, "active": 1, "must_change_password": 1},
+        ):
+            with self.subTest(user=invalid):
+                self.user = invalid
+                self.assertEqual(
+                    client.get("/clinical-presentations").status_code, 403,
+                )
+        self.user = {"id": 7, "active": 1, "must_change_password": 0}
+        self.assertEqual(client.get("/clinical-presentations").status_code, 200)
+        # System-admin status does not imply the separate create permission.
+        self.assertEqual(client.post(
+            "/clinical-presentations/cases", data={
+                "csrf_token": "synthetic-csrf", "case_code": "CASE_999",
+                "doctor_label": "Врач тестовый",
+            },
+        ).status_code, 403)
+
     def test_isolated_blueprint_never_registered_in_global_auth_app(self):
         source = (Path(__file__).resolve().parents[1] / "app.py").read_text(
             encoding="utf-8"
