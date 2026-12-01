@@ -45,6 +45,19 @@ class ClinicalCaseACLTests(unittest.TestCase):
             (self.cid, recipient),
         )}
 
+    def test_auth_and_private_database_aliases_are_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "must be separate"):
+            change_case_access(
+                self.private, self.private, case_id=self.cid,
+                scope_key="az-baze", actor_id=11, recipient_id=12,
+                capabilities=("view",), enabled=True,
+            )
+        self.private.execute("CREATE TABLE permissions(user_id INTEGER,section TEXT)")
+        self.private.commit()
+        with self.assertRaisesRegex(RuntimeError, "must be separate"):
+            self.change()
+        self.assertEqual(self.granted(12), set())
+
     def test_explicit_grant_revoke_and_noop_is_audited_once(self):
         self.assertTrue(self.change())
         self.assertFalse(self.change())
