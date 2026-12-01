@@ -23,12 +23,14 @@ from . import case_store as store
 from .engine import MAX_IMAGE_BYTES, _load_protocol
 
 
-def make_blueprint(*, trusted_principal, open_database, font_paths):
+def make_blueprint(*, trusted_principal, open_database, font_paths,
+                   can_create_case):
     """Dependency-injected, unregistered blueprint.
 
     trusted_principal() -> (authenticated integer actor_id, trusted scope_key).
     open_database() -> new sqlite3 connection to protected AZ BAZE database.
     font_paths() -> (Montserrat regular path, Montserrat bold path).
+    can_create_case() -> true only for the existing verified global permission.
     Schema creation is intentionally not performed here.
     """
     bp = Blueprint("clinical_presentations", __name__,
@@ -112,11 +114,14 @@ def make_blueprint(*, trusted_principal, open_database, font_paths):
             cases=records, selected=selected, timeline=timeline,
             dates=dates, slots=_load_protocol(), csrf_token=token(),
             capabilities=capabilities, versions=versions,
+            can_create=bool(can_create_case()),
         )
         return response, 200, {"Cache-Control": "no-store"}
 
     @bp.route("/cases", methods=["POST"])
     def create():
+        if not can_create_case():
+            abort(403)
         actor, scope = principal()
         cid = store.create_case(
             database(), actor_id=actor, scope_key=scope,
