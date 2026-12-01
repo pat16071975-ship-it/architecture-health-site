@@ -336,12 +336,32 @@ function Invoke-Source {
   if($Mode -eq 'Rollback' -or $Mode -eq 'Recover'){
    $phrase=if($Mode -eq 'Rollback'){'AZ-IDENT-EX18-4-HOST-ROLLBACK-AUDITED'}else{'AZ-IDENT-EX18-4-HOST-RECOVER-AUDITED'}
    if($ApprovalPhrase -cne $phrase){Stop-Unsafe 'RECOVERY_NOT_AUTHORIZED'}
-   if(Test-Path -LiteralPath $stage){Stop-Unsafe 'STAGE_CONFLICT'}
-   Assert-HostTree $backup $oldMap $true
-   if(Test-Path -LiteralPath $hostDir){
+   if($Mode -eq 'Rollback'){
+    $final=Read-Record $complete
+    Assert-Secrets $final.secrets
+    if(Test-Path -LiteralPath $stage){Stop-Unsafe 'STAGE_CONFLICT'}
     Assert-HostTree $hostDir $newMap $true
+    Assert-HostTree $backup $oldMap $true
     Move-Exact $hostDir $stage
-   }elseif($Mode -ne 'Recover'){Stop-Unsafe 'HOST_MISSING'}
+   }else{
+    if(Test-Path -LiteralPath $complete){Stop-Unsafe 'COMMITTED_REQUIRES_ROLLBACK'}
+    if(-not (Test-Path -LiteralPath $backup)){
+     if(-not (Test-Path -LiteralPath $stage)){Stop-Unsafe 'RECOVERY_EVIDENCE_MISSING'}
+     Assert-HostTree $hostDir $oldMap $true
+     Assert-HostTree $stage $newMap $true
+     Assert-Secrets $j.secrets
+     Write-Host 'HOST_UPGRADE_PREPARED_ONLY=PASS; ORIGINAL_UNCHANGED=YES; STAGE_PRESERVED=YES'
+     return
+    }
+    Assert-HostTree $backup $oldMap $true
+    if(Test-Path -LiteralPath $stage){
+     if(Test-Path -LiteralPath $hostDir){Stop-Unsafe 'RECOVERY_CONFLICT'}
+     Assert-HostTree $stage $newMap $true
+    }else{
+     Assert-HostTree $hostDir $newMap $true
+     Move-Exact $hostDir $stage
+    }
+   }
    Assert-ServiceStopped
    Assert-Secrets $j.secrets
    Move-Exact $backup $hostDir
