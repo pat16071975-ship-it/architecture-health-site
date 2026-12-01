@@ -82,3 +82,33 @@ jobs:
           & pwsh -NoProfile -NonInteractive -File $script -Mode CIPackage -OldPackage $oldZip -NewPackage $newZip
           if($LASTEXITCODE -ne 0){throw 'PWSH7_PINNED_PACKAGE_FAILED'}
           Write-Host 'HOST_DIAG_RELEASE_GUARDS=PASS; PR280_RECEIPTS=PROTECTED; RELEASE=NOT_APPLIED; EX18_4=UNTOUCHED; MERGE_DEPLOY=NONE'
+      - name: Seal source-only kit for review (no execution)
+        run: |
+          $ErrorActionPreference='Stop'
+          $stage=Join-Path $env:RUNNER_TEMP 'ident006d-diag-kit'
+          [IO.Directory]::CreateDirectory($stage) | Out-Null
+          $script=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research/deploy/Upgrade-DiagnosticIdent006DHost.ps1'
+          $newZip=Join-Path $env:RUNNER_TEMP 'ident006d-upgrade-ci-new/IDENT-006D-DIAG-508ee877-host-only-candidate.zip'
+          if((Get-FileHash $newZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne '2a3c7ebed4e9184d8b4716e6afb17037129a5d91e8be5f7a15f4e45fc0428d08'){throw 'CANDIDATE_PIN_CHANGED'}
+          Copy-Item -LiteralPath $script -Destination (Join-Path $stage 'Upgrade-DiagnosticIdent006DHost.ps1')
+          Copy-Item -LiteralPath $newZip -Destination (Join-Path $stage 'IDENT-006D-DIAG-508ee877-host-only-candidate.zip')
+          $scriptSha=(Get-FileHash (Join-Path $stage 'Upgrade-DiagnosticIdent006DHost.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
+          @(
+           'SOURCE_ONLY=YES; PHYSICAL_INSTALL=NOT_AUTHORIZED; DO_NOT_EXECUTE',
+           'REPOSITORY=pat16071975-ship-it/architecture-health-site',
+           'AUDITED_DIAGNOSTIC_SOURCE=508ee87720b95ff8cc5a82eb359e6f215f9c5ec9',
+           'OLD_INSTALLED_PACKAGE_SHA256=b317a435b1b273c40999ef23e168c73a232ece844a0aef8b557292f63a122dd9',
+           'NEW_DIAGNOSTIC_PACKAGE_SHA256=2a3c7ebed4e9184d8b4716e6afb17037129a5d91e8be5f7a15f4e45fc0428d08',
+           "UPGRADE_SCRIPT_SHA256=$scriptSha",
+           'INDEPENDENT_AUDIT=PENDING; EX18_4=UNTOUCHED; SERVICE=STOPPED',
+           'NO_MERGE_DEPLOY_INSTALL_RUN_SERVICE_OR_PHYSICAL_RECOVER'
+          ) | Set-Content -LiteralPath (Join-Path $stage 'SOURCE-ONLY-READ-ME.txt') -Encoding utf8NoBOM
+          $kit=Join-Path $env:RUNNER_TEMP 'IDENT-006D-DIAG-SOURCE-ONLY-PRE-AUDIT-KIT.zip'
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $kit -CompressionLevel Optimal
+          Write-Host "HOST_DIAG_KIT=PASS; SHA256=$((Get-FileHash $kit -Algorithm SHA256).Hash.ToLowerInvariant()); SCRIPT_SHA256=$scriptSha; INSTALL=NONE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: IDENT-006D-DIAG-SOURCE-ONLY-PRE-AUDIT-KIT
+          path: ${{ runner.temp }}/IDENT-006D-DIAG-SOURCE-ONLY-PRE-AUDIT-KIT.zip
+          retention-days: 14
+          if-no-files-found: error
