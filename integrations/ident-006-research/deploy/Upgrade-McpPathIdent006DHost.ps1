@@ -1585,20 +1585,24 @@ function Invoke-CIPackage {
  if($env:GITHUB_ACTIONS -cne 'true' -or
     [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT){Stop-Unsafe 'CI_ONLY'}
  Assert-SyntheticPath $OriginalPackage
+ Assert-SyntheticPath $PreviousPackage
  Assert-SyntheticPath $OldPackage
  Assert-SyntheticPath $NewPackage
- $original=$null;$old=$null;$new=$null
+ $original=$null;$previous=$null;$old=$null;$new=$null
  try{
   $original=Get-Zip $OriginalPackage $originalInstallZipSha $originalInstallCommit $originalInstallTree
+  $previous=Get-Zip $PreviousPackage $firstUpgradeZipSha $previousCommit $previousTree
   $old=Get-Zip $OldPackage $oldZipSha $oldCommit $oldTree
   $new=Get-Zip $NewPackage $newZipSha $newCommit $newTree
   Assert-BundleDelta $old $new
   $originalMap=Host-Map $original
+  $previousMap=Host-Map $previous
   $a=Host-Map $old
   $b=Host-Map $new
   if($originalMap.Count -ne $a.Count){Stop-Unsafe 'ORIGINAL_HOST_FILESET_MISMATCH'}
+  if($previousMap.Count -ne $a.Count){Stop-Unsafe 'PREVIOUS_HOST_FILESET_MISMATCH'}
   if($a.Count -ne $b.Count){Stop-Unsafe 'HOST_COUNT_DIFFERENT'}
-  foreach($bundle in @($original,$old,$new)){
+  foreach($bundle in @($original,$previous,$old,$new)){
    foreach($n in $bundle.files.Keys){
     $entry=$bundle.archive.GetEntry($n)
     if($null -eq $entry){Stop-Unsafe 'ZIP_FILE_MISSING'}
@@ -1609,8 +1613,8 @@ function Invoke-CIPackage {
     if($hash -cne [string]$bundle.files[$n].sha256){Stop-Unsafe 'PACKAGE_MANIFEST_DIGEST'}
    }
   }
-  Write-Host 'HOST_MCPPATH_UPGRADE_PACKAGE=PASS; ORIGINAL_ZIP=PINNED; OLD_ZIP=PINNED; NEW_ZIP=PINNED; MANIFEST=PASS; PREVIOUS_BACKUP_SOURCE=PINNED; HOST_ONLY_DELTA=PASS; SQL=NONE; SERVICE=NONE; TUNNEL=NONE'
- }finally{Close-Zip $new;Close-Zip $old;Close-Zip $original}
+  Write-Host 'HOST_MCPPATH_UPGRADE_PACKAGE=PASS; ORIGINAL_ZIP=PINNED; PREVIOUS_ZIP=PINNED; OLD_ZIP=PINNED; NEW_ZIP=PINNED; MANIFEST=PASS; PREVIOUS_BACKUP_SOURCE=PINNED; HOST_ONLY_DELTA=PASS; SQL=NONE; SERVICE=NONE; TUNNEL=NONE'
+ }finally{Close-Zip $new;Close-Zip $old;Close-Zip $previous;Close-Zip $original}
 }
 if($Mode -eq 'CISynthetic'){Invoke-CISynthetic}
 elseif($Mode -eq 'CIPackage'){Invoke-CIPackage}
