@@ -38,6 +38,20 @@ while IFS= read -r file; do
     "az-baze-auth/verify_administrators_scope.sh" | \
     "docs/administrators.md")
       ;;
+    # One-time, exact-blob synthetic fixtures for the clinical ACL takeover
+    # regression. Any subsequent edits to these two files fail closed.
+    "az-baze-auth/test_accounting_section.py")
+      if [[ "$(git rev-parse "$head:$file")" != "e26fa2781ff04a7369b16c4e72c5f57ee6e27de9" ]]; then
+        echo "SCOPE_GUARD=FAIL; CLINICAL_TEST_FIXTURE_DRIFT=$file" >&2
+        exit 1
+      fi
+      ;;
+    "az-baze-auth/test_nn_foundation.py")
+      if [[ "$(git rev-parse "$head:$file")" != "7379162f5a233136d2748edd37bc75825c0d5193" ]]; then
+        echo "SCOPE_GUARD=FAIL; CLINICAL_TEST_FIXTURE_DRIFT=$file" >&2
+        exit 1
+      fi
+      ;;
     *)
       echo "SCOPE_GUARD=FAIL; UNRELATED_FILE=$file" >&2
       exit 1
