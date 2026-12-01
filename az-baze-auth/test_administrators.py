@@ -575,7 +575,7 @@ class AdministratorsTests(unittest.TestCase):
         before = self.snapshot()
         view = self.client(3).get("/administrators/?tab=settings&month=2026-11")
         self.assertEqual(view.status_code, 200)
-        for value in ("Журнал изменений", "11.2026", "Иванова А.",
+        for value in ("Журнал изменений", '<td class="az-history-month">2026-11</td>', "Иванова А.",
                       "Ставка:", "Стандарты:", "Месяц закрыт",
                       "Месяц повторно открыт", "04 число:"):
             self.assertIn(value, view.text)
