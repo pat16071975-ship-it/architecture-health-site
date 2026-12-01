@@ -1,0 +1,67 @@
+# SOURCE ONLY: Windows host status diagnostics; never run service, SQL, or Tunnel.
+name: IDENT-006D tunnel exit SCM numeric diagnostics source-only
+on:
+  push:
+    branches: ['feat/ident-006d-tunnel-exit-diagnostics-20261201']
+    paths:
+      - 'integrations/ident-006-research/service-host/Program.cs'
+      - '.github/workflows/ident-006d-tunnel-exit-diagnostics.yml'
+permissions:
+  contents: read
+jobs:
+  numeric-diagnostics:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Exact source-only two-file scope
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='5493254e62eb8b709828d978640547ec61c240d2'
+          $host='integrations/ident-006-research/service-host/Program.cs'
+          $workflow='.github/workflows/ident-006d-tunnel-exit-diagnostics.yml'
+          $changed=@(git diff --name-only $base HEAD)
+          if($LASTEXITCODE -ne 0 -or $changed.Count -ne 2){throw 'UNEXPECTED_CHANGE_COUNT'}
+          foreach($path in $changed){if($path -cnotin @($host,$workflow)){throw 'UNAPPROVED_FILE_DELTA'}}
+          $original=(git rev-parse "$($base):$host").Trim()
+          if($LASTEXITCODE -ne 0 -or $original -cne '4d63bb04e854baba4758c99409bc3231c60db5e3'){
+            throw 'BASELINE_HOST_MISMATCH'
+          }
+          $lock=(git rev-parse 'HEAD:integrations/ident-006-research/service-host/packages.lock.json').Trim()
+          if($LASTEXITCODE -ne 0 -or $lock -cne '83dc7a37ca20111bfaf1f7403a33a613b6e8b15f'){
+            throw 'LOCK_BASELINE_CHANGED'
+          }
+          $text=[IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE $host))
+          foreach($forbidden in @('RedirectStandardError','RedirectStandardOutput','BeginErrorReadLine','Start-Service','Restart-Service','Invoke-Sqlcmd','EventLog.WriteEntry')){
+            if($text.Contains($forbidden)){throw 'UNSAFE_DIAGNOSTIC_OUTPUT_OR_ACTION'}
+          }
+          Write-Host 'EXACT_TWO_FILE_DELTA=PASS; AUDITED_HOST_BASE=PASS; LOCKED_DEPENDENCIES=PASS; NO_CAPTURE_OR_RUNTIME=PASS'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.404'
+      - name: Build and verify Windows host diagnostic self-test
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research'
+          Set-Location $root
+          if((dotnet --version).Trim() -cne '10.0.404'){throw 'SDK_VERSION'}
+          dotnet restore service-host/AzIdentResearchHost.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'LOCKED_RESTORE'}
+          $out=Join-Path $env:RUNNER_TEMP 'ident006d-tunnel-numeric'
+          dotnet publish service-host/AzIdentResearchHost.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true -o $out
+          if($LASTEXITCODE -ne 0){throw 'WINDOWS_PUBLISH'}
+          $log=@(& (Join-Path $out 'AzIdentResearchHost.exe') --self-test 2>&1)
+          if($LASTEXITCODE -ne 0 -or ($log -join ' ') -cnotmatch 'IDENT_HOST_SELF_TEST=41/41 PASS'){
+            throw 'SCM_NUMERIC_SELF_TEST'
+          }
+          Write-Host ($log -join ' ')
+          Write-Host 'TUNNEL_EXIT_DIAGNOSTICS=PASS; BOUNDED_0_TO_255=PASS; OUT_OF_RANGE=6499; MONITOR_FALLBACK=6106; HOST=NOT_INSTALLED; SERVICE=NONE; TUNNEL=NONE; SQL=NONE; EX18_4=UNTOUCHED; MERGE_DEPLOY=NONE'
