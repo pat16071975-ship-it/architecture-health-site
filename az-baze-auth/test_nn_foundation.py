@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault("AZBAZE_SECRET_KEY", "test-secret")
 os.environ["AZBAZE_OWNER_EMAIL"] = "owner@example.com"
@@ -27,6 +28,25 @@ class NNFoundationTests(unittest.TestCase):
             encoding="utf-8",
         )
         app_module.init_db_file(app_module.DB_PATH)
+        # Separate, authentic cp_cases/cp_access fixture, with NO clinical
+        # grants. Fail-closed production rules stay enabled in these tests.
+        clinical_path = root / "synthetic-case-acl.db"
+        with sqlite3.connect(clinical_path) as clinical:
+            clinical.executescript("""
+                PRAGMA foreign_keys=ON;
+                CREATE TABLE cp_cases(id TEXT PRIMARY KEY,scope_key TEXT NOT NULL);
+                CREATE TABLE cp_access(
+                    case_id TEXT NOT NULL REFERENCES cp_cases(id),
+                    actor_id INTEGER NOT NULL,
+                    capability TEXT NOT NULL CHECK(
+                        capability IN ('view','edit','export','manage')),
+                    PRIMARY KEY(case_id,actor_id,capability)
+                );
+            """)
+        source_patcher = patch.dict(
+            os.environ, {"AZBAZE_CLINICAL_CASE_DB": str(clinical_path)})
+        source_patcher.start()
+        self.addCleanup(source_patcher.stop)
         self.web = app_module.create_app()
         self.web.config.update(TESTING=True)
 
