@@ -726,12 +726,20 @@ def is_owner(user):
 
 
 def protected_admin_target(user):
-    """Account takeover guard for privileged users; applies to edit and password reset."""
+    """Protect account identity and password from non-owner takeover.
+
+    A user with explicitly granted clinical case creation is a privileged
+    account, even without system-admin status. Both user edit (including
+    email/identity changes) and password reset must stay owner-only.
+    """
     return bool(
         user and (
             is_owner(user)
             or control_center.protected_user(db(), user["id"])
-            or "admins_reopen" in explicit_permissions(user["id"])
+            or bool(
+                explicit_permissions(user["id"])
+                & ({"admins_reopen"} | clinical_rights.CLINICAL_PERMISSION_KEYS)
+            )
         )
     )
 
