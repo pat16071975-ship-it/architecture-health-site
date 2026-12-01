@@ -20,17 +20,20 @@ from flask import (
 )
 
 from . import case_store as store
+from . import case_access
 from .engine import MAX_IMAGE_BYTES, _load_protocol
 
 
 def make_blueprint(*, trusted_principal, open_database, font_paths,
-                   can_create_case):
+                   can_create_case, case_access_auth_db=None):
     """Dependency-injected, unregistered blueprint.
 
     trusted_principal() -> (authenticated integer actor_id, trusted scope_key).
     open_database() -> new sqlite3 connection to protected AZ BAZE database.
     font_paths() -> (Montserrat regular path, Montserrat bold path).
     can_create_case() -> true only for the existing verified global permission.
+    case_access_auth_db() -> trusted, request-owned AZ BAZE auth connection.
+    Case ACL forms fail closed if this dependency is not supplied.
     Schema creation is intentionally not performed here.
     """
     bp = Blueprint("clinical_presentations", __name__,
@@ -90,6 +93,7 @@ def make_blueprint(*, trusted_principal, open_database, font_paths,
         dates = []
         capabilities = frozenset()
         versions = []
+        case_employees, case_grants = [], []
         if case_id:
             timeline = store.get_timeline(
                 db, case_id=case_id, scope_key=scope, actor_id=actor,
@@ -101,6 +105,10 @@ def make_blueprint(*, trusted_principal, open_database, font_paths,
             dates = sorted({r[0] for r in timeline})
             capabilities = store.case_capabilities(
                 db, case_id=case_id, scope_key=scope, actor_id=actor)
+            if "manage" in capabilities and case_access_auth_db is not None:
+                case_employees, case_grants = case_access.list_case_access(
+                    db, case_access_auth_db(), case_id=case_id,
+                    scope_key=scope, actor_id=actor)
             if 'export' in capabilities:
                 version_rows = store.list_versions(
                     db, case_id=case_id, scope_key=scope, actor_id=actor)
@@ -114,6 +122,8 @@ def make_blueprint(*, trusted_principal, open_database, font_paths,
             cases=records, selected=selected, timeline=timeline,
             dates=dates, slots=_load_protocol(), csrf_token=token(),
             capabilities=capabilities, versions=versions,
+            case_access_enabled=case_access_auth_db is not None,
+            case_employees=case_employees, case_grants=case_grants,
             can_create=bool(can_create_case()),
         )
         return response, 200, {"Cache-Control": "no-store"}
@@ -131,6 +141,26 @@ def make_blueprint(*, trusted_principal, open_database, font_paths,
             description=request.form.get("description", ""),
         )
         return redirect(url_for(".index", case=cid), code=303)
+
+    @bp.route("/cases/<case_id>/access", methods=["POST"])
+    def change_access(case_id):
+        if case_access_auth_db is None:
+            abort(404)
+        actor, scope = principal()
+        action = request.form.get("action", "")
+        if action not in ("grant", "revoke"):
+            abort(400)
+        try:
+            recipient_id = int(request.form.get("recipient_id", ""))
+        except (ValueError, TypeError):
+            abort(400)
+        case_access.change_case_access(
+            database(), case_access_auth_db(), case_id=case_id,
+            scope_key=scope, actor_id=actor, recipient_id=recipient_id,
+            capabilities=tuple(request.form.getlist("capability")),
+            enabled=(action == "grant"),
+        )
+        return redirect(url_for(".index", case=case_id), code=303)
 
     @bp.route("/cases/<case_id>/stages", methods=["POST"])
     def stage(case_id):
