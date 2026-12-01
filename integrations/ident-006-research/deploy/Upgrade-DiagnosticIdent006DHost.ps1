@@ -1389,6 +1389,64 @@ function Invoke-CISynthetic {
    Proof $f
    Write-Host "IDENT_283_01_$scenario=PASS; FOREIGN_UNMODIFIED=YES; BOTH_HOSTS=SAFE; DPAPI=UNCHANGED"
   }
+  # IDENT-283-01-R1: crash at the very first instruction after
+  # CreateFileW(CREATE_NEW, protected SECURITY_ATTRIBUTES) returns.
+  # No Set-Acl has happened: the file MUST already have protected DACL+owner.
+  # Recovery must prove both host trees and preserve cert/DPAPI/foreign files.
+  $f=New-Fixture 'r1-atomic-rollback-immediate-crash'
+  $g=Guard-For $f
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $rb=Join-Path $f.folder 'rollback'
+  $pending=$rb+'.pending'
+  if((Restore-Layout $f.h $f.st $f.bk $f.old $f.new $false $g) -cne 'OLD_HOST_RESTORED'){
+   Stop-Unsafe 'CI_R1_ORDINARY_LAYOUT'
+  }
+  Expected-Error {Write-Record $rb $record $false 'after-create'} 'CI_SYNTHETIC_CRASH'
+  if(-not (Test-Path -LiteralPath $pending) -or (Test-Path -LiteralPath $rb) -or
+     (Get-Item -LiteralPath $pending).Length -ne 0){Stop-Unsafe 'CI_R1_NOT_ZERO_LENGTH'}
+  Assert-SyntheticSecurePending $pending
+  $protectedAclSddl=(Get-Acl -LiteralPath $pending).Sddl
+  $pendingSha=Sha-File $pending
+  $evidence=$pending+'.interrupted-'+$pendingSha
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  if((Finalize-RollbackReceipt $f.h $f.st $f.bk $rb $record $f.old $f.new $false $g) -cne 'ROLLED_BACK'){
+   Stop-Unsafe 'CI_R1_FIRST_RECOVER'
+  }
+  if((Test-Path -LiteralPath $pending) -or -not (Test-Path -LiteralPath $evidence) -or
+     (Sha-File $evidence) -cne $pendingSha){Stop-Unsafe 'CI_R1_EVIDENCE_LOSS'}
+  Assert-SyntheticSecurePending $evidence
+  if((Get-Acl -LiteralPath $evidence).Sddl -cne $protectedAclSddl){Stop-Unsafe 'CI_R1_EVIDENCE_ACL_CHANGED'}
+  Assert-ReceiptPair $record (Read-Record $rb $false)
+  if((Finalize-RollbackReceipt $f.h $f.st $f.bk $rb $record $f.old $f.new $false $g) -cne 'ALREADY_RESTORED'){
+   Stop-Unsafe 'CI_R1_REPEAT_RECOVER'
+  }
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  if((Sha-File $evidence) -cne $pendingSha){Stop-Unsafe 'CI_R1_REPEAT_LOST_EVIDENCE'}
+  Proof $f
+  Write-Host 'IDENT_283_01_R1_ATOMIC_CREATE=PASS; ACL_PROTECTED_BEFORE_FAULT=YES; ZERO_BYTE_PENDING=RECOVERED; REPEAT=PASS; OLD_HOST=RETAINED; NEW_HOST=RETAINED; DPAPI=UNCHANGED; CERT=UNCHANGED; FOREIGN=RETAINED; RECEIPT=CANONICAL'
+
+  # A non-owned pending is never repaired/relabeled, and does not allow
+  # a host rename or receipt publication. Negative test for ACL bypass.
+  $f=New-Fixture 'r1-unprotected-foreign-pending'
+  $g=Guard-For $f
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $rb=Join-Path $f.folder 'rollback'
+  $pending=$rb+'.pending'
+  $null=Restore-Layout $f.h $f.st $f.bk $f.old $f.new $false $g
+  [IO.File]::WriteAllText($pending,'{"foreign":"unowned"}',[Text.UTF8Encoding]::new($false))
+  $foreignSha=Sha-File $pending
+  Expected-Error {Finalize-RollbackReceipt $f.h $f.st $f.bk $rb $record $f.old $f.new $false $g} 'STOP_PENDING_ROLLBACK_UNTRUSTED'
+  if((Sha-File $pending) -cne $foreignSha -or (Test-Path -LiteralPath $rb)){
+   Stop-Unsafe 'CI_R1_FOREIGN_PENDING_MODIFIED'
+  }
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  Write-Host 'IDENT_283_01_R1_FOREIGN=PASS; UNOWNED=STOP; BOTH_HOSTS=VERIFIED; DPAPI=UNCHANGED; CERT=UNCHANGED; FOREIGN_FILES=RETAINED'
+
   # Previous upgrade proof MUST be complete, canonical and unchanged.
   $f=New-Fixture 'previous-upgrade-evidence'
   $prevDir=Join-Path $f.folder 'host-ident006d-upgrade-backup'
