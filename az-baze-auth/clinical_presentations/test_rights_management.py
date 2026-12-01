@@ -125,13 +125,13 @@ class ClinicalPermissionsTests(unittest.TestCase):
         self.assertNotIn(CLINICAL_CREATE_PERMISSION, self.stored())
         self.assertFalse(self.db.in_transaction)
 
-    def test_source_keeps_unapproved_global_ui_and_app_unchanged(self):
+    def test_clinical_routes_are_not_published_by_global_auth_app(self):
         app = (Path(__file__).resolve().parents[1] / "app.py").read_text(
             encoding="utf-8")
-        # No auth wiring or new screens until the owner approves the UI.
-        self.assertNotIn("clinical_presentations_create", app)
-        self.assertNotIn("clinical_rights.", app)
+        # Owner approved the rights UI separately; clinical case routes stay
+        # unregistered until storage and release approvals are satisfied.
         self.assertNotIn("app.register_blueprint(build_source_only_adapter", app)
+        self.assertNotIn("app.register_blueprint(clinical_presentations", app)
 
 
 if __name__ == "__main__":
