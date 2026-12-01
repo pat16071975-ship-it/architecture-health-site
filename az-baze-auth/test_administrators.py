@@ -175,10 +175,10 @@ class AdministratorsTests(unittest.TestCase):
         ).fetchone()[0], 1)
         # Ordinary admin submits the existing form without that hidden checkbox.
         admin_edit = self._update_user_clinical(2, checked=False)
-        self.assertEqual(admin_edit.status_code, 302)
+        self.assertEqual(admin_edit.status_code, 403)
         self.assertTrue(self._clinical_right_exists())
-        # Forging a nonexistent clinical checkbox still cannot revoke it.
-        self.assertEqual(self._update_user_clinical(2, checked=True).status_code, 302)
+        # Even a forged checkbox cannot bypass the protected account guard.
+        self.assertEqual(self._update_user_clinical(2, checked=True).status_code, 403)
         self.assertTrue(self._clinical_right_exists())
         owner_revoke = self._update_user_clinical(1, checked=False)
         self.assertEqual(owner_revoke.status_code, 302)
@@ -187,6 +187,107 @@ class AdministratorsTests(unittest.TestCase):
             "SELECT COUNT(*) FROM audit_log "
             "WHERE target_user_id=3 AND action='clinical_create_revoked'"
         ).fetchone()[0], 1)
+
+    def test_az_cp_281_01_high_nonowner_cannot_take_over_clinical_account(self):
+        # The owner grants a non-admin clinician clinical access.
+        self.assertEqual(self._update_user_clinical(1, checked=True).status_code, 302)
+        self.assertTrue(self._clinical_right_exists(3))
+        previous = self.snapshot()
+        url = "/admin/users/3"
+        ordinary_admin = self.client(2)
+        self.assertEqual(ordinary_admin.get(url + "/edit").status_code, 403)
+        for payload in (
+            {"csrf": "admin-test-csrf", "full_name": "Взлом",
+             "email": "attacker@example.test", "active": "1", "is_admin": "1"},
+            {"csrf": "admin-test-csrf", "full_name": "Тест 3",
+             "email": "viewer@example.test", "active": "1"},
+            {"csrf": "admin-test-csrf", "full_name": "Новая фамилия",
+             "email": "viewer@example.test", "active": "1",
+             "perm_clinical_presentations_create": "1"},
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(ordinary_admin.post(
+                    url + "/edit", data=payload).status_code, 403)
+        reset = ordinary_admin.post(
+            url + "/reset-password", data={"csrf": "admin-test-csrf"})
+        self.assertEqual(reset.status_code, 403)
+        self.assertNotIn("Временный пароль", reset.get_data(as_text=True))
+        self.assertEqual(self.snapshot(), previous)
+        self.assertEqual(self.client(1).get(url + "/edit").status_code, 200)
+
+    def test_az_cp_281_01_high_protects_admin_with_clinical_right(self):
+        self.assertEqual(self._update_user_clinical(
+            1, target_id=2, checked=True).status_code, 302)
+        self.assertTrue(self._clinical_right_exists(2))
+        snapshot = self.snapshot()
+        # A non-owner admin cannot edit even their own protected identity.
+        for endpoint, data in (
+            ("/edit", {"csrf": "admin-test-csrf", "full_name": "Подмена",
+                       "email": "hijack@example.test", "active": "1",
+                       "is_admin": "1"}),
+            ("/reset-password", {"csrf": "admin-test-csrf"}),
+        ):
+            self.assertEqual(self.client(2).post(
+                "/admin/users/2" + endpoint, data=data).status_code, 403)
+        self.assertEqual(self.snapshot(), snapshot)
+
+    def test_az_cp_281_01_high_owner_still_can_manage_clinical_identity(self):
+        self.assertEqual(self._update_user_clinical(1, checked=True).status_code, 302)
+        edited = self.client(1).post("/admin/users/3/edit", data={
+            "csrf": "admin-test-csrf", "full_name": "Врач обновлён",
+            "email": "renamed@example.test", "active": "1",
+            "perm_clinical_presentations_create": "1",
+        })
+        self.assertEqual(edited.status_code, 302)
+        self.assertTrue(self._clinical_right_exists())
+        row = self.conn.execute(
+            "SELECT email,full_name FROM users WHERE id=3").fetchone()
+        self.assertEqual(tuple(row), ("renamed@example.test", "Врач обновлён"))
+        reset = self.client(1).post(
+            "/admin/users/3/reset-password", data={"csrf": "admin-test-csrf"})
+        self.assertEqual(reset.status_code, 200)
+        self.assertIn("Временный пароль", reset.get_data(as_text=True))
+        self.assertTrue(self._clinical_right_exists())
+        self.assertEqual(self.conn.execute(
+            "SELECT must_change_password FROM users WHERE id=3").fetchone()[0], 1)
+
+    def test_az_cp_281_01_high_nonprivileged_user_edit_reset_survive(self):
+        # Ordinary staff without clinical rights keep established admin workflow.
+        url = "/admin/users/4"
+        before_hash = self.conn.execute(
+            "SELECT password_hash FROM users WHERE id=4").fetchone()[0]
+        self.assertEqual(self.client(2).get(url + "/edit").status_code, 200)
+        edited = self.client(2).post(url + "/edit", data={
+            "csrf": "admin-test-csrf", "full_name": "Обычный сотрудник",
+            "email": "ordinary@example.test", "active": "1",
+        })
+        self.assertEqual(edited.status_code, 302)
+        row = self.conn.execute(
+            "SELECT full_name,email FROM users WHERE id=4").fetchone()
+        self.assertEqual(tuple(row), ("Обычный сотрудник", "ordinary@example.test"))
+        reset = self.client(2).post(
+            url + "/reset-password", data={"csrf": "admin-test-csrf"})
+        self.assertEqual(reset.status_code, 200)
+        self.assertIn("Временный пароль", reset.get_data(as_text=True))
+        new_hash = self.conn.execute(
+            "SELECT password_hash FROM users WHERE id=4").fetchone()[0]
+        self.assertNotEqual(before_hash, new_hash)
+
+    def test_az_cp_281_01_high_revoke_restores_ordinary_edit(self):
+        self.assertEqual(self._update_user_clinical(1, checked=True).status_code, 302)
+        self.assertEqual(self._update_user_clinical(2).status_code, 403)
+        self.assertEqual(self._update_user_clinical(1, checked=False).status_code, 302)
+        self.assertFalse(self._clinical_right_exists())
+        self.assertEqual(self.client(2).get("/admin/users/3/edit").status_code, 200)
+        changed = self.client(2).post("/admin/users/3/edit", data={
+            "csrf": "admin-test-csrf", "full_name": "После снятия права",
+            "email": "viewer@example.test", "active": "1",
+        })
+        self.assertEqual(changed.status_code, 302)
+        self.assertFalse(self._clinical_right_exists())
+        self.assertEqual(self.conn.execute(
+            "SELECT full_name FROM users WHERE id=3").fetchone()[0],
+            "После снятия права")
 
     def test_clinical_right_csrf_and_inactive_grant_denied(self):
         self.assertEqual(self._update_user_clinical(
