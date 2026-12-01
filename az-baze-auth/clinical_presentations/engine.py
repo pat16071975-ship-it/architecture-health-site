@@ -206,8 +206,8 @@ def build_internal_comparison(
         raise ValueError("Идентификатор кейса должен быть псевдонимом без пути.")
     clinician = _clean_label(doctor, 120, "Врач")
     date_a, date_b = _check_date(date_a), _check_date(date_b)
-    if date_a == date_b:
-        raise ValueError("Нужно выбрать две разные даты.")
+    if date_a >= date_b:
+        raise ValueError("Дата «ДО» должна быть строго раньше даты «ПОСЛЕ».")
     slots = _load_protocol()
     by_slot = {x["id"]: x for x in slots}
     images = {}
