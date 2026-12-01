@@ -216,12 +216,16 @@ def _check_image(raw, mime_type):
     if mime_type not in _MIMES or not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_IMAGE_BYTES:
         raise ValueError("Only bounded original JPEG/PNG bytes are supported")
     try:
-        with Image.open(io.BytesIO(raw)) as im:
-            if im.format != _MIMES[mime_type] or im.width * im.height > MAX_IMAGE_PIXELS:
+        # Pillow requires verify() to run immediately after opening the image.
+        # Inspect EXIF on a fresh instance only after file-integrity validation.
+        with Image.open(io.BytesIO(raw)) as probe:
+            if probe.format != _MIMES[mime_type] or probe.width * probe.height > MAX_IMAGE_PIXELS:
                 raise ValueError("Image format or dimensions invalid")
+            probe.verify()
+        with Image.open(io.BytesIO(raw)) as im:
             if im.getexif().get(274, 1) in (2, 4, 5, 7):
                 raise ValueError("EXIF mirror requires clinical review")
-            im.verify()
+            im.load()
     except (OSError, UnidentifiedImageError) as exc:
         raise ValueError("Invalid original image") from exc
 
