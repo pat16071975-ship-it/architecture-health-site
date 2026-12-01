@@ -27,12 +27,12 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $base='5493254e62eb8b709828d978640547ec61c240d2'
-          $host='integrations/ident-006-research/service-host/Program.cs'
+          $hostPath='integrations/ident-006-research/service-host/Program.cs'
           $workflow='.github/workflows/ident-006d-tunnel-exit-diagnostics.yml'
           $changed=@(git diff --name-only $base HEAD)
           if($LASTEXITCODE -ne 0 -or $changed.Count -ne 2){throw 'UNEXPECTED_CHANGE_COUNT'}
-          foreach($path in $changed){if($path -cnotin @($host,$workflow)){throw 'UNAPPROVED_FILE_DELTA'}}
-          $original=(git rev-parse "$($base):$host").Trim()
+          foreach($path in $changed){if($path -cnotin @($hostPath,$workflow)){throw 'UNAPPROVED_FILE_DELTA'}}
+          $original=(git rev-parse "$($base):$hostPath").Trim()
           if($LASTEXITCODE -ne 0 -or $original -cne '4d63bb04e854baba4758c99409bc3231c60db5e3'){
             throw 'BASELINE_HOST_MISMATCH'
           }
@@ -40,7 +40,7 @@ jobs:
           if($LASTEXITCODE -ne 0 -or $lock -cne '83dc7a37ca20111bfaf1f7403a33a613b6e8b15f'){
             throw 'LOCK_BASELINE_CHANGED'
           }
-          $text=[IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE $host))
+          $text=[IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE $hostPath))
           foreach($forbidden in @('RedirectStandardError','RedirectStandardOutput','BeginErrorReadLine','Start-Service','Restart-Service','Invoke-Sqlcmd','EventLog.WriteEntry')){
             if($text.Contains($forbidden)){throw 'UNSAFE_DIAGNOSTIC_OUTPUT_OR_ACTION'}
           }
