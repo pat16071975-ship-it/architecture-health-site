@@ -1,0 +1,128 @@
+# SOURCE ONLY: derived host-only diagnostic candidate; no installation.
+name: IDENT-006D tunnel diagnostic protected host-only package
+on:
+  push:
+    branches: ['feat/ident-006d-tunnel-diag-guarded-upgrade-20261201']
+    paths:
+      - '.github/workflows/ident-006d-tunnel-diag-package.yml'
+      - 'integrations/ident-006-research/deploy/Upgrade-DiagnosticIdent006DHost.ps1'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Pin audited host and restrict source delta
+        run: |
+          $ErrorActionPreference='Stop'
+          $audited='508ee87720b95ff8cc5a82eb359e6f215f9c5ec9'
+          $path='integrations/ident-006-research/service-host/Program.cs'
+          $actual=(git rev-parse ('HEAD:'+ $path)).Trim()
+          if($LASTEXITCODE -ne 0 -or $actual -cne 'd8bdea57ca0096c1e73ee6966cad90a5823f3edb'){throw 'AUDITED_HOST_SOURCE_CHANGED'}
+          $delta=@(git diff --name-only $audited HEAD)
+          if($LASTEXITCODE -ne 0 -or $delta.Count -lt 1 -or $delta.Count -gt 2){throw 'UNEXPECTED_DELTA_COUNT'}
+          $allow=@('.github/workflows/ident-006d-tunnel-diag-package.yml','integrations/ident-006-research/deploy/Upgrade-DiagnosticIdent006DHost.ps1')
+          foreach($p in $delta){if($p -cnotin $allow){throw 'UNAPPROVED_SOURCE_DELTA'}}
+          $locks=@('integrations/ident-006-research/service-host/packages.lock.json','integrations/ident-006-research/src/packages.lock.json')
+          foreach($p in $locks){
+            if((git rev-parse ("HEAD:"+$p)).Trim() -cne (git rev-parse ($audited+':'+$p)).Trim()){throw 'DEPENDENCY_LOCK_CHANGED'}
+          }
+          Write-Host 'PINNED_DIAGNOSTIC_SOURCE=PASS; CONTROLLED_SOURCE_SCOPE=PASS; OLD_MODULES=UNCHANGED'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: IDENT-006D-EX18-4-source-only-candidate
+          run-id: 46585610696
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ident006d-old-package'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.404'
+      - name: Build exact audited Windows host
+        run: |
+          $ErrorActionPreference='Stop'
+          if((dotnet --version).Trim() -cne '10.0.404'){throw 'SDK_VERSION'}
+          $root=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research'
+          Set-Location $root
+          dotnet restore service-host/AzIdentResearchHost.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'LOCKED_RESTORE'}
+          $out=Join-Path $env:RUNNER_TEMP 'new-host'
+          dotnet publish service-host/AzIdentResearchHost.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true -o $out
+          if($LASTEXITCODE -ne 0){throw 'HOST_BUILD'}
+          $self=@(& (Join-Path $out 'AzIdentResearchHost.exe') --self-test 2>&1)
+          if($LASTEXITCODE -ne 0 -or ($self -join ' ') -cnotmatch 'IDENT_HOST_SELF_TEST=41/41 PASS'){throw 'NEW_HOST_SELFTEST'}
+          Write-Host ($self -join ' ')
+          "IDENT_DIAG_NEW_HOST=$out" >> $env:GITHUB_ENV
+      - name: Derive byte-restricted candidate and verify package
+        run: |
+          $ErrorActionPreference='Stop'
+          $oldZip=Join-Path $env:RUNNER_TEMP 'ident006d-old-package/IDENT-006D-EX18-4-source-only-candidate.zip'
+          if(-not (Test-Path -LiteralPath $oldZip)){throw 'PINNED_PACKAGE_MISSING'}
+          if((Get-FileHash $oldZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'b317a435b1b273c40999ef23e168c73a232ece844a0aef8b557292f63a122dd9'){throw 'OLD_PACKAGE_SHA256'}
+          $root=Join-Path $env:RUNNER_TEMP 'ident006d-diag-payload'
+          Expand-Archive -LiteralPath $oldZip -DestinationPath $root
+          $manifestPath=Join-Path $root 'manifest.json'
+          $manifest=Get-Content -LiteralPath $manifestPath -Raw -Encoding utf8 | ConvertFrom-Json
+          if($manifest.bundle_commit -cne '5493254e62eb8b709828d978640547ec61c240d2' -or
+             $manifest.bundle_tree -cne '93f193596b94686a86617d2bed2e89c4eb389225' -or
+             $manifest.source_commit -cne 'e0bc255f57aeb4346a14b749f27d8dcbab985b27' -or
+             $manifest.security_patch_blob -cne '8a0937e7d502a67b91a2f61f2f9e068890d83884'){throw 'PREDECESSOR_MANIFEST_PROVENANCE'}
+          $oldHost=Join-Path $root 'payload/host'
+          $newHost=$env:IDENT_DIAG_NEW_HOST
+          $oldItems=@(Get-ChildItem -LiteralPath $oldHost -File)
+          $newItems=@(Get-ChildItem -LiteralPath $newHost -File)
+          if($oldItems.Count -ne $newItems.Count -or $oldItems.Count -lt 100){throw 'HOST_FILESET_COUNT'}
+          $oldNames=@($oldItems | ForEach-Object Name | Sort-Object)
+          $newNames=@($newItems | ForEach-Object Name | Sort-Object)
+          if((Compare-Object $oldNames $newNames).Count){throw 'HOST_FILESET_CHANGED'}
+          $allowed=@('AzIdentResearchHost.dll','AzIdentResearchHost.exe')
+          $changes=@()
+          foreach($f in $oldItems){
+            $from=Join-Path $newHost $f.Name
+            $a=(Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            $b=(Get-FileHash -LiteralPath $from -Algorithm SHA256).Hash.ToLowerInvariant()
+            if($a -cne $b){
+              if($f.Name -cnotin $allowed){throw 'UNAPPROVED_HOST_BYTE_DELTA'}
+              $changes+= $f.Name
+              Copy-Item -LiteralPath $from -Destination $f.FullName
+              $entry=@($manifest.files | Where-Object { $_.path -ceq ('payload/host/'+$f.Name) })
+              if($entry.Count -ne 1){throw 'MANIFEST_ENTRY_MISSING'}
+              $entry[0].length=(Get-Item -LiteralPath $f.FullName).Length
+              $entry[0].sha256=$b
+            }
+          }
+          if('AzIdentResearchHost.dll' -cnotin $changes){throw 'DIAGNOSTIC_HOST_DLL_NOT_CHANGED'}
+          foreach($entry in $manifest.files){
+            $target=Join-Path $root ($entry.path.Replace('/','\'))
+            if(-not (Test-Path -LiteralPath $target)){throw 'MISSING_PACKAGE_ENTRY'}
+            if((Get-Item $target).Length -ne $entry.length -or
+               (Get-FileHash $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $entry.sha256){
+              throw 'MANIFEST_DIGEST_MISMATCH'
+            }
+          }
+          $manifest.bundle_commit='508ee87720b95ff8cc5a82eb359e6f215f9c5ec9'
+          $manifest.bundle_tree='3dc11f031f7d65614eae92364fd5bae2ce75fbe9'
+          $manifest | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $manifestPath -Encoding utf8NoBOM
+          $candidate=Join-Path $env:RUNNER_TEMP 'IDENT-006D-DIAG-508ee877-host-only-candidate.zip'
+          Compress-Archive -Path (Join-Path $root '*') -DestinationPath $candidate -CompressionLevel Optimal
+          $sha=(Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash.ToLowerInvariant()
+          $hostDllSha=(Get-FileHash (Join-Path $newHost 'AzIdentResearchHost.dll') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $hostExeSha=(Get-FileHash (Join-Path $newHost 'AzIdentResearchHost.exe') -Algorithm SHA256).Hash.ToLowerInvariant()
+          Write-Host "HOST_DIAG_CANDIDATE=PASS; DIFF=$($changes -join ','); ZIP_SHA256=$sha; HOST_DLL_SHA256=$hostDllSha; HOST_EXE_SHA256=$hostExeSha; NONHOST_IDENTICAL=YES; IDENT=NONE; SERVICE=NONE; SQL=NONE; TUNNEL=NONE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: IDENT-006D-DIAG-508ee877-host-only-candidate
+          path: ${{ runner.temp }}/IDENT-006D-DIAG-508ee877-host-only-candidate.zip'
+          retention-days: 14
+          if-no-files-found: error
