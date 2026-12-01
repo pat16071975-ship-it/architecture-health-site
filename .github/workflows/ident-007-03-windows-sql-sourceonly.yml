@@ -1,0 +1,108 @@
+# SOURCE ONLY: Windows SQL executor and synthetic tests, no services or real SQL.
+name: IDENT-007-03 Windows guarded SQL source-only
+on:
+  push:
+    branches: ['feat/ident-007-03-windows-sql-executor-20261201']
+    paths:
+      - 'integrations/ident-007-03-windows-executor/**'
+      - '.github/workflows/ident-007-03-windows-sql-sourceonly.yml'
+permissions:
+  contents: read
+jobs:
+  audited-windows-sql:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.404'
+      - name: SOURCE-ONLY exact base and no original changes
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='acf9209024039c727495e4ed351f82a59525e0ec'
+          if((dotnet --version).Trim() -cne '10.0.404'){throw 'SDK_DRIFT'}
+          $expectedBlobs=@{
+            'integrations/ident-006-sender/src/SqlReader.cs'='d478aee6b78afc253ea1282a298f0444d26ecd61'
+            'integrations/ident-006-sender/src/Contract.cs'='2143ccd9637f9c1716ce8ca217e07d66e9835620'
+            'integrations/ident-006-sender/sql/guard_readonly.sql'='bd7f4dd022e859ae95c172b540518475a7748bb2'
+            'integrations/ident-006-sender/sql/payments_daily_v1_schema.sql'='a97d03475d629569bbeba001499772fa8d17b86b'
+            'integrations/ident-006-sender/sql/payments_daily_v1.sql'='8c4be81f272a06a2c90140f0d0801c3106f95d13'
+            'integrations/ident-007-historical-seed/first_payment_day.sql'='ace4d1606c5a11c6a8ea0fcbacff76d44f2e656d'
+            'integrations/ident-007-historical-seed/history_seed.py'='13f857fc0a29eb8eea4b5abc254ff7b70b39fbe8'
+            'integrations/ident-007-autonomous-finance/shadow_finance.py'='16fcaa56fc26aa95bb65a84d79041ed3c983832b'
+          }
+          foreach($path in $expectedBlobs.Keys){
+            $old=(git rev-parse ($base + ':' + $path)).Trim()
+            $new=(git rev-parse ('HEAD:' + $path)).Trim()
+            if($LASTEXITCODE -ne 0 -or $old -cne $expectedBlobs[$path] -or $new -cne $old){throw "BASE_BLOB_DRIFT_$path"}
+          }
+          $sourceLock='bd8c7cc32585540d15139eddc7c8eeb2b4701b05'
+          $sourceNuget='4e0c2117ce013878b28cfd03f15d0d1b56647e2e'
+          foreach($path in @('integrations/ident-007-03-windows-executor/packages.lock.json',
+                             'integrations/ident-007-03-windows-executor/tests/packages.lock.json')){
+            if((git rev-parse ('HEAD:' + $path)).Trim() -cne $sourceLock){throw "LOCK_MISMATCH_$path"}
+          }
+          if((git rev-parse 'HEAD:integrations/ident-007-03-windows-executor/NuGet.Config').Trim() -cne $sourceNuget){throw 'NUGET_CONFIG_MISMATCH'}
+          $expected=@(
+            '.github/workflows/ident-007-03-windows-sql-sourceonly.yml'
+            'integrations/ident-007-03-windows-executor/HistoricalSqlExecutor.cs'
+            'integrations/ident-007-03-windows-executor/HistoricalSqlExecutor.csproj'
+            'integrations/ident-007-03-windows-executor/NuGet.Config'
+            'integrations/ident-007-03-windows-executor/README.md'
+            'integrations/ident-007-03-windows-executor/packages.lock.json'
+            'integrations/ident-007-03-windows-executor/tests/HistoryTests.cs'
+            'integrations/ident-007-03-windows-executor/tests/HistoryTests.csproj'
+            'integrations/ident-007-03-windows-executor/tests/packages.lock.json'
+          ) | Sort-Object
+          $actual=@(git diff --name-only $base HEAD | Sort-Object)
+          if($LASTEXITCODE -ne 0 -or $expected.Count -ne $actual.Count -or
+             (Compare-Object $expected $actual)){throw 'DELTA_OUT_OF_SCOPE'}
+          Write-Host 'IDENT00703_EXACT_NINE_FILE_DELTA=PASS; IDENT006ABC=UNCHANGED; SQL_PROFILES=UNCHANGED'
+      - name: Restore and compile restricted Windows x64 library
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-03-windows-executor'
+          Set-Location $root
+          dotnet restore HistoricalSqlExecutor.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'EXECUTOR_LOCKED_RESTORE'}
+          dotnet build HistoricalSqlExecutor.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'EXECUTOR_BUILD'}
+          Write-Host 'IDENT00703_WINDOWS_LIBRARY=BUILD_PASS; SOURCE_ONLY=YES; SQL_CONNECTIONS=NONE'
+      - name: Locked synthetic Windows test executable
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-03-windows-executor'
+          Set-Location $root
+          dotnet restore tests/HistoryTests.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'TEST_LOCKED_RESTORE'}
+          $out=Join-Path $env:RUNNER_TEMP 'ident00703-synth-test'
+          dotnet publish tests/HistoryTests.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true -o $out
+          if($LASTEXITCODE -ne 0){throw 'TEST_PUBLISH'}
+          & (Join-Path $out 'AzIdent00703.WindowsTests.exe')
+          if($LASTEXITCODE -ne 0){throw 'SYNTHETIC_FAILED'}
+          Write-Host 'IDENT00703_WINDOWS_SYNTHETIC=PASS; IDENT=UNTOUCHED; SQL=NONE; SERVICE=NONE'
+      - name: Independently audited seed and finance Python regression
+        run: |
+          $ErrorActionPreference='Stop'
+          python -m unittest discover -s integrations/ident-007-historical-seed/tests -p 'test_*.py' -v
+          if($LASTEXITCODE -ne 0){throw 'SEED_REGRESSION'}
+          python -m unittest discover -s integrations/ident-007-autonomous-finance/tests -p 'test_*.py' -v
+          if($LASTEXITCODE -ne 0){throw 'FINANCE_REGRESSION'}
+          Write-Host 'IDENT00702_AND_IDENT00701_REGRESSION=PASS; REAL_SQL=NONE'
+      - name: Source-only STOP
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-03-windows-executor'
+          if(Test-Path (Join-Path $root 'data')){throw 'DATA_SHOULD_NOT_EXIST'}
+          if(Test-Path (Join-Path $root '.env')){throw 'SECRETS_SHOULD_NOT_EXIST'}
+          Write-Host 'IDENT00703_SOURCE_ONLY=PASS; NO_DEPLOY=YES; NO_SERVICE=YES; NO_REAL_IDENT=YES'
