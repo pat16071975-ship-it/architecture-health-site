@@ -9,6 +9,7 @@ import ztl
 import control_center
 import ztl_control
 import financial_model
+from clinical_presentations import rights_management as clinical_rights
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -62,8 +63,10 @@ ACCOUNTING_SECTIONS = {
     "bookkeeping": "Бухгалтерия",
 }
 
-SECTION_KEYS = {key for key, _ in SECTIONS} | SURVEY_PERMISSION_KEYS | NN_PERMISSION_KEYS
-EXPLICIT_PERMISSION_KEYS = set(SURVEY_PERMISSION_KEYS) | set(NN_PERMISSION_KEYS)
+SECTION_KEYS = ({key for key, _ in SECTIONS} | SURVEY_PERMISSION_KEYS | NN_PERMISSION_KEYS
+                | clinical_rights.CLINICAL_PERMISSION_KEYS)
+EXPLICIT_PERMISSION_KEYS = (set(SURVEY_PERMISSION_KEYS) | set(NN_PERMISSION_KEYS)
+                            | clinical_rights.CLINICAL_PERMISSION_KEYS)
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -511,7 +514,8 @@ def create_app():
             if OWNER_EMAIL and email == OWNER_EMAIL and not is_owner(g.user):
                 abort(403)
             is_admin = 1 if request.form.get("is_admin") == "1" else 0
-            permissions = selected_permissions(include_nn=is_owner(g.user))
+            permissions = selected_permissions(
+                include_nn=is_owner(g.user), include_clinical=is_owner(g.user))
             if not full_name or not valid_email(email):
                 error = "Укажите ФИО и корректный e-mail."
             elif db().execute("SELECT 1 FROM users WHERE email=? COLLATE NOCASE", (email,)).fetchone():
@@ -527,7 +531,7 @@ def create_app():
                     (email, full_name, generate_password_hash(temp_password), is_admin, now, now),
                 )
                 user_id = cur.lastrowid
-                set_permissions(user_id, permissions)
+                set_permissions(user_id, permissions, allow_clinical=is_owner(g.user))
                 db().commit()
                 audit("user_created", target_user_id=user_id, details=f"admin={is_admin}; permissions={','.join(sorted(permissions))}")
                 return render_template(
@@ -546,6 +550,7 @@ def create_app():
             survey_permission_options=SURVEY_PERMISSION_OPTIONS,
             nn_permission_options=NN_PERMISSION_OPTIONS if is_owner(g.user) else [],
             can_manage_nn=is_owner(g.user),
+            can_manage_clinical=is_owner(g.user),
             error=error,
             csrf=csrf_token(),
         )
@@ -567,9 +572,11 @@ def create_app():
                 abort(403)
             is_admin = 1 if request.form.get("is_admin") == "1" else 0
             active = 1 if request.form.get("active") == "1" else 0
-            permissions = selected_permissions(include_nn=is_owner(g.user))
+            permissions = selected_permissions(
+                include_nn=is_owner(g.user), include_clinical=is_owner(g.user))
             if not is_owner(g.user):
-                permissions |= explicit_permissions(user_id) & (NN_PERMISSION_KEYS | {'admins_reopen'})
+                permissions |= explicit_permissions(user_id) & (NN_PERMISSION_KEYS | {'admins_reopen'} |
+                                                                      clinical_rights.CLINICAL_PERMISSION_KEYS)
 
             if user_id == g.user["id"] and (not is_admin or not active):
                 error = "Нельзя снять права администратора или отключить собственную учётную запись."
@@ -585,7 +592,7 @@ def create_app():
                     "UPDATE users SET email=?, full_name=?, is_admin=?, active=?, updated_at=? WHERE id=?",
                     (email, full_name, is_admin, active, iso_now(), user_id),
                 )
-                set_permissions(user_id, permissions)
+                set_permissions(user_id, permissions, allow_clinical=is_owner(g.user))
                 db().commit()
                 audit("user_updated", target_user_id=user_id, details=f"admin={is_admin}; active={active}; permissions={','.join(sorted(permissions))}")
                 return redirect(url_for("admin"))
@@ -599,6 +606,7 @@ def create_app():
             survey_permission_options=SURVEY_PERMISSION_OPTIONS,
             nn_permission_options=NN_PERMISSION_OPTIONS if is_owner(g.user) else [],
             can_manage_nn=is_owner(g.user),
+            can_manage_clinical=is_owner(g.user),
             error=error,
             csrf=csrf_token(),
         )
@@ -756,20 +764,48 @@ def is_nn_only_user(user):
     return bool(permissions & NN_PERMISSION_KEYS) and not bool(permissions - NN_PERMISSION_KEYS)
 
 
-def set_permissions(user_id, permissions):
+def set_permissions(user_id, permissions, *, allow_clinical=False):
+    """Ordinary admins cannot give or silently erase sensitive clinical rights."""
     clean = set(permissions) & SECTION_KEYS
+    previous_clinical = explicit_permissions(user_id) & clinical_rights.CLINICAL_PERMISSION_KEYS
+    if allow_clinical:
+        actor = getattr(g, "user", None)
+        if not is_owner(actor) or actor["active"] != 1 or actor["must_change_password"] != 0:
+            abort(403)
+        if (clean & clinical_rights.CLINICAL_PERMISSION_KEYS) - previous_clinical:
+            target = db().execute("SELECT active FROM users WHERE id=?", (user_id,)).fetchone()
+            if target is None or target["active"] != 1:
+                abort(403)
+    else:
+        clean = clinical_rights.ordinary_permissions_with_preserved_clinical(
+            clean, previous_clinical)
+
     db().execute("DELETE FROM permissions WHERE user_id=?", (user_id,))
     db().executemany(
         "INSERT INTO permissions(user_id, section) VALUES(?,?)",
         [(user_id, section) for section in sorted(clean)],
     )
+    changed = (clean & clinical_rights.CLINICAL_PERMISSION_KEYS) != previous_clinical
+    if changed:
+        # Atomic with the right itself; no secret values or patient data in logs.
+        db().execute(
+            "INSERT INTO audit_log(actor_user_id,action,target_user_id,details,created_at) "
+            "VALUES(?,?,?,?,?)",
+            (g.user["id"],
+             "clinical_create_granted" if clinical_rights.CLINICAL_CREATE_PERMISSION in clean
+             else "clinical_create_revoked", user_id, "explicit=1", iso_now()),
+        )
 
 
-def selected_permissions(include_nn=False):
+def selected_permissions(include_nn=False, include_clinical=False):
     allowed = set(SECTION_KEYS)
     if not include_nn:
         allowed -= NN_PERMISSION_KEYS
-    # Reopening a closed payroll month is granted only by the owner.
+    if include_clinical:
+        if not is_owner(getattr(g, "user", None)):
+            abort(403)
+    else:
+        allowed -= clinical_rights.CLINICAL_PERMISSION_KEYS
     if not is_owner(getattr(g, "user", None)):
         allowed.discard("admins_reopen")
     return {key for key in allowed if request.form.get(f"perm_{key}") == "1"}
