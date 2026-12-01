@@ -54,6 +54,7 @@ class EncryptedCaseTests(unittest.TestCase):
             self.db, self.ring, case_id=case_id or self.case,
             scope_key=scope, actor_id=actor, stage_id=stage_id,
             slot_id=slot, original=raw, mime_type="image/png",
+            local_antivirus_scan=lambda payload, mime: True,  # synthetic stub only
         )
 
     def render(self, **kw):
@@ -65,6 +66,24 @@ class EncryptedCaseTests(unittest.TestCase):
         )
         opts.update(kw)
         return render_secure_version(self.db, self.ring, **opts)
+
+    def test_missing_or_rejecting_antivirus_fail_closed(self):
+        raw = picture("red")
+        common = dict(
+            case_id=self.case, scope_key="az-baze", actor_id=11,
+            stage_id=self.before, slot_id="face_neutral",
+            original=raw, mime_type="image/png",
+        )
+        with self.assertRaisesRegex(RuntimeError, "scanner is required"):
+            add_original(self.db, self.ring, **common)
+        for scanner in (lambda payload, mime: False,
+                        lambda payload, mime: None):
+            with self.assertRaises(PermissionError):
+                add_original(self.db, self.ring, **common,
+                             local_antivirus_scan=scanner)
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM cp_enc_originals").fetchone()[0], 0)
+        self.assertFalse(self.db.in_transaction)
 
     def test_ciphertext_never_contains_plain_png_and_original_is_exact(self):
         original = picture("red")
