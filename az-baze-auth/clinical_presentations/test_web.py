@@ -48,6 +48,11 @@ class FormRoutesTests(unittest.TestCase):
         self.assertIsNotNone(found)
         return found.group(1).decode()
 
+    def session_csrf(self):
+        """Use an already minted token; never expect hidden forms for denied users."""
+        with self.client.session_transaction() as state:
+            return state["_cp_csrf"]
+
     def create_case(self):
         res = self.client.post("/clinical-presentations/cases", data={
             "csrf_token": self.csrf(), "case_code": "CASE_001",
@@ -91,11 +96,12 @@ class FormRoutesTests(unittest.TestCase):
 
     def test_scope_and_explicit_case_access_checked_on_direct_url(self):
         case_id = self.create_case()
+        valid_creator_token = self.session_csrf()
         self.actor = 99
         page = self.client.get(f"/clinical-presentations?case={case_id}")
         self.assertEqual(page.status_code, 404)
         deny = self.client.post(f"/clinical-presentations/cases/{case_id}/stages",
-                                data={"csrf_token": self.csrf(), "stage_date": "2026-04-04"})
+                                data={"csrf_token": valid_creator_token, "stage_date": "2026-04-04"})
         self.assertEqual(deny.status_code, 404)
         self.actor, self.scope = 7, "clinic-b"
         page = self.client.get(f"/clinical-presentations?case={case_id}")
@@ -136,6 +142,7 @@ class FormRoutesTests(unittest.TestCase):
 
     def test_view_grant_hides_edit_and_export_forms(self):
         cid = self.create_case()
+        valid_creator_token = self.session_csrf()
         with sqlite3.connect(self.path) as db:
             case_store.grant(
                 db, case_id=cid, scope_key="clinic-a", actor_id=7,
@@ -147,7 +154,7 @@ class FormRoutesTests(unittest.TestCase):
         self.assertNotIn("Новый кейс".encode(), response.data)
         self.assertNotIn("Добавить этап лечения".encode(), response.data)
         self.assertEqual(self.client.post("/clinical-presentations/cases", data={
-            "csrf_token": self.csrf(), "case_code": "FORGED",
+            "csrf_token": valid_creator_token, "case_code": "FORGED",
             "doctor_label": "X",
         }).status_code, 403)
         self.assertNotIn("Создать новую версию JPEG/ZIP".encode(), response.data)
