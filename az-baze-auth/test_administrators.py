@@ -59,6 +59,37 @@ class AdministratorsTests(unittest.TestCase):
              (5, "admins_payroll"), (5, "admins_close")],
         )
         self.conn.commit()
+        # Real cp_cases/cp_access schema slice in a SEPARATE synthetic private
+        # database. Never reuse the AZ BAZE auth connection for clinical ACLs.
+        self.clinical_db_path = root / "private-case-acl.db"
+        with sqlite3.connect(self.clinical_db_path) as clinical:
+            clinical.executescript("""
+                PRAGMA foreign_keys=ON;
+                CREATE TABLE cp_cases (
+                    id TEXT PRIMARY KEY,
+                    scope_key TEXT NOT NULL,
+                    case_code TEXT NOT NULL,
+                    doctor_label TEXT NOT NULL,
+                    exam_type TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_by INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(scope_key, case_code),
+                    CHECK(exam_type IN ('functional','before_after','timeline'))
+                );
+                CREATE TABLE cp_access (
+                    case_id TEXT NOT NULL REFERENCES cp_cases(id),
+                    actor_id INTEGER NOT NULL,
+                    capability TEXT NOT NULL
+                    CHECK(capability IN ('view','edit','export','manage')),
+                    PRIMARY KEY (case_id,actor_id,capability)
+                );
+                INSERT INTO cp_cases (id,scope_key,case_code,doctor_label,exam_type,created_by,created_at) VALUES ('SYNTH-CASE-1','az-baze','TEST_CASE','Synthetic doctor','before_after',1,'2026-01-01');
+            """)
+        source_patcher = patch.dict(
+            os.environ, {"AZBAZE_CLINICAL_CASE_DB": str(self.clinical_db_path)})
+        source_patcher.start()
+        self.addCleanup(source_patcher.stop)
         self.web = server.app
         self.web.config.update(TESTING=True, SESSION_COOKIE_SECURE=False)
 
@@ -127,6 +158,545 @@ class AdministratorsTests(unittest.TestCase):
 
         with ThreadPoolExecutor(max_workers=1) as pool:
             return pool.submit(write_http).result(timeout=10)
+
+    def _grant_synthetic_case(self, uid=3, capability="view", case_id="SYNTH-CASE-1"):
+        with sqlite3.connect(self.clinical_db_path) as clinical:
+            clinical.execute(
+                "INSERT INTO cp_access(case_id,actor_id,capability) VALUES(?,?,?)",
+                (case_id, uid, capability),
+            )
+
+    def _revoke_synthetic_case(self, uid=3, capability=None):
+        with sqlite3.connect(self.clinical_db_path) as clinical:
+            if capability is None:
+                clinical.execute("DELETE FROM cp_access WHERE actor_id=?", (uid,))
+            else:
+                clinical.execute(
+                    "DELETE FROM cp_access WHERE actor_id=? AND capability=?",
+                    (uid, capability),
+                )
+
+    def _clinical_right_exists(self, uid=3):
+        return self.conn.execute(
+            "SELECT 1 FROM permissions WHERE user_id=? "
+            "AND section='clinical_presentations_create'", (uid,)
+        ).fetchone() is not None
+
+    def _update_user_clinical(self, actor_id, target_id=3, *, checked=False, csrf=True):
+        row = self.conn.execute(
+            "SELECT email,full_name,is_admin,active FROM users WHERE id=?",
+            (target_id,)
+        ).fetchone()
+        data = {"full_name": row["full_name"], "email": row["email"],
+                "active": str(row["active"])}
+        if row["is_admin"]:
+            data["is_admin"] = "1"
+        if checked:
+            data["perm_clinical_presentations_create"] = "1"
+        if csrf:
+            data["csrf"] = "admin-test-csrf"
+        return self.client(actor_id).post(f"/admin/users/{target_id}/edit", data=data)
+
+    def test_clinical_right_checkbox_visible_only_to_owner(self):
+        owner_form = self.client(1).get("/admin/users/3/edit")
+        self.assertEqual(owner_form.status_code, 200)
+        self.assertIn("Клинические презентации", owner_form.text)
+        self.assertIn('name="perm_clinical_presentations_create"', owner_form.text)
+        self.assertIn("Создавать клинические кейсы", owner_form.text)
+        system_admin = self.client(2).get("/admin/users/3/edit")
+        self.assertEqual(system_admin.status_code, 200)
+        self.assertNotIn('name="perm_clinical_presentations_create"', system_admin.text)
+
+    def test_clinical_right_owner_grant_admin_cannot_forge_or_erase(self):
+        self.assertFalse(self._clinical_right_exists())
+        admin_attempt = self._update_user_clinical(2, checked=True)
+        self.assertEqual(admin_attempt.status_code, 302)
+        self.assertFalse(self._clinical_right_exists())
+        owner_grant = self._update_user_clinical(1, checked=True)
+        self.assertEqual(owner_grant.status_code, 302)
+        self.assertTrue(self._clinical_right_exists())
+        owner_form = self.client(1).get("/admin/users/3/edit").text
+        self.assertIn('name="perm_clinical_presentations_create" value="1" checked', owner_form)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM audit_log "
+            "WHERE target_user_id=3 AND action='clinical_create_granted'"
+        ).fetchone()[0], 1)
+        # Ordinary admin submits the existing form without that hidden checkbox.
+        admin_edit = self._update_user_clinical(2, checked=False)
+        self.assertEqual(admin_edit.status_code, 403)
+        self.assertTrue(self._clinical_right_exists())
+        # Even a forged checkbox cannot bypass the protected account guard.
+        self.assertEqual(self._update_user_clinical(2, checked=True).status_code, 403)
+        self.assertTrue(self._clinical_right_exists())
+        owner_revoke = self._update_user_clinical(1, checked=False)
+        self.assertEqual(owner_revoke.status_code, 302)
+        self.assertFalse(self._clinical_right_exists())
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM audit_log "
+            "WHERE target_user_id=3 AND action='clinical_create_revoked'"
+        ).fetchone()[0], 1)
+
+    def test_az_cp_281_01_acl_high_case_only_right_blocks_takeover(self):
+        # The target has NO global create permission, only a real case ACL.
+        self.assertFalse(self._clinical_right_exists(3))
+        self._grant_synthetic_case(uid=3, capability="view")
+        snapshot = self.snapshot()
+        nonowner = self.client(2)
+        url = "/admin/users/3"
+        self.assertEqual(nonowner.get(url + "/edit").status_code, 403)
+        for payload in (
+            {"csrf": "admin-test-csrf", "full_name": "Угон",
+             "email": "hijacked@example.test", "active": "1", "is_admin": "1"},
+            {"csrf": "admin-test-csrf", "full_name": "Тест 3",
+             "email": "viewer@example.test", "active": "1"},
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(nonowner.post(url + "/edit", data=payload).status_code, 403)
+        reset = nonowner.post(url + "/reset-password",
+                              data={"csrf": "admin-test-csrf"})
+        self.assertEqual(reset.status_code, 403)
+        self.assertNotIn("Временный пароль", reset.get_data(as_text=True))
+        self.assertEqual(self.snapshot(), snapshot)
+        self.assertFalse(self._clinical_right_exists(3))
+
+    def test_az_cp_281_01_acl_high_all_case_grants_protect_account(self):
+        for capability in ("view", "edit", "export", "manage"):
+            with self.subTest(capability=capability):
+                self._grant_synthetic_case(capability=capability)
+                self.assertEqual(self.client(2).get(
+                    "/admin/users/3/edit").status_code, 403)
+                self.assertEqual(self.client(2).post(
+                    "/admin/users/3/reset-password",
+                    data={"csrf": "admin-test-csrf"}).status_code, 403)
+                self._revoke_synthetic_case(capability=capability)
+        self.assertEqual(self.client(2).get("/admin/users/3/edit").status_code, 200)
+
+    def test_az_cp_281_01_acl_high_owner_can_manage_case_only_identity(self):
+        self._grant_synthetic_case(uid=3, capability="export")
+        self.assertFalse(self._clinical_right_exists(3))
+        owner = self.client(1)
+        self.assertEqual(owner.get("/admin/users/3/edit").status_code, 200)
+        edited = owner.post("/admin/users/3/edit", data={
+            "csrf": "admin-test-csrf", "full_name": "Врач с кейсом",
+            "email": "caseholder@example.test", "active": "1",
+        })
+        self.assertEqual(edited.status_code, 302)
+        row = self.conn.execute("SELECT full_name,email FROM users WHERE id=3").fetchone()
+        self.assertEqual(tuple(row), ("Врач с кейсом", "caseholder@example.test"))
+        reset = owner.post("/admin/users/3/reset-password",
+                           data={"csrf": "admin-test-csrf"})
+        self.assertEqual(reset.status_code, 200)
+        self.assertIn("Временный пароль", reset.get_data(as_text=True))
+        self.assertFalse(self._clinical_right_exists(3))
+
+    def test_az_cp_281_01_acl_high_revocation_of_last_case_access_restores_edit(self):
+        self._grant_synthetic_case(uid=3, capability="view")
+        self._grant_synthetic_case(uid=3, capability="edit")
+        self.assertEqual(self.client(2).get("/admin/users/3/edit").status_code, 403)
+        self._revoke_synthetic_case(uid=3, capability="view")
+        self.assertEqual(self.client(2).get("/admin/users/3/edit").status_code, 403)
+        self._revoke_synthetic_case(uid=3, capability="edit")
+        self.assertFalse(self._clinical_right_exists(3))
+        self.assertEqual(self.client(2).get("/admin/users/3/edit").status_code, 200)
+        change = self.client(2).post("/admin/users/3/edit", data={
+            "csrf": "admin-test-csrf", "full_name": "Обычное изменение",
+            "email": "viewer@example.test", "active": "1",
+        })
+        self.assertEqual(change.status_code, 302)
+        self.assertEqual(self.client(2).post(
+            "/admin/users/3/reset-password",
+            data={"csrf": "admin-test-csrf"}).status_code, 200)
+        self.assertEqual(self.conn.execute(
+            "SELECT full_name FROM users WHERE id=3").fetchone()[0],
+            "Обычное изменение")
+
+    def test_az_cp_281_01_acl_high_missing_backend_fails_closed(self):
+        snapshot = self.snapshot()
+        # Missing configuration, missing file and pointing back at auth.db
+        # must all deny edits/resets before touching users/audit rows.
+        for value in (None, str(self.clinical_db_path.parent / "missing.db"),
+                      str(core.DB_PATH)):
+            with self.subTest(source=value):
+                changed = {"AZBAZE_CLINICAL_CASE_DB": value} if value is not None else {}
+                with patch.dict(os.environ, changed, clear=False):
+                    if value is None:
+                        os.environ.pop("AZBAZE_CLINICAL_CASE_DB", None)
+                    self.assertEqual(self.client(2).get(
+                        "/admin/users/3/edit").status_code, 403)
+                    self.assertEqual(self._update_user_clinical(2).status_code, 403)
+                    self.assertEqual(self.client(2).post(
+                        "/admin/users/3/reset-password",
+                        data={"csrf": "admin-test-csrf"}).status_code, 403)
+                    self.assertEqual(self.snapshot(), snapshot)
+        self.assertFalse((self.clinical_db_path.parent / "missing.db").exists())
+
+    def test_az_cp_281_01_acl_high_untrusted_or_invalid_schema_fails_closed(self):
+        snapshot = self.snapshot()
+        corrupt = self.clinical_db_path.parent / "corrupt.db"
+        corrupt.write_bytes(b"not-sqlite-contents")
+        schema_missing = self.clinical_db_path.parent / "empty.db"
+        with sqlite3.connect(schema_missing):
+            pass
+        for path in (corrupt, schema_missing):
+            with self.subTest(path=path):
+                with patch.dict(os.environ, {"AZBAZE_CLINICAL_CASE_DB": str(path)}):
+                    self.assertEqual(self.client(2).get(
+                        "/admin/users/3/edit").status_code, 403)
+                    self.assertEqual(self.client(2).post(
+                        "/admin/users/3/reset-password",
+                        data={"csrf": "admin-test-csrf"}).status_code, 403)
+                    self.assertEqual(self.snapshot(), snapshot)
+
+    def test_az_cp_281_acl_03_medium_fake_check_comment_or_string_fails_closed(self):
+        # Both tables have ALL canonical columns, FK and UNIQUE/PK indexes.
+        # Prior string-search check is fooled by a comment/quoted literal:
+        # only enforced SQLite CHECK semantics can distinguish these.
+        snapshot = self.snapshot()
+        exam_check = "CHECK(exam_type IN ('functional','before_after','timeline'))"
+        access_check = "CHECK(capability IN ('view','edit','export','manage'))"
+        alternatives = (
+            ("comment-case", "/* " + exam_check + " */",
+             ", " + access_check, "case"),
+            ("comment-access", ", " + exam_check,
+             "/* " + access_check + " */", "access"),
+            ("quoted-case", ', CHECK("' + exam_check + '" <> \'\')',
+             ", " + access_check, "case"),
+            ("quoted-access", ", " + exam_check,
+             ', CHECK("' + access_check + '" <> \'\')', "access"),
+            # These genuinely enforce a CHECK, but reject only the old
+            # sentinel. One behavioral probe alone would be insufficient.
+            ("tailored-case",
+             ", CHECK(exam_type <> '__invalid_exam_type__') /* " + exam_check + " */",
+             ", " + access_check, "case"),
+            ("tailored-access", ", " + exam_check,
+             ", CHECK(capability <> '__invalid_capability__') /* " + access_check + " */",
+             "access"),
+        )
+        with sqlite3.connect(self.clinical_db_path) as canonical:
+            expected_columns = {
+                table: canonical.execute(
+                    f'PRAGMA table_info("{table}")'
+                ).fetchall()
+                for table in ("cp_cases", "cp_access")
+            }
+            expected_fk = canonical.execute(
+                'PRAGMA foreign_key_list("cp_access")'
+            ).fetchall()
+
+        for label, case_constraint, acl_constraint, weakened in alternatives:
+            with self.subTest(schema=label):
+                path = self.clinical_db_path.parent / (label + ".sqlite")
+                cases_ddl = f"""
+                    CREATE TABLE cp_cases (
+                        id TEXT PRIMARY KEY, scope_key TEXT NOT NULL,
+                        case_code TEXT NOT NULL, doctor_label TEXT NOT NULL,
+                        exam_type TEXT NOT NULL,
+                        description TEXT NOT NULL DEFAULT '',
+                        created_by INTEGER NOT NULL, created_at TEXT NOT NULL,
+                        UNIQUE(scope_key,case_code)
+                        {case_constraint}
+                    );
+                """
+                access_ddl = f"""
+                    CREATE TABLE cp_access (
+                        case_id TEXT NOT NULL REFERENCES cp_cases(id),
+                        actor_id INTEGER NOT NULL,
+                        capability TEXT NOT NULL,
+                        PRIMARY KEY(case_id,actor_id,capability)
+                        {acl_constraint}
+                    );
+                """
+                # Both fake definitions contain the previously trusted CHECK
+                # text, but one is inert (comment or string literal).
+                self.assertIn(exam_check, cases_ddl)
+                self.assertIn(access_check, access_ddl)
+                with sqlite3.connect(path) as private:
+                    private.executescript(cases_ddl + access_ddl)
+                    for table in ("cp_cases", "cp_access"):
+                        self.assertEqual(
+                            private.execute(
+                                f'PRAGMA table_info("{table}")'
+                            ).fetchall(), expected_columns[table],
+                        )
+                        unique = private.execute(
+                            f'PRAGMA index_list("{table}")'
+                        ).fetchall()
+                        self.assertTrue(any(row[2] == 1 for row in unique))
+                    self.assertEqual(private.execute(
+                        'PRAGMA foreign_key_list("cp_access")'
+                    ).fetchall(), expected_fk)
+                    self.assertIsNone(private.execute(
+                        "SELECT 1 FROM cp_access a JOIN cp_cases c "
+                        "ON c.id=a.case_id WHERE a.actor_id=? LIMIT 1",
+                        (3,),
+                    ).fetchone())
+
+                    # Demonstrate the supposed constraint is truly absent.
+                    private.execute(
+                        "INSERT INTO cp_cases("
+                        "id,scope_key,case_code,doctor_label,exam_type,"
+                        "created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+                        ("FAKE-CASE", "az-baze", "FAKE-CASE",
+                         "Synthetic clinician", "before_after", 1, "2026-01-01"),
+                    )
+                    if weakened == "case":
+                        private.execute(
+                            "INSERT INTO cp_cases("
+                            "id,scope_key,case_code,doctor_label,exam_type,"
+                            "created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+                            ("INVALID-CASE", "az-baze", "INVALID-CASE",
+                             "Synthetic clinician", "__illegal_exam__", 1, "2026-01-01"),
+                        )
+                    else:
+                        private.execute(
+                            "INSERT INTO cp_access(case_id,actor_id,capability)"
+                            " VALUES(?,?,?)",
+                            ("FAKE-CASE", 888, "__illegal_capability__"),
+                        )
+                    private.commit()
+                with patch.dict(
+                    os.environ, {"AZBAZE_CLINICAL_CASE_DB": str(path)}
+                ):
+                    admin = self.client(2)
+                    url = "/admin/users/3"
+                    self.assertEqual(admin.get(url + "/edit").status_code, 403)
+                    self.assertEqual(admin.post(url + "/edit", data={
+                        "csrf": "admin-test-csrf",
+                        "full_name": "Взлом через ложный CHECK",
+                        "email": "intruder@example.test",
+                        "active": "1", "is_admin": "1",
+                    }).status_code, 403)
+                    reset = admin.post(
+                        url + "/reset-password",
+                        data={"csrf": "admin-test-csrf"},
+                    )
+                    self.assertEqual(reset.status_code, 403)
+                    self.assertNotIn("Временный пароль",
+                                     reset.get_data(as_text=True))
+                    self.assertEqual(self.snapshot(), snapshot)
+
+        # A true, complete case ACL source with zero grants still allows the
+        # preexisting non-clinical admin user-edit workflow.
+        self.assertEqual(
+            self.client(2).get("/admin/users/3/edit").status_code, 200
+        )
+        self.assertEqual(self.snapshot(), snapshot)
+
+    def test_az_cp_281_acl_02_medium_readable_incomplete_schema_fails_closed(self):
+        # Both DBs are readable, and the old JOIN query succeeds with no rows;
+        # that must NOT be interpreted as authoritative absence of case access.
+        snapshot = self.snapshot()
+        cases = (
+            (
+                "partial-case-structure.db",
+                """
+                CREATE TABLE cp_cases(id TEXT PRIMARY KEY,scope_key TEXT NOT NULL);
+                CREATE TABLE cp_access(
+                    case_id TEXT NOT NULL REFERENCES cp_cases(id),
+                    actor_id INTEGER NOT NULL,
+                    capability TEXT NOT NULL CHECK(
+                        capability IN ('view','edit','export','manage')),
+                    PRIMARY KEY(case_id,actor_id,capability)
+                );
+                """,
+            ),
+            (
+                "acl-without-integrity-constraints.db",
+                """
+                CREATE TABLE cp_cases(
+                    id TEXT PRIMARY KEY, scope_key TEXT NOT NULL,
+                    case_code TEXT NOT NULL, doctor_label TEXT NOT NULL,
+                    exam_type TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_by INTEGER NOT NULL, created_at TEXT NOT NULL,
+                    UNIQUE(scope_key,case_code),
+                    CHECK(exam_type IN ('functional','before_after','timeline'))
+                );
+                CREATE TABLE cp_access(
+                    case_id TEXT,actor_id INTEGER,capability TEXT
+                );
+                """,
+            ),
+            (
+                "case-without-unique-or-exam-check.db",
+                """
+                CREATE TABLE cp_cases(
+                    id TEXT PRIMARY KEY,scope_key TEXT NOT NULL,
+                    case_code TEXT NOT NULL,doctor_label TEXT NOT NULL,
+                    exam_type TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_by INTEGER NOT NULL,created_at TEXT NOT NULL
+                );
+                CREATE TABLE cp_access(
+                    case_id TEXT NOT NULL REFERENCES cp_cases(id),
+                    actor_id INTEGER NOT NULL,
+                    capability TEXT NOT NULL CHECK(
+                        capability IN ('view','edit','export','manage')),
+                    PRIMARY KEY(case_id,actor_id,capability)
+                );
+                """,
+            ),
+        )
+        for filename, ddl in cases:
+            with self.subTest(filename=filename):
+                test_source = self.clinical_db_path.parent / filename
+                with sqlite3.connect(test_source) as private:
+                    private.executescript(ddl)
+                    self.assertIsNone(private.execute(
+                        "SELECT 1 FROM cp_access a JOIN cp_cases c "
+                        "ON c.id=a.case_id WHERE a.actor_id=? LIMIT 1",
+                        (3,),
+                    ).fetchone())
+                with patch.dict(
+                    os.environ, {"AZBAZE_CLINICAL_CASE_DB": str(test_source)}
+                ):
+                    admin = self.client(2)
+                    self.assertEqual(admin.get(
+                        "/admin/users/3/edit").status_code, 403)
+                    self.assertEqual(admin.post(
+                        "/admin/users/3/edit", data={
+                            "csrf": "admin-test-csrf",
+                            "full_name": "Захват", "email": "hijacked@example.test",
+                            "is_admin": "1", "active": "1",
+                        }).status_code, 403)
+                    reset = admin.post(
+                        "/admin/users/3/reset-password",
+                        data={"csrf": "admin-test-csrf"},
+                    )
+                    self.assertEqual(reset.status_code, 403)
+                    self.assertNotIn("Временный пароль",
+                                     reset.get_data(as_text=True))
+                    self.assertEqual(self.snapshot(), snapshot)
+        # A complete, independently created source with no grants still
+        # allows ordinary nonclinical account editing.
+        self.assertEqual(self.client(2).get(
+            "/admin/users/3/edit").status_code, 200)
+        self.assertEqual(self.snapshot(), snapshot)
+
+    def test_az_cp_281_01_high_nonowner_cannot_take_over_clinical_account(self):
+        # The owner grants a non-admin clinician clinical access.
+        self.assertEqual(self._update_user_clinical(1, checked=True).status_code, 302)
+        self.assertTrue(self._clinical_right_exists(3))
+        previous = self.snapshot()
+        url = "/admin/users/3"
+        ordinary_admin = self.client(2)
+        self.assertEqual(ordinary_admin.get(url + "/edit").status_code, 403)
+        for payload in (
+            {"csrf": "admin-test-csrf", "full_name": "Взлом",
+             "email": "attacker@example.test", "active": "1", "is_admin": "1"},
+            {"csrf": "admin-test-csrf", "full_name": "Тест 3",
+             "email": "viewer@example.test", "active": "1"},
+            {"csrf": "admin-test-csrf", "full_name": "Новая фамилия",
+             "email": "viewer@example.test", "active": "1",
+             "perm_clinical_presentations_create": "1"},
+        ):
+            with self.subTest(payload=payload):
+                self.assertEqual(ordinary_admin.post(
+                    url + "/edit", data=payload).status_code, 403)
+        reset = ordinary_admin.post(
+            url + "/reset-password", data={"csrf": "admin-test-csrf"})
+        self.assertEqual(reset.status_code, 403)
+        self.assertNotIn("Временный пароль", reset.get_data(as_text=True))
+        self.assertEqual(self.snapshot(), previous)
+        self.assertEqual(self.client(1).get(url + "/edit").status_code, 200)
+
+    def test_az_cp_281_01_high_protects_admin_with_clinical_right(self):
+        self.assertEqual(self._update_user_clinical(
+            1, target_id=2, checked=True).status_code, 302)
+        self.assertTrue(self._clinical_right_exists(2))
+        snapshot = self.snapshot()
+        # A non-owner admin cannot edit even their own protected identity.
+        for endpoint, data in (
+            ("/edit", {"csrf": "admin-test-csrf", "full_name": "Подмена",
+                       "email": "hijack@example.test", "active": "1",
+                       "is_admin": "1"}),
+            ("/reset-password", {"csrf": "admin-test-csrf"}),
+        ):
+            self.assertEqual(self.client(2).post(
+                "/admin/users/2" + endpoint, data=data).status_code, 403)
+        self.assertEqual(self.snapshot(), snapshot)
+
+    def test_az_cp_281_01_high_owner_still_can_manage_clinical_identity(self):
+        self.assertEqual(self._update_user_clinical(1, checked=True).status_code, 302)
+        edited = self.client(1).post("/admin/users/3/edit", data={
+            "csrf": "admin-test-csrf", "full_name": "Врач обновлён",
+            "email": "renamed@example.test", "active": "1",
+            "perm_clinical_presentations_create": "1",
+        })
+        self.assertEqual(edited.status_code, 302)
+        self.assertTrue(self._clinical_right_exists())
+        row = self.conn.execute(
+            "SELECT email,full_name FROM users WHERE id=3").fetchone()
+        self.assertEqual(tuple(row), ("renamed@example.test", "Врач обновлён"))
+        reset = self.client(1).post(
+            "/admin/users/3/reset-password", data={"csrf": "admin-test-csrf"})
+        self.assertEqual(reset.status_code, 200)
+        self.assertIn("Временный пароль", reset.get_data(as_text=True))
+        self.assertTrue(self._clinical_right_exists())
+        self.assertEqual(self.conn.execute(
+            "SELECT must_change_password FROM users WHERE id=3").fetchone()[0], 1)
+
+    def test_az_cp_281_01_high_nonprivileged_user_edit_reset_survive(self):
+        # Ordinary staff without clinical rights keep established admin workflow.
+        url = "/admin/users/4"
+        before_hash = self.conn.execute(
+            "SELECT password_hash FROM users WHERE id=4").fetchone()[0]
+        self.assertEqual(self.client(2).get(url + "/edit").status_code, 200)
+        edited = self.client(2).post(url + "/edit", data={
+            "csrf": "admin-test-csrf", "full_name": "Обычный сотрудник",
+            "email": "ordinary@example.test", "active": "1",
+        })
+        self.assertEqual(edited.status_code, 302)
+        row = self.conn.execute(
+            "SELECT full_name,email FROM users WHERE id=4").fetchone()
+        self.assertEqual(tuple(row), ("Обычный сотрудник", "ordinary@example.test"))
+        reset = self.client(2).post(
+            url + "/reset-password", data={"csrf": "admin-test-csrf"})
+        self.assertEqual(reset.status_code, 200)
+        self.assertIn("Временный пароль", reset.get_data(as_text=True))
+        new_hash = self.conn.execute(
+            "SELECT password_hash FROM users WHERE id=4").fetchone()[0]
+        self.assertNotEqual(before_hash, new_hash)
+
+    def test_az_cp_281_01_high_revoke_restores_ordinary_edit(self):
+        self.assertEqual(self._update_user_clinical(1, checked=True).status_code, 302)
+        self.assertEqual(self._update_user_clinical(2).status_code, 403)
+        self.assertEqual(self._update_user_clinical(1, checked=False).status_code, 302)
+        self.assertFalse(self._clinical_right_exists())
+        self.assertEqual(self.client(2).get("/admin/users/3/edit").status_code, 200)
+        changed = self.client(2).post("/admin/users/3/edit", data={
+            "csrf": "admin-test-csrf", "full_name": "После снятия права",
+            "email": "viewer@example.test", "active": "1",
+        })
+        self.assertEqual(changed.status_code, 302)
+        self.assertFalse(self._clinical_right_exists())
+        self.assertEqual(self.conn.execute(
+            "SELECT full_name FROM users WHERE id=3").fetchone()[0],
+            "После снятия права")
+
+    def test_clinical_right_csrf_and_inactive_grant_denied(self):
+        self.assertEqual(self._update_user_clinical(
+            1, checked=True, csrf=False).status_code, 400)
+        self.assertFalse(self._clinical_right_exists())
+        self.conn.execute("UPDATE users SET active=0 WHERE id=3")
+        self.conn.commit()
+        self.assertEqual(self._update_user_clinical(1, checked=True).status_code, 403)
+        self.assertFalse(self._clinical_right_exists())
+        self.assertEqual(self.conn.execute(
+            "SELECT active FROM users WHERE id=3").fetchone()[0], 0)
+
+    def test_clinical_right_not_automatically_granted_to_admin(self):
+        row = self.conn.execute("SELECT * FROM users WHERE id=2").fetchone()
+        self.assertTrue(row["is_admin"])
+        with self.web.app_context():
+            self.assertNotIn("clinical_presentations_create", core.user_permissions(row))
+        self.assertFalse(self._clinical_right_exists(2))
+        self.assertEqual(self._update_user_clinical(
+            1, target_id=2, checked=True).status_code, 302)
+        self.assertTrue(self._clinical_right_exists(2))
+        self.assertEqual(self._update_user_clinical(
+            1, target_id=2, checked=False).status_code, 302)
+        self.assertFalse(self._clinical_right_exists(2))
 
     def test_access_and_permissions_explicit_for_system_admin(self):
         for uid, code in ((None, 302), (1, 200), (2, 403), (3, 200), (4, 200), (5, 200)):
@@ -491,7 +1061,7 @@ class AdministratorsTests(unittest.TestCase):
         before = self.snapshot()
         view = self.client(3).get("/administrators/?tab=settings&month=2026-11")
         self.assertEqual(view.status_code, 200)
-        for value in ("Журнал изменений", "11.2026", "Иванова А.",
+        for value in ("Журнал изменений", '<td class="az-history-month">2026-11</td>', "Иванова А.",
                       "Ставка:", "Стандарты:", "Месяц закрыт",
                       "Месяц повторно открыт", "04 число:"):
             self.assertIn(value, view.text)

@@ -21,6 +21,36 @@ class AccountingSectionTests(unittest.TestCase):
             self.addCleanup(patcher.stop)
         (root/'index.html').write_text((Path(__file__).parents[1]/'az-baze/index.html').read_text())
         m.init_db_file(m.DB_PATH)
+        # Shared isolated source for dependent credentials/accounting suites.
+        # This is the real cp_cases/cp_access identity shape, with NO grants.
+        clinical_path = root / 'clinical-case-acl.db'
+        with sqlite3.connect(clinical_path) as clinical:
+            clinical.executescript("""
+                PRAGMA foreign_keys=ON;
+                CREATE TABLE cp_cases (
+                    id TEXT PRIMARY KEY,
+                    scope_key TEXT NOT NULL,
+                    case_code TEXT NOT NULL,
+                    doctor_label TEXT NOT NULL,
+                    exam_type TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_by INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(scope_key, case_code),
+                    CHECK(exam_type IN ('functional','before_after','timeline'))
+                );
+                CREATE TABLE cp_access(
+                    case_id TEXT NOT NULL REFERENCES cp_cases(id),
+                    actor_id INTEGER NOT NULL,
+                    capability TEXT NOT NULL CHECK(
+                        capability IN ('view','edit','export','manage')),
+                    PRIMARY KEY(case_id,actor_id,capability)
+                );
+            """)
+        source_patcher = patch.dict(
+            os.environ, {'AZBAZE_CLINICAL_CASE_DB': str(clinical_path)})
+        source_patcher.start()
+        self.addCleanup(source_patcher.stop)
         with sqlite3.connect(m.DB_PATH) as c:
             for uid, admin in [(1,1),(2,0),(3,0)]:
                 c.execute('INSERT INTO users(id,email,full_name,password_hash,is_admin,active,must_change_password,created_at,updated_at) VALUES(?,?,?,?,?,1,0,?,?)', (uid,f'{uid}@example.test','User','x',admin,'t','t'))

@@ -9,6 +9,7 @@ import ztl
 import control_center
 import ztl_control
 import financial_model
+from clinical_presentations import rights_management as clinical_rights
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -62,8 +63,10 @@ ACCOUNTING_SECTIONS = {
     "bookkeeping": "Бухгалтерия",
 }
 
-SECTION_KEYS = {key for key, _ in SECTIONS} | SURVEY_PERMISSION_KEYS | NN_PERMISSION_KEYS
-EXPLICIT_PERMISSION_KEYS = set(SURVEY_PERMISSION_KEYS) | set(NN_PERMISSION_KEYS)
+SECTION_KEYS = ({key for key, _ in SECTIONS} | SURVEY_PERMISSION_KEYS | NN_PERMISSION_KEYS
+                | clinical_rights.CLINICAL_PERMISSION_KEYS)
+EXPLICIT_PERMISSION_KEYS = (set(SURVEY_PERMISSION_KEYS) | set(NN_PERMISSION_KEYS)
+                            | clinical_rights.CLINICAL_PERMISSION_KEYS)
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -511,7 +514,8 @@ def create_app():
             if OWNER_EMAIL and email == OWNER_EMAIL and not is_owner(g.user):
                 abort(403)
             is_admin = 1 if request.form.get("is_admin") == "1" else 0
-            permissions = selected_permissions(include_nn=is_owner(g.user))
+            permissions = selected_permissions(
+                include_nn=is_owner(g.user), include_clinical=is_owner(g.user))
             if not full_name or not valid_email(email):
                 error = "Укажите ФИО и корректный e-mail."
             elif db().execute("SELECT 1 FROM users WHERE email=? COLLATE NOCASE", (email,)).fetchone():
@@ -527,7 +531,7 @@ def create_app():
                     (email, full_name, generate_password_hash(temp_password), is_admin, now, now),
                 )
                 user_id = cur.lastrowid
-                set_permissions(user_id, permissions)
+                set_permissions(user_id, permissions, allow_clinical=is_owner(g.user))
                 db().commit()
                 audit("user_created", target_user_id=user_id, details=f"admin={is_admin}; permissions={','.join(sorted(permissions))}")
                 return render_template(
@@ -546,6 +550,7 @@ def create_app():
             survey_permission_options=SURVEY_PERMISSION_OPTIONS,
             nn_permission_options=NN_PERMISSION_OPTIONS if is_owner(g.user) else [],
             can_manage_nn=is_owner(g.user),
+            can_manage_clinical=is_owner(g.user),
             error=error,
             csrf=csrf_token(),
         )
@@ -556,7 +561,7 @@ def create_app():
         user = db().execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         if not user:
             abort(404)
-        if protected_admin_target(user) and not is_owner(g.user):
+        if not is_owner(g.user) and protected_admin_target(user):
             abort(403)
         error = None
         if request.method == "POST":
@@ -567,9 +572,11 @@ def create_app():
                 abort(403)
             is_admin = 1 if request.form.get("is_admin") == "1" else 0
             active = 1 if request.form.get("active") == "1" else 0
-            permissions = selected_permissions(include_nn=is_owner(g.user))
+            permissions = selected_permissions(
+                include_nn=is_owner(g.user), include_clinical=is_owner(g.user))
             if not is_owner(g.user):
-                permissions |= explicit_permissions(user_id) & (NN_PERMISSION_KEYS | {'admins_reopen'})
+                permissions |= explicit_permissions(user_id) & (NN_PERMISSION_KEYS | {'admins_reopen'} |
+                                                                      clinical_rights.CLINICAL_PERMISSION_KEYS)
 
             if user_id == g.user["id"] and (not is_admin or not active):
                 error = "Нельзя снять права администратора или отключить собственную учётную запись."
@@ -585,7 +592,7 @@ def create_app():
                     "UPDATE users SET email=?, full_name=?, is_admin=?, active=?, updated_at=? WHERE id=?",
                     (email, full_name, is_admin, active, iso_now(), user_id),
                 )
-                set_permissions(user_id, permissions)
+                set_permissions(user_id, permissions, allow_clinical=is_owner(g.user))
                 db().commit()
                 audit("user_updated", target_user_id=user_id, details=f"admin={is_admin}; active={active}; permissions={','.join(sorted(permissions))}")
                 return redirect(url_for("admin"))
@@ -599,6 +606,7 @@ def create_app():
             survey_permission_options=SURVEY_PERMISSION_OPTIONS,
             nn_permission_options=NN_PERMISSION_OPTIONS if is_owner(g.user) else [],
             can_manage_nn=is_owner(g.user),
+            can_manage_clinical=is_owner(g.user),
             error=error,
             csrf=csrf_token(),
         )
@@ -610,7 +618,7 @@ def create_app():
         user = db().execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         if not user:
             abort(404)
-        if protected_admin_target(user) and not is_owner(g.user):
+        if not is_owner(g.user) and protected_admin_target(user):
             abort(403)
         temp_password = secrets.token_urlsafe(10)
         db().execute(
@@ -717,13 +725,240 @@ def is_owner(user):
     return bool(user and OWNER_EMAIL and str(user["email"]).strip().lower() == OWNER_EMAIL)
 
 
+def _schema_has_active_enum_check(ddl, column, permitted):
+    """Match the canonical CHECK expression as SQL tokens, never as raw text.
+
+    SQL comments, quoted identifiers and string literals are indivisible
+    tokens. They cannot masquerade as an executable CHECK declaration.
+    Runtime SQLite enforcement is independently verified below.
+    """
+    token_pattern = re.compile(
+        r"(?P<space>\s+)"
+        r"|(?P<comment>--[^\n]*|/\*[\s\S]*?\*/)"
+        r"|(?P<string>'(?:''|[^'])*')"
+        r'|(?P<quoted>"(?:""|[^"])*"|\[(?:[^\]])*\]|\x60(?:\x60\x60|[^\x60])*\x60)'
+        r"|(?P<word>[A-Za-z_][A-Za-z_0-9]*)"
+        r"|(?P<punct>[(),])"
+        r"|(?P<other>.)"
+    )
+    tokens = []
+    for match in token_pattern.finditer(ddl):
+        kind, token = match.lastgroup, match.group()
+        if kind in ("space", "comment"):
+            continue
+        if kind == "string":
+            tokens.append(("string", token[1:-1].replace("''", "'").lower()))
+        elif kind == "word":
+            tokens.append(token.upper())
+        elif kind == "punct":
+            tokens.append(token)
+        else:
+            tokens.append(("quoted_or_other", token))
+
+    required = ["CHECK", "(", column.upper(), "IN", "("]
+    for index, value in enumerate(permitted):
+        if index:
+            required.append(",")
+        required.append(("string", value))
+    required.extend((")", ")"))
+    return any(
+        tokens[position:position + len(required)] == required
+        for position in range(len(tokens) - len(required) + 1)
+    )
+
+
+def _verify_clinical_acl_schema(source):
+    """Require the actual AZ-CP-001 identity/ACL schema before accepting no grants.
+
+    Merely being able to SELECT actor_id is insufficient: a truncated or
+    constraint-free database can otherwise make an account falsely unprotected.
+    Validate both full table shapes and the identity/ACL integrity constraints.
+    This is strictly READ-ONLY, including all PRAGMA calls.
+    """
+    expected = {
+        "cp_cases": (
+            ("id", "TEXT", 0, None, 1),
+            ("scope_key", "TEXT", 1, None, 0),
+            ("case_code", "TEXT", 1, None, 0),
+            ("doctor_label", "TEXT", 1, None, 0),
+            ("exam_type", "TEXT", 1, None, 0),
+            ("description", "TEXT", 1, "''", 0),
+            ("created_by", "INTEGER", 1, None, 0),
+            ("created_at", "TEXT", 1, None, 0),
+        ),
+        "cp_access": (
+            ("case_id", "TEXT", 1, None, 1),
+            ("actor_id", "INTEGER", 1, None, 2),
+            ("capability", "TEXT", 1, None, 3),
+        ),
+    }
+    schema = {}
+    for table, definition in expected.items():
+        rows = source.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+            (table,),
+        ).fetchall()
+        if len(rows) != 1 or not isinstance(rows[0][0], str):
+            abort(403)
+        schema[table] = rows[0][0]
+        columns = source.execute(f'PRAGMA table_info("{table}")').fetchall()
+        observed = tuple(
+            (row[1], str(row[2]).upper(), row[3], row[4], row[5])
+            for row in columns
+        )
+        if observed != definition:
+            abort(403)
+
+    # Canonical active CHECK tokens must exist outside SQL comments and
+    # quoted literals. A semantic probe below separately confirms enforcement.
+    if not _schema_has_active_enum_check(
+        schema["cp_cases"], "exam_type",
+        ("functional", "before_after", "timeline"),
+    ):
+        abort(403)
+    if not _schema_has_active_enum_check(
+        schema["cp_access"], "capability",
+        ("view", "edit", "export", "manage"),
+    ):
+        abort(403)
+    foreign = source.execute('PRAGMA foreign_key_list("cp_access")').fetchall()
+    if len(foreign) != 1 or (
+        foreign[0][2], foreign[0][3], foreign[0][4]
+    ) != ("cp_cases", "case_id", "id"):
+        abort(403)
+
+    def has_unique_columns(table, names):
+        for index in source.execute(f'PRAGMA index_list("{table}")').fetchall():
+            if index[2] != 1 or index[4] != 0:
+                continue
+            index_name = index[1].replace('"', '""')
+            columns = source.execute(
+                f'PRAGMA index_info("{index_name}")'
+            ).fetchall()
+            if tuple(column[2] for column in columns) == names:
+                return True
+        return False
+
+    if not has_unique_columns("cp_cases", ("scope_key", "case_code")):
+        abort(403)
+    if not has_unique_columns("cp_access", ("case_id", "actor_id", "capability")):
+        abort(403)
+
+    # Recreate only the two observed CREATE TABLE statements in a disposable
+    # IN-MEMORY SQLite database. Never insert into the read-only clinical DB.
+    # SQLite must enforce each enum on a real INSERT, not merely display a
+    # CHECK-looking comment, quoted literal, or always-true expression.
+    probe = sqlite3.connect(":memory:")
+    try:
+        probe.execute("PRAGMA foreign_keys=ON")
+        probe.execute("PRAGMA ignore_check_constraints=OFF")
+        for table in ("cp_cases", "cp_access"):
+            # sqlite3.execute accepts exactly one statement, not a script.
+            probe.execute(schema[table])
+
+        case_insert = (
+            "INSERT INTO cp_cases("
+            "id,scope_key,case_code,doctor_label,exam_type,created_by,created_at"
+            ") VALUES(?,?,?,?,?,?,?)"
+        )
+        for index, exam in enumerate(("functional", "before_after", "timeline")):
+            probe.execute(case_insert, (
+                f"schema-check-case-{index}", "test-scope",
+                f"schema-check-code-{index}", "Synthetic doctor",
+                exam, 1, "2026-01-01",
+            ))
+
+        acl_insert = (
+            "INSERT INTO cp_access(case_id,actor_id,capability) VALUES(?,?,?)"
+        )
+        for index, capability in enumerate(("view", "edit", "export", "manage")):
+            probe.execute(acl_insert, ("schema-check-case-0", index + 10, capability))
+
+        def rejects_invalid_with_check(query, parameters):
+            try:
+                probe.execute(query, parameters)
+            except sqlite3.IntegrityError as error:
+                return "check constraint failed" in str(error).lower()
+            return False
+
+        if not rejects_invalid_with_check(case_insert, (
+            "schema-check-invalid", "test-scope", "schema-check-invalid",
+            "Synthetic doctor", "__invalid_exam_type__", 1, "2026-01-01",
+        )):
+            abort(403)
+        if not rejects_invalid_with_check(acl_insert, (
+            "schema-check-case-0", 99, "__invalid_capability__",
+        )):
+            abort(403)
+    except sqlite3.Error:
+        # Cannot prove mandatory CHECK semantics: protected account.
+        abort(403)
+    finally:
+        probe.close()
+
+
+def has_protected_clinical_case_access(user_id):
+    """Read the real case ACL through an isolated, read-only clinical database.
+
+    The private database path comes exclusively from trusted server settings.
+    Missing/unreadable/invalid configuration MUST deny ordinary administrator
+    identity edits and password resets; a missing source cannot mean 'no ACL'.
+    The database is never created, attached to auth.db, or written here.
+    """
+    if type(user_id) is not int or user_id <= 0:
+        abort(403)
+    configured = os.environ.get("AZBAZE_CLINICAL_CASE_DB", "").strip()
+    if not configured:
+        abort(403)
+    source = None
+    try:
+        private_file = Path(configured)
+        if not private_file.is_absolute() or private_file.is_symlink():
+            abort(403)
+        private_file = private_file.resolve(strict=True)
+        if not private_file.is_file():
+            abort(403)
+        auth_file = DB_PATH.resolve(strict=True)
+        private_stat, auth_stat = private_file.stat(), auth_file.stat()
+        if (private_stat.st_dev, private_stat.st_ino) == (auth_stat.st_dev, auth_stat.st_ino):
+            abort(403)
+        source = sqlite3.connect(private_file.as_uri() + "?mode=ro",
+                                 uri=True, timeout=1.0)
+        source.execute("PRAGMA query_only=ON")
+        if source.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name IN ('users','permissions') LIMIT 1"
+        ).fetchone():
+            abort(403)
+        _verify_clinical_acl_schema(source)
+        # Each capability is a genuine cp_access row tied to a real case.
+        # ALL case grants count as sensitive, including view-only grants.
+        row = source.execute(
+            "SELECT 1 FROM cp_access AS a "
+            "JOIN cp_cases AS c ON c.id=a.case_id "
+            "WHERE a.actor_id=? AND a.capability IN ('view','edit','export','manage') "
+            "LIMIT 1", (user_id,),
+        ).fetchone()
+        return row is not None
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        # Never turn a clinical ACL backend outage into an account-takeover path.
+        abort(403)
+    finally:
+        if source is not None:
+            source.close()
+
+
 def protected_admin_target(user):
-    """Account takeover guard for privileged users; applies to edit and password reset."""
+    """Protect account identity and passwords based on ALL clinical grants."""
     return bool(
         user and (
             is_owner(user)
             or control_center.protected_user(db(), user["id"])
-            or "admins_reopen" in explicit_permissions(user["id"])
+            or bool(
+                explicit_permissions(user["id"])
+                & ({"admins_reopen"} | clinical_rights.CLINICAL_PERMISSION_KEYS)
+            )
+            or has_protected_clinical_case_access(user["id"])
         )
     )
 
@@ -756,20 +991,48 @@ def is_nn_only_user(user):
     return bool(permissions & NN_PERMISSION_KEYS) and not bool(permissions - NN_PERMISSION_KEYS)
 
 
-def set_permissions(user_id, permissions):
+def set_permissions(user_id, permissions, *, allow_clinical=False):
+    """Ordinary admins cannot give or silently erase sensitive clinical rights."""
     clean = set(permissions) & SECTION_KEYS
+    previous_clinical = explicit_permissions(user_id) & clinical_rights.CLINICAL_PERMISSION_KEYS
+    if allow_clinical:
+        actor = getattr(g, "user", None)
+        if not is_owner(actor) or actor["active"] != 1 or actor["must_change_password"] != 0:
+            abort(403)
+        if (clean & clinical_rights.CLINICAL_PERMISSION_KEYS) - previous_clinical:
+            target = db().execute("SELECT active FROM users WHERE id=?", (user_id,)).fetchone()
+            if target is None or target["active"] != 1:
+                abort(403)
+    else:
+        clean = clinical_rights.ordinary_permissions_with_preserved_clinical(
+            clean, previous_clinical)
+
     db().execute("DELETE FROM permissions WHERE user_id=?", (user_id,))
     db().executemany(
         "INSERT INTO permissions(user_id, section) VALUES(?,?)",
         [(user_id, section) for section in sorted(clean)],
     )
+    changed = (clean & clinical_rights.CLINICAL_PERMISSION_KEYS) != previous_clinical
+    if changed:
+        # Atomic with the right itself; no secret values or patient data in logs.
+        db().execute(
+            "INSERT INTO audit_log(actor_user_id,action,target_user_id,details,created_at) "
+            "VALUES(?,?,?,?,?)",
+            (g.user["id"],
+             "clinical_create_granted" if clinical_rights.CLINICAL_CREATE_PERMISSION in clean
+             else "clinical_create_revoked", user_id, "explicit=1", iso_now()),
+        )
 
 
-def selected_permissions(include_nn=False):
+def selected_permissions(include_nn=False, include_clinical=False):
     allowed = set(SECTION_KEYS)
     if not include_nn:
         allowed -= NN_PERMISSION_KEYS
-    # Reopening a closed payroll month is granted only by the owner.
+    if include_clinical:
+        if not is_owner(getattr(g, "user", None)):
+            abort(403)
+    else:
+        allowed -= clinical_rights.CLINICAL_PERMISSION_KEYS
     if not is_owner(getattr(g, "user", None)):
         allowed.discard("admins_reopen")
     return {key for key in allowed if request.form.get(f"perm_{key}") == "1"}
