@@ -110,6 +110,27 @@ class ClinicalJPEGFoundationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     build_internal_comparison(**kwargs(assets=[asset]))
 
+    def test_exif_mirroring_is_blocked_before_render(self):
+        image = Image.new("RGB", (64, 64), "white")
+        exif = image.getexif()
+        exif[274] = 2
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", exif=exif)
+        with self.assertRaisesRegex(ValueError, "зеркального"):
+            build_internal_comparison(**kwargs(assets=[
+                Asset("2026-01-12", "face_profile_left", buffer.getvalue(), "image/jpeg")
+            ]))
+
+    def test_synthetic_photo_keeps_both_left_and_right_edges(self):
+        result = build_internal_comparison(**kwargs())
+        with Image.open(io.BytesIO(result.slides[0][1])) as slide:
+            # Photo is contained, not cropped or mirrored. Checks color
+            # identity at positions well inside the left and right halves.
+            left = slide.getpixel((330, 600))
+            right = slide.getpixel((610, 600))
+        self.assertGreater(left[0], left[1] + 70)
+        self.assertGreater(right[1], right[0] + 70)
+
     def test_no_overwrites_duplicated_stage_slot_or_invalid_dates(self):
         photo = synthetic_photo()
         with self.assertRaisesRegex(ValueError, "ревизии"):

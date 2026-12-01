@@ -107,6 +107,11 @@ def _read_photo(asset: Asset) -> Image.Image:
                 raise ValueError("Слишком большие размеры фотографии.")
             if (probe.format == "JPEG") != (asset.mime_type == "image/jpeg"):
                 raise ValueError("Формат файла не совпадает с заявленным.")
+            orientation = probe.getexif().get(274, 1)
+            if orientation in (2, 4, 5, 7):
+                # EXIF may request mirroring; clinical left/right must never
+                # be flipped without an explicit physician decision.
+                raise ValueError("Исходник требует зеркального отражения EXIF; нужно ручное подтверждение.")
             probe.load()
             return ImageOps.exif_transpose(probe).convert("RGB")
     except (UnidentifiedImageError, OSError) as exc:
