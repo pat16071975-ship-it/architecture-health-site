@@ -5,6 +5,7 @@ import re
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from flask import Flask, g
 from PIL import Image
@@ -22,6 +23,9 @@ class SecureIntegrationTests(unittest.TestCase):
         with sqlite3.connect(self.med) as clinical:
             case_store.init_schema(clinical)
             encrypted_store.init_schema(clinical)
+        source_patch = patch.dict(os.environ, {"AZBAZE_CLINICAL_CASE_DB": self.med})
+        source_patch.start()
+        self.addCleanup(source_patch.stop)
         with sqlite3.connect(self.auth) as db:
             db.executescript("""
                 CREATE TABLE users(
@@ -111,6 +115,25 @@ class SecureIntegrationTests(unittest.TestCase):
             with self.subTest(actor=actor):
                 self.actor = actor
                 self.assertEqual(self.client.get("/clinical-presentations").status_code, 403)
+
+    def test_http_and_account_acl_must_be_same_physical_database(self):
+        token = self.csrf()
+        with patch.dict(os.environ, {
+            "AZBAZE_CLINICAL_CASE_DB": self.auth
+        }):
+            page = self.client.get("/clinical-presentations")
+            self.assertEqual(page.status_code, 503)
+            self.assertNotIn(b"users", page.data.lower())
+            rejected = self.client.post("/clinical-presentations/cases", data={
+                "csrf_token": token, "case_code": "FORGED",
+                "doctor_label": "X",
+            })
+            self.assertEqual(rejected.status_code, 503)
+        self.assertEqual(self.client.get("/clinical-presentations").status_code, 200)
+        with sqlite3.connect(self.med) as clinical:
+            self.assertEqual(clinical.execute(
+                "SELECT COUNT(*) FROM cp_cases"
+            ).fetchone()[0], 0)
 
     def test_no_shared_storage_with_authentication_database(self):
         token = self.csrf()
