@@ -168,8 +168,7 @@ class SecureClinicalHttpTests(unittest.TestCase):
         from clinical_presentations.secure_integration import (
             build_secure_source_only_adapter,
         )
-        secure = Flask("synthetic-existing-auth-binding",
-                       template_folder="../templates")
+        secure = Flask(__name__, template_folder="../templates")
         secure.config.update(TESTING=True, SECRET_KEY="synthetic-binding-only")
 
         @secure.before_request
