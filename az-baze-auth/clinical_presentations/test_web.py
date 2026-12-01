@@ -34,6 +34,7 @@ class FormRoutesTests(unittest.TestCase):
             trusted_principal=lambda: (self.actor, self.scope),
             open_database=lambda: sqlite3.connect(self.path),
             font_paths=lambda: ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"),
+            can_create_case=lambda: self.actor == 7,
         ))
         self.client = self.app.test_client()
 
@@ -143,7 +144,12 @@ class FormRoutesTests(unittest.TestCase):
         self.actor = 8
         response = self.client.get(f"/clinical-presentations?case={cid}")
         self.assertEqual(response.status_code, 200)
+        self.assertNotIn("Новый кейс".encode(), response.data)
         self.assertNotIn("Добавить этап лечения".encode(), response.data)
+        self.assertEqual(self.client.post("/clinical-presentations/cases", data={
+            "csrf_token": self.csrf(), "case_code": "FORGED",
+            "doctor_label": "X",
+        }).status_code, 403)
         self.assertNotIn("Создать новую версию JPEG/ZIP".encode(), response.data)
 
     def test_bad_image_does_not_create_media(self):
