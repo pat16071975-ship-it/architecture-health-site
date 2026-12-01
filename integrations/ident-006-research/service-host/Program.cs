@@ -15,6 +15,18 @@ internal static class HostProgram
     const string ServiceName = "AzIdentResearch";
     const int OwnProcess=0x10, Stopped=1, StartPending=2, StopPending=3, Running=4;
     const int AcceptStop=1, AcceptShutdown=4, ControlStop=1, ControlShutdown=5, ErrorServiceSpecific=1066;
+    // Stable SCM service-specific error codes. Never include exception text, paths or secrets.
+    private enum StartupPhase { ServiceIdentity, PrivateLayout, TunnelMetadata, TunnelKey, TunnelStart, TunnelMonitor }
+    private static int DiagnosticCode(StartupPhase phase) => phase switch
+    {
+        StartupPhase.ServiceIdentity => 6101,
+        StartupPhase.PrivateLayout => 6102,
+        StartupPhase.TunnelMetadata => 6103,
+        StartupPhase.TunnelKey => 6104,
+        StartupPhase.TunnelStart => 6105,
+        StartupPhase.TunnelMonitor => 6106,
+        _ => 6199
+    };
     static readonly ManualResetEventSlim StopRequested=new(false);
     static readonly ServiceMainCallback MainCallbackRef=ServiceMain;
     static readonly ControlCallback ControlCallbackRef=OnControl;
@@ -92,15 +104,21 @@ internal static class HostProgram
         serviceHandle=RegisterServiceCtrlHandlerEx(ServiceName,ControlCallbackRef,IntPtr.Zero);
         if(serviceHandle==IntPtr.Zero){exitCode=1;return;}
         SetStatus(StartPending,30000);
+        StartupPhase phase=StartupPhase.ServiceIdentity;
         try
         {
             PrivateStore.AssertService();
+            phase=StartupPhase.PrivateLayout;
             VerifyPrivateFiles(requireRuntime:true);
+            phase=StartupPhase.TunnelMetadata;
             string tunnelId=ReadRuntimeId();
+            phase=StartupPhase.TunnelKey;
             string key=ReadRuntimeKey();
             try
             {
+                phase=StartupPhase.TunnelStart;
                 using var tunnel=StartTunnel(tunnelId,key);
+                phase=StartupPhase.TunnelMonitor;
                 // Process started != remotely ready. Require separate /readyz + ChatGPT acceptance.
                 SetStatus(Running,0);
                 while(!StopRequested.IsSet&&!tunnel.HasExited) StopRequested.Wait(TimeSpan.FromSeconds(1));
@@ -113,7 +131,7 @@ internal static class HostProgram
         }
         catch(Exception)
         {
-            exitCode=1;SetStatus(Stopped,0,true);
+            exitCode=1;SetStatus(Stopped,0,true,DiagnosticCode(phase));
         }
     }
 
@@ -125,14 +143,14 @@ internal static class HostProgram
         }
         return 0;
     }
-    static void SetStatus(int state,int waitHint,bool failed=false)
+    static void SetStatus(int state,int waitHint,bool failed=false,int diagnosticCode=6199)
     {
         if(serviceHandle==IntPtr.Zero)return;
         var s=new ServiceStatus{
             ServiceType=OwnProcess,CurrentState=state,
             ControlsAccepted=state==Running?AcceptStop|AcceptShutdown:0,
             Win32ExitCode=failed?ErrorServiceSpecific:0,
-            ServiceSpecificExitCode=failed?1:0,
+            ServiceSpecificExitCode=failed?diagnosticCode:0,
             Checkpoint=state is StartPending or StopPending?Interlocked.Increment(ref checkpoint):0,
             WaitHint=waitHint
         };
@@ -266,6 +284,13 @@ internal static class HostProgram
         Check(!ValidKey("sk-TEST\nBAD"));
         Check(!ValidKey("other-token"));
         Check(!ValidKey("sk-TEST "));
+        Check(DiagnosticCode(StartupPhase.ServiceIdentity)==6101);
+        Check(DiagnosticCode(StartupPhase.PrivateLayout)==6102);
+        Check(DiagnosticCode(StartupPhase.TunnelMetadata)==6103);
+        Check(DiagnosticCode(StartupPhase.TunnelKey)==6104);
+        Check(DiagnosticCode(StartupPhase.TunnelStart)==6105);
+        Check(DiagnosticCode(StartupPhase.TunnelMonitor)==6106);
+        Check(DiagnosticCode((StartupPhase)(-1))==6199);
 
         const int ad=(int)FileSystemRights.CreateDirectories;
         const int sync=(int)FileSystemRights.Synchronize;
