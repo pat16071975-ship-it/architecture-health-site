@@ -81,7 +81,7 @@ class TestShadow(unittest.TestCase):
                 c.execute("INSERT INTO batches VALUES(?,?,?,?,?,?,?,?,?,?)", (
                     seq, f"{seq:08d}-1111-4111-8111-111111111111", sha256(p).hexdigest(),
                     p, lo.isoformat(), hi.isoformat(),
-                    "2026-11-03T10:00:00.000000Z", "2026-11-03T10:01:00.000000Z",
+                    "2026-11-03T10:01:00.000000Z", "2026-11-03T10:02:00.000000Z",
                     18, 2
                 ))
                 d = lo
