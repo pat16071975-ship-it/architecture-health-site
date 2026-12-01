@@ -217,7 +217,7 @@ class DraftThirtySlideRendererTests(unittest.TestCase):
             self.assertNotIn("draft_30slide_renderer",(base/filename).read_text(encoding="utf-8"))
         local=(Path(__file__).with_name("draft_30slide_renderer.py")
                .read_text(encoding="utf-8"))
-        for disallowed in ("Дубский Никита", "patient_name =", "social security number"):
+        for disallowed in ("AZ_CP_004_SYNTHETIC_SENTINEL_DO_NOT_COPY", "patient_name =", "social security number"):
             self.assertNotIn(disallowed, local)
 
 
