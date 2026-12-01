@@ -842,6 +842,65 @@ function Invoke-CISynthetic {
   Proof $f
   Write-Host 'UPD_02_PENDING_RECOVERY_CRASH=PASS; RESTORE_RETRY=PASS; BOTH_HOSTS=VERIFIED; PENDING=RETAINED; DPAPI=UNCHANGED'
 
+
+  # A foreign or altered pending file must remain intact. No rename or
+  # receipt publication may occur if the byte prefix is not attributable.
+  $f=New-Fixture 'complete-pending-foreign'
+  $g=Guard-For $f
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $pending=Join-Path $f.folder 'complete.pending'
+  $final=Join-Path $f.folder 'complete'
+  $rb=Join-Path $f.folder 'rollback'
+  [IO.File]::WriteAllText($pending,'{"foreign":"unowned"}',[Text.UTF8Encoding]::new($false))
+  $pendingBefore=Sha-File $pending
+  Expected-Error {Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g} 'STOP_PENDING_COMPLETE_UNTRUSTED'
+  if((Sha-File $pending) -cne $pendingBefore -or (Test-Path $f.st) -or (Test-Path $rb)){
+   Stop-Unsafe 'CI_FOREIGN_PENDING_MODIFIED'
+  }
+  Assert-HostTree $f.h $f.new $false
+  Assert-HostTree $f.bk $f.old $false
+  Proof $f
+  Write-Host 'UPD_02_PENDING_FOREIGN=PASS; STOP_BEFORE_RENAME=YES; FOREIGN_EVIDENCE=RETAINED; DPAPI=UNCHANGED'
+
+  # A complete-length pending is still NOT a committed receipt.
+  $f=New-Fixture 'complete-pending-uncommitted'
+  $g=Guard-For $f
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $pending=Join-Path $f.folder 'complete.pending'
+  $final=Join-Path $f.folder 'complete'
+  $rb=Join-Path $f.folder 'rollback'
+  [IO.File]::WriteAllText($pending,(Receipt-Text $record.secrets),[Text.UTF8Encoding]::new($false))
+  $pendingBefore=Sha-File $pending
+  $result=Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g
+  if($result -cne 'OLD_HOST_RESTORED' -or (Test-Path $final) -or
+     (Sha-File $pending) -cne $pendingBefore){Stop-Unsafe 'CI_PENDING_UNCOMMITTED_ACCEPTED'}
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  Write-Host 'UPD_02_PENDING_COMPLETE_BYTES=PASS; NOT_ACCEPTED_AS_COMMIT=YES; BOTH_HOSTS=VERIFIED; DPAPI=UNCHANGED'
+
+  # Simultaneous complete and pending is an unowned conflict, not a basis
+  # for discarding either. STOP with no host and DPAPI modification.
+  $f=New-Fixture 'complete-pending-conflict'
+  $g=Guard-For $f
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $pending=Join-Path $f.folder 'complete.pending'
+  $final=Join-Path $f.folder 'complete'
+  $rb=Join-Path $f.folder 'rollback'
+  $full=Receipt-Text $record.secrets
+  [IO.File]::WriteAllText($pending,$full.Substring(0,24),[Text.UTF8Encoding]::new($false))
+  [IO.File]::WriteAllText($final,$full,[Text.UTF8Encoding]::new($false))
+  $pendSha=Sha-File $pending
+  $finalSha=Sha-File $final
+  Expected-Error {Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g} 'STOP_PENDING_AND_COMPLETE_CONFLICT'
+  if((Sha-File $pending) -cne $pendSha -or (Sha-File $final) -cne $finalSha -or (Test-Path $rb)){
+   Stop-Unsafe 'CI_PENDING_COMPLETE_CONFLICT_MODIFIED'
+  }
+  Assert-HostTree $f.h $f.new $false
+  Assert-HostTree $f.bk $f.old $false
+  Proof $f
+  Write-Host 'UPD_02_PENDING_COMPLETE_CONFLICT=PASS; STOP_BEFORE_RENAME=YES; BOTH_RECEIPTS=RETAINED; DPAPI=UNCHANGED'
+
   $af=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
   $bf=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
   $names=@('payload/bridge/AzIdentResearch.dll','payload/bridge/AzIdentResearch.exe',
