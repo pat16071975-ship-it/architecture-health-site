@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import hmac
 import io
+import json
+import re
 import secrets
+import zipfile
 
 from flask import (
     Blueprint, abort, g, redirect, render_template, request, send_file,
@@ -97,8 +100,13 @@ def make_blueprint(*, trusted_principal, open_database, font_paths):
             capabilities = store.case_capabilities(
                 db, case_id=case_id, scope_key=scope, actor_id=actor)
             if 'export' in capabilities:
-                versions = store.list_versions(
+                version_rows = store.list_versions(
                     db, case_id=case_id, scope_key=scope, actor_id=actor)
+                versions = [
+                    (*row[:6], [
+                        item["jpeg"] for item in json.loads(row[6])["slides"]
+                    ]) for row in version_rows
+                ]
         response = render_template(
             "clinical_presentations_form.html",
             cases=records, selected=selected, timeline=timeline,
@@ -171,6 +179,35 @@ def make_blueprint(*, trusted_principal, open_database, font_paths):
         response = send_file(
             io.BytesIO(payload), mimetype="application/zip", as_attachment=True,
             download_name="clinical-comparison-internal.zip",
+        )
+        response.headers["Cache-Control"] = "no-store, private"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = "default-src 'none'"
+        return response
+
+    @bp.route("/cases/<case_id>/versions/<version_id>/slides/<filename>",
+              methods=["GET"])
+    def download_slide(case_id, version_id, filename):
+        if not re.fullmatch(r"[0-9]{2}-[a-z0-9_]{2,40}\\.jpg", filename):
+            abort(404)
+        actor, scope = principal()
+        bundle = store.get_version(
+            database(), case_id=case_id, scope_key=scope,
+            actor_id=actor, version_id=version_id,
+        )
+        with zipfile.ZipFile(io.BytesIO(bundle)) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            matching = next((slide for slide in manifest["slides"]
+                             if slide["jpeg"] == filename), None)
+            if matching is None:
+                abort(404)
+            jpeg = archive.read(filename)
+        import hashlib
+        if hashlib.sha256(jpeg).hexdigest() != matching["jpeg_sha256"]:
+            abort(409)
+        response = send_file(
+            io.BytesIO(jpeg), mimetype="image/jpeg", as_attachment=True,
+            download_name=filename,
         )
         response.headers["Cache-Control"] = "no-store, private"
         response.headers["X-Content-Type-Options"] = "nosniff"
