@@ -24,6 +24,17 @@ def change_case_access(
     The HTTP layer must independently enforce authentication and CSRF.
     No implicit owner/system-admin power is permitted.
     """
+    if private_case_db is auth_db:
+        raise RuntimeError("Case and authorization databases must be separate")
+    if private_case_db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name IN ('users','permissions') LIMIT 1"
+    ).fetchone() is not None:
+        raise RuntimeError("Case and authorization databases must be separate")
+    if auth_db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cp_cases'"
+    ).fetchone() is not None:
+        raise RuntimeError("Case and authorization databases must be separate")
     case_store._actor(actor_id)
     case_store._actor(recipient_id)
     if type(enabled) is not bool:
