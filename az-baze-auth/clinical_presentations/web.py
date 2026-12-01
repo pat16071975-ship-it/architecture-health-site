@@ -1,0 +1,167 @@
+"""AZ-CP-001 SOURCE-ONLY form blueprint; NOT registered by AZ BAZE.
+
+Trusted adapters are mandatory. Never derive actor or scope from URL, form
+fields, cookies controlled by patients, or request headers. Before deploying,
+audit session integration, global permissions, backup encryption, media quotas,
+CSRF behaviour, and direct URL access.
+"""
+from __future__ import annotations
+
+import hmac
+import io
+import secrets
+
+from flask import (
+    Blueprint, abort, g, redirect, render_template, request, send_file,
+    session, url_for,
+)
+
+from . import case_store as store
+from .engine import MAX_IMAGE_BYTES, _load_protocol
+
+
+def make_blueprint(*, trusted_principal, open_database, font_paths):
+    """Dependency-injected, unregistered blueprint.
+
+    trusted_principal() -> (authenticated integer actor_id, trusted scope_key).
+    open_database() -> new sqlite3 connection to protected AZ BAZE database.
+    font_paths() -> (Montserrat regular path, Montserrat bold path).
+    Schema creation is intentionally not performed here.
+    """
+    bp = Blueprint("clinical_presentations", __name__,
+                   url_prefix="/clinical-presentations")
+
+    def principal():
+        actor_id, scope_key = trusted_principal()
+        if type(actor_id) is not int or actor_id <= 0 or not scope_key:
+            abort(403)
+        return actor_id, scope_key
+
+    def database():
+        if not hasattr(g, "_cp_db"):
+            g._cp_db = open_database()
+            g._cp_db.execute("PRAGMA foreign_keys = ON")
+        return g._cp_db
+
+    @bp.teardown_request
+    def close_database(_exc):
+        db = g.pop("_cp_db", None)
+        if db is not None:
+            db.close()
+
+    @bp.before_request
+    def protect():
+        principal()
+        if request.method == "POST":
+            expected = session.get("_cp_csrf")
+            provided = request.form.get("csrf_token", "")
+            if not isinstance(expected, str) or not hmac.compare_digest(expected, provided):
+                abort(403)
+            if request.content_length is None or request.content_length > MAX_IMAGE_BYTES + 65536:
+                abort(413)
+
+    def token():
+        if "_cp_csrf" not in session:
+            session["_cp_csrf"] = secrets.token_urlsafe(32)
+        return session["_cp_csrf"]
+
+    @bp.errorhandler(PermissionError)
+    def denied(_exc):
+        return "Объект не найден или нет доступа.", 404
+
+    @bp.errorhandler(ValueError)
+    def bad_form(_exc):
+        return "Некорректные данные формы.", 400
+
+    @bp.route("", methods=["GET"])
+    def index():
+        actor, scope = principal()
+        db = database()
+        records = store.list_cases(db, actor_id=actor, scope_key=scope)
+        case_id = request.args.get("case", "")
+        selected = None
+        timeline = []
+        dates = []
+        if case_id:
+            timeline = store.get_timeline(
+                db, case_id=case_id, scope_key=scope, actor_id=actor,
+            )
+            # Do not get cases from other scopes even if their IDs were guessed.
+            selected = next((r for r in records if r[0] == case_id), None)
+            if selected is None:
+                abort(404)
+            dates = sorted({r[0] for r in timeline})
+        response = render_template(
+            "clinical_presentations_form.html",
+            cases=records, selected=selected, timeline=timeline,
+            dates=dates, slots=_load_protocol(), csrf_token=token(),
+        )
+        return response, 200, {"Cache-Control": "no-store"}
+
+    @bp.route("/cases", methods=["POST"])
+    def create():
+        actor, scope = principal()
+        cid = store.create_case(
+            database(), actor_id=actor, scope_key=scope,
+            case_code=request.form.get("case_code", ""),
+            doctor_label=request.form.get("doctor_label", ""),
+        )
+        return redirect(url_for(".index", case=cid), code=303)
+
+    @bp.route("/cases/<case_id>/stages", methods=["POST"])
+    def stage(case_id):
+        actor, scope = principal()
+        store.add_stage(
+            database(), case_id=case_id, scope_key=scope, actor_id=actor,
+            stage_date=request.form.get("stage_date", ""),
+        )
+        return redirect(url_for(".index", case=case_id), code=303)
+
+    @bp.route("/cases/<case_id>/photos", methods=["POST"])
+    def upload(case_id):
+        actor, scope = principal()
+        item = request.files.get("photo")
+        if item is None:
+            abort(400)
+        raw = item.stream.read(MAX_IMAGE_BYTES + 1)
+        if len(raw) > MAX_IMAGE_BYTES:
+            abort(413)
+        # Exact MIME is validated against image magic by case_store.
+        store.add_photo(
+            database(), case_id=case_id, scope_key=scope, actor_id=actor,
+            stage_id=request.form.get("stage_id", ""),
+            slot_id=request.form.get("slot_id", ""),
+            original=raw, mime_type=item.mimetype,
+        )
+        return redirect(url_for(".index", case=case_id), code=303)
+
+    @bp.route("/cases/<case_id>/versions", methods=["POST"])
+    def build(case_id):
+        actor, scope = principal()
+        regular, bold = font_paths()
+        version_id, _ = store.render_version(
+            database(), case_id=case_id, scope_key=scope, actor_id=actor,
+            date_a=request.form.get("date_a", ""),
+            date_b=request.form.get("date_b", ""),
+            regular_font=regular, bold_font=bold,
+        )
+        return redirect(url_for(".download", case_id=case_id, version_id=version_id),
+                        code=303)
+
+    @bp.route("/cases/<case_id>/versions/<version_id>", methods=["GET"])
+    def download(case_id, version_id):
+        actor, scope = principal()
+        payload = store.get_version(
+            database(), case_id=case_id, scope_key=scope,
+            actor_id=actor, version_id=version_id,
+        )
+        response = send_file(
+            io.BytesIO(payload), mimetype="application/zip", as_attachment=True,
+            download_name="clinical-comparison-internal.zip",
+        )
+        response.headers["Cache-Control"] = "no-store, private"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = "default-src 'none'"
+        return response
+
+    return bp
