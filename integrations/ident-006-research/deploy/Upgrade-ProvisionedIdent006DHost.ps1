@@ -279,11 +279,17 @@ function Assert-SyntheticPath([string]$path){
   Stop-Unsafe 'CI_PATH_SCOPE'
  }
 }
-function Write-Record([string]$path,$data,[bool]$checkAcl=$true){
+function Write-Record([string]$path,$data,[bool]$checkAcl=$true,[string]$ciFault=''){
  if(Test-Path -LiteralPath $path){Stop-Unsafe 'JOURNAL_EXISTS'}
  $raw=Receipt-Text $data.secrets
  $pending=$path+'.pending'
  if(-not $checkAcl){Assert-SyntheticPath $path}
+ if($ciFault){
+  if($checkAcl -or $ciFault -cnotin @('after-create','after-partial-write')){
+   Stop-Unsafe 'FAULT_INJECTION_FORBIDDEN'
+  }
+  Assert-SyntheticPath $path
+ }
  if(Test-Path -LiteralPath $pending){
   Assert-PlainPath $pending $false
   if($checkAcl){Assert-Acl $pending $false}
@@ -294,13 +300,22 @@ function Write-Record([string]$path,$data,[bool]$checkAcl=$true){
   if($existing -cne $raw){Stop-Unsafe 'PENDING_RECEIPT_MISMATCH'}
  }else{
   $bytes=[Text.UTF8Encoding]::new($false).GetBytes($raw)
-  $out=[IO.FileStream]::new($pending,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  # Close the CreateNew handle before applying the protected ACL, so
+  # Set-Acl cannot be blocked by an exclusive FileStream sharing lock.
+  $created=[IO.FileStream]::new($pending,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  $created.Dispose()
+  if($checkAcl){
+   Set-Acl -LiteralPath $pending -AclObject (Get-Acl -LiteralPath (Join-Path $root 'source-only-installation.json'))
+   Assert-Acl $pending $false
+  }
+  if($ciFault -ceq 'after-create'){throw 'CI_SYNTHETIC_CRASH'}
+  $out=[IO.FileStream]::new($pending,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::None)
   try{
-   # Apply a protected ACL before writing any receipt data. A power loss after
-   # this point retains a private truncated prefix, never trusted as complete.
-   if($checkAcl){
-    Set-Acl -LiteralPath $pending -AclObject (Get-Acl -LiteralPath (Join-Path $root 'source-only-installation.json'))
-    Assert-Acl $pending $false
+   if($ciFault -ceq 'after-partial-write'){
+    $partial=[Math]::Max(1,$bytes.Length-17)
+    $out.Write($bytes,0,$partial)
+    $out.Flush($true)
+    throw 'CI_SYNTHETIC_CRASH'
    }
    $out.Write($bytes,0,$bytes.Length)
    $out.Flush($true)
