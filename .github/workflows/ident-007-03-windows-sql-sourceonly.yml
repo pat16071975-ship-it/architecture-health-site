@@ -94,12 +94,7 @@ jobs:
           foreach($folder in @('src','tests')){
               $lock=Join-Path $root "$folder/packages.lock.json"
               $expected=Join-Path $env:GITHUB_WORKSPACE "integrations/ident-006-sender/$folder/packages.lock.json"
-              if(-not([IO.File]::ReadAllBytes($lock) -ceq [IO.File]::ReadAllBytes($expected))){
-                  # Array comparison is done bytewise below; no silent lock rewrite.
-                  if(-not [Linq.Enumerable]::SequenceEqual([byte[]][IO.File]::ReadAllBytes($lock),[byte[]][IO.File]::ReadAllBytes($expected))){
-                      throw 'AUDITED_LOCK_BYTES_CHANGED'
-                  }
-              }
+              if((Get-FileHash -LiteralPath $lock -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $expected -Algorithm SHA256).Hash){throw 'AUDITED_LOCK_BYTES_CHANGED'}
               $project= if($folder -eq 'src'){'AzIdentHistoryReadOnly.csproj'}else{'AzIdentHistory.Tests.csproj'}
               dotnet restore (Join-Path $root "$folder/$project") --runtime win-x64 --configfile $nuget --locked-mode --force -p:Configuration=Release -p:NuGetAudit=true -p:NuGetAuditMode=all
               if($LASTEXITCODE -ne 0){throw 'LOCKED_RESTORE_FAILED'}
