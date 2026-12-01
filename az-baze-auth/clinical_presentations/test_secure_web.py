@@ -310,7 +310,7 @@ class SecureHTTPTests(unittest.TestCase):
         self.actor = 8
         page = self.client.get(f"/clinical-presentations?case={cid}")
         self.assertEqual(page.status_code, 200)
-        self.assertNotIn(b"Доступ к кейсу", page.data)
+        self.assertNotIn("Доступ к кейсу".encode(), page.data)
         self.assertEqual(self.client.post(
             f"/clinical-presentations/cases/{cid}/access", data={
                 "csrf_token": self.existing_token(),
