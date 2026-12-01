@@ -31,3 +31,22 @@ jobs:
           name: az-cp004-synthetic-jpeg-preview
           path: az-baze-auth/_draft_30slides_preview/az-cp004-synthetic-30-slides.zip
           if-no-files-found: error
+      - name: Package OFFLINE workbench with exact official SHA256-checked logo
+        working-directory: az-baze-auth
+        run: |
+          python -B -m clinical_presentations.build_offline_workbench \
+            --output clinical_presentations/_workbench_dist/clinical_workbench.html
+      - name: Install browser acceptance test dependencies
+        run: python -m pip install playwright==1.55.0
+      - name: Synthetic browser acceptance - upload, preview, versions, ZIP
+        working-directory: az-baze-auth
+        run: |
+          export CHROMIUM_PATH="$(command -v google-chrome || command -v chromium)"
+          test -x "$CHROMIUM_PATH"
+          python -B -m clinical_presentations.test_offline_workbench_browser
+      - name: Upload single-file offline workbench and synthetic QA previews
+        uses: actions/upload-artifact@v4
+        with:
+          name: az-cp005-offline-workbench-source-only
+          path: az-baze-auth/clinical_presentations/_workbench_dist/**
+          if-no-files-found: error
