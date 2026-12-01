@@ -215,6 +215,43 @@ function Assert-Provisioned {
  $oldBackup=$root+'-ident006d-old-backup'
  Assert-PlainPath $oldBackup $true
 }
+# Preserve the completed PR280 receipt pair and backup from the prior stage.
+# Never reuse those paths for the second host upgrade.
+function Previous-ReceiptText($secretProof){
+ $proof=(Canonical-Receipt $secretProof).secrets
+ $record=[ordered]@{
+  schema=1
+  old_zip=$originalInstallZipSha
+  new_zip=$oldZipSha
+  old_commit='9df97f2a83567d53a35cf9c5b4cfa1aa0004645d'
+  new_commit=$oldCommit
+  secrets=$proof
+ }
+ return (ConvertTo-Json -InputObject $record -Depth 7 -Compress)
+}
+function Assert-PreviousUpgrade([string]$rootDir,$secretProof,[bool]$checkAcl){
+ $prevBackup=Join-Path $rootDir 'host-ident006d-upgrade-backup'
+ $prevIntent=Join-Path $rootDir 'host-ident006d-upgrade-intent.json'
+ $prevComplete=Join-Path $rootDir 'host-ident006d-upgrade-complete.json'
+ $prevStage=Join-Path $rootDir 'host-ident006d-upgrade-stage'
+ $prevRollback=Join-Path $rootDir 'host-ident006d-upgrade-rollback.json'
+ foreach($p in @($prevStage,$prevRollback,($prevIntent+'.pending'),($prevComplete+'.pending'),($prevRollback+'.pending'))){
+  if(Test-Path -LiteralPath $p){Stop-Unsafe 'PREVIOUS_UPGRADE_INCOMPLETE_OR_ROLLED_BACK'}
+ }
+ Assert-PlainPath $prevBackup $true
+ if($checkAcl){Assert-Acl $prevBackup $true}else{Assert-SyntheticPath $prevBackup}
+ $expected=Previous-ReceiptText $secretProof
+ foreach($p in @($prevIntent,$prevComplete)){
+  Assert-PlainPath $p $false
+  if($checkAcl){Assert-Acl $p $false}else{Assert-SyntheticPath $p}
+  $bytes=[IO.File]::ReadAllBytes($p)
+  if($bytes.Length -lt 100 -or $bytes.Length -gt 4096){Stop-Unsafe 'PREVIOUS_RECEIPT_LENGTH'}
+  try{$actual=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)}
+  catch{Stop-Unsafe 'PREVIOUS_RECEIPT_ENCODING'}
+  if($actual -cne $expected){Stop-Unsafe 'PREVIOUS_RECEIPT_MISMATCH'}
+ }
+ return 'PREVIOUS_UPGRADE=PINNED'
+}
 function Secret-Snapshot {
  $digest=[ordered]@{}
  foreach($n in $secretNames){
@@ -586,6 +623,8 @@ function Invoke-Source {
   $oldMap=Host-Map $old
   $newMap=Host-Map $new
   Assert-Provisioned
+  $previousSecrets=Secret-Snapshot
+  $null=Assert-PreviousUpgrade $app $previousSecrets $true
   Assert-ServiceStopped
   if($Mode -in @('Preflight','Apply')){
    Assert-NewPathsAbsent
@@ -1117,21 +1156,50 @@ function Invoke-CISynthetic {
   Proof $f
   Write-Host 'UPD_02_ROLLBACK_EVIDENCE_CONFLICT=PASS; STOP_BEFORE_RENAME=YES; FILES=RETAINED; DPAPI=UNCHANGED'
 
+  # Previous upgrade proof MUST be complete, canonical and unchanged.
+  $f=New-Fixture 'previous-upgrade-evidence'
+  $prevDir=Join-Path $f.folder 'host-ident006d-upgrade-backup'
+  [IO.Directory]::CreateDirectory($prevDir) | Out-Null
+  $prior=Previous-ReceiptText $f.proof
+  $prevIntent=Join-Path $f.folder 'host-ident006d-upgrade-intent.json'
+  $prevComplete=Join-Path $f.folder 'host-ident006d-upgrade-complete.json'
+  [IO.File]::WriteAllText($prevIntent,$prior,[Text.UTF8Encoding]::new($false))
+  [IO.File]::WriteAllText($prevComplete,$prior,[Text.UTF8Encoding]::new($false))
+  if((Assert-PreviousUpgrade $f.folder $f.proof $false) -cne 'PREVIOUS_UPGRADE=PINNED'){Stop-Unsafe 'CI_PREVIOUS_EVIDENCE_VALID'}
+  $originalIntentSha=Sha-File $prevIntent
+  [IO.File]::WriteAllText($prevComplete,($prior.Substring(0,$prior.Length-2)),[Text.UTF8Encoding]::new($false))
+  $damagedSha=Sha-File $prevComplete
+  Expected-Error {Assert-PreviousUpgrade $f.folder $f.proof $false} 'STOP_PREVIOUS_RECEIPT_MISMATCH'
+  if((Sha-File $prevComplete) -cne $damagedSha -or (Sha-File $prevIntent) -cne $originalIntentSha){Stop-Unsafe 'CI_PREVIOUS_EVIDENCE_TOUCHED'}
+  [IO.File]::WriteAllText($prevComplete,$prior,[Text.UTF8Encoding]::new($false))
+  $foreignPath=$prevComplete+'.pending'
+  [IO.File]::WriteAllText($foreignPath,'FOREIGN',[Text.UTF8Encoding]::new($false))
+  $foreignHash=Sha-File $foreignPath
+  Expected-Error {Assert-PreviousUpgrade $f.folder $f.proof $false} 'STOP_PREVIOUS_UPGRADE_INCOMPLETE_OR_ROLLED_BACK'
+  if((Sha-File $foreignPath) -cne $foreignHash){Stop-Unsafe 'CI_PREVIOUS_FOREIGN_CHANGED'}
+  Remove-Item -LiteralPath $foreignPath -Force
+  if((Assert-PreviousUpgrade $f.folder $f.proof $false) -cne 'PREVIOUS_UPGRADE=PINNED'){Stop-Unsafe 'CI_PREVIOUS_VALID_RETRY'}
+  Proof $f
+  Write-Host 'DIAG_PREVIOUS_RECEIPTS=PASS; CANONICAL=YES; FOREIGN_PENDING=STOP; ORIGINAL_EVIDENCE=RETAINED; DPAPI=UNCHANGED'
+
   $af=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
   $bf=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
   $names=@('payload/bridge/AzIdentResearch.dll','payload/bridge/AzIdentResearch.exe',
            'payload/host/AzIdentResearchHost.dll','payload/host/AzIdentResearchHost.exe',
            'payload/tunnel/tunnel-client.exe')
   foreach($n in $names){
-   $beforeHash=if($n -ceq 'payload/host/AzIdentResearchHost.exe'){$oldExeSha}else{'a'*64}
-   $afterHash=if($n -ceq 'payload/host/AzIdentResearchHost.exe'){$newExeSha}elseif($n -ceq 'payload/tunnel/tunnel-client.exe'){$beforeHash}else{'b'*64}
-   $af.Add($n,[pscustomobject]@{sha256=$beforeHash})
-   $bf.Add($n,[pscustomobject]@{sha256=$afterHash})
+   $beforeHash=if($n -ceq 'payload/host/AzIdentResearchHost.exe'){$oldExeSha}elseif($n -ceq 'payload/host/AzIdentResearchHost.dll'){$oldDllSha}else{'a'*64}
+   $afterHash=if($n -ceq 'payload/host/AzIdentResearchHost.exe'){$newExeSha}elseif($n -ceq 'payload/host/AzIdentResearchHost.dll'){$newDllSha}else{$beforeHash}
+   $af.Add($n,[pscustomobject]@{sha256=$beforeHash;length=123})
+   $bf.Add($n,[pscustomobject]@{sha256=$afterHash;length=123})
   }
   Assert-BundleDelta @{files=$af} @{files=$bf}
   $bf['payload/tunnel/tunnel-client.exe'].sha256='c'*64
   Expected-Error {Assert-BundleDelta @{files=$af} @{files=$bf}} 'STOP_UNAPPROVED_BUNDLE_DIFF'
-  Write-Host 'HOST_UPGRADE_CI=PASS; UPD_01=PASS; UPD_02=PASS; UPD_03=PASS; ROLLBACK=PASS; FOREIGN=RETAINED; DPAPI=UNCHANGED; IDENT=NONE; SERVICE=NONE; SQL=NONE; TUNNEL=NONE'
+  $bf['payload/tunnel/tunnel-client.exe'].sha256=$af['payload/tunnel/tunnel-client.exe'].sha256
+  $bf['payload/bridge/AzIdentResearch.dll'].sha256='d'*64
+  Expected-Error {Assert-BundleDelta @{files=$af} @{files=$bf}} 'STOP_UNAPPROVED_BUNDLE_DIFF'
+  Write-Host 'HOST_DIAG_UPGRADE_CI=PASS; DIAG_PREVIOUS_RECEIPTS=PASS; HOST_ONLY_DELTA=PASS; ROLLBACK=PASS; FOREIGN=RETAINED; DPAPI=UNCHANGED; IDENT=NONE; SERVICE=NONE; SQL=NONE; TUNNEL=NONE'
  }finally{
   if($base.StartsWith([IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){
    Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
