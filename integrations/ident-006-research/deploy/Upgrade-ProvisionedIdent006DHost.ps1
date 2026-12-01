@@ -558,20 +558,145 @@ function Invoke-CISynthetic {
  $base=Join-Path $env:RUNNER_TEMP ('ident006d-upgrade-ci-'+[Guid]::NewGuid().ToString('N'))
  [IO.Directory]::CreateDirectory($base) | Out-Null
  try{
-  $olddir=Join-Path $base 'host'
-  $stagedir=Join-Path $base 'host-stage'
-  $bakdir=Join-Path $base 'host-backup'
-  [IO.Directory]::CreateDirectory($olddir) | Out-Null
-  [IO.Directory]::CreateDirectory($stagedir) | Out-Null
-  $p='AzIdentResearchHost.dll'
-  [IO.File]::WriteAllText((Join-Path $olddir $p),'old-binary')
-  [IO.File]::WriteAllText((Join-Path $stagedir $p),'new-binary')
-  $sentinel=Join-Path $base 'sql.dpapi'
-  [IO.File]::WriteAllText($sentinel,'synthetic-ciphertext')
-  $before=Sha-File $sentinel
-  $mk={param($dir,$name) $f=Join-Path $dir $name; return @{length=(Get-Item $f).Length;sha256=(Sha-File $f)}}
-  $oldmap=@{$p=(& $mk $olddir $p)}
-  $newmap=@{$p=(& $mk $stagedir $p)}
+  function New-Fixture([string]$id){
+   $folder=Join-Path $base $id
+   [IO.Directory]::CreateDirectory($folder) | Out-Null
+   $h=Join-Path $folder 'host'
+   $bk=Join-Path $folder 'host-backup'
+   $st=Join-Path $folder 'host-stage'
+   [IO.Directory]::CreateDirectory($h) | Out-Null
+   [IO.Directory]::CreateDirectory($bk) | Out-Null
+   [IO.File]::WriteAllText((Join-Path $h 'AzIdentResearchHost.dll'),'synthetic-new-host')
+   [IO.File]::WriteAllText((Join-Path $bk 'AzIdentResearchHost.dll'),'synthetic-old-host')
+   $mapOld=@{'AzIdentResearchHost.dll'=@{length=(Get-Item (Join-Path $bk 'AzIdentResearchHost.dll')).Length;sha256=(Sha-File (Join-Path $bk 'AzIdentResearchHost.dll'))}}
+   $mapNew=@{'AzIdentResearchHost.dll'=@{length=(Get-Item (Join-Path $h 'AzIdentResearchHost.dll')).Length;sha256=(Sha-File (Join-Path $h 'AzIdentResearchHost.dll'))}}
+   $proof=[ordered]@{}
+   foreach($n in $secretNames){
+    $p=Join-Path $folder $n
+    [IO.File]::WriteAllText($p,('synthetic-private-dpapi-'+$n))
+    $proof[$n]=Sha-File $p
+   }
+   [IO.File]::WriteAllText((Join-Path $folder 'foreign.keep'),'NEVER_DELETE')
+   return @{folder=$folder;h=$h;bk=$bk;st=$st;old=$mapOld;new=$mapNew;proof=$proof;
+     foreign=(Join-Path $folder 'foreign.keep')}
+  }
+  function Proof($f){
+   foreach($n in $secretNames){
+    if((Sha-File (Join-Path $f.folder $n)) -cne $f.proof[$n]){Stop-Unsafe 'CI_DPAPI_CHANGED'}
+   }
+   if((Get-Content -LiteralPath $f.foreign -Raw) -cne 'NEVER_DELETE'){Stop-Unsafe 'CI_FOREIGN_FILE_CHANGED'}
+  }
+  function Guard-For($f){
+   $q=$f
+   $guard={foreach($n in $secretNames){
+    if((Sha-File (Join-Path $q.folder $n)) -cne $q.proof[$n]){Stop-Unsafe 'CI_DPAPI_CHANGED'}
+   }}.GetNewClosure()
+   return $guard
+  }
+  function Expected-Error([scriptblock]$action,[string]$errorText){
+   $caught=$false
+   try{$null=(& $action)}catch{
+    if($_.Exception.Message -cne $errorText){throw}
+    $caught=$true
+   }
+   if(-not $caught){Stop-Unsafe 'CI_EXPECTED_FAILURE_MISSING'}
+  }
+  $f=New-Fixture 'normal-rollback'
+  $g=Guard-For $f
+  $result=Restore-Layout $f.h $f.st $f.bk $f.old $f.new $false $g
+  if($result -cne 'OLD_HOST_RESTORED' -or (Test-Path $f.bk)){Stop-Unsafe 'CI_NORMAL_ROLLBACK'}
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  Write-Host 'UPD_01_NORMAL_ROLLBACK=PASS; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; DPAPI=UNCHANGED'
+
+  $f=New-Fixture 'crash-after-first-rename'
+  $g=Guard-For $f
+  Expected-Error {Restore-Layout $f.h $f.st $f.bk $f.old $f.new $false $g 'after-first-rename'} 'CI_SYNTHETIC_CRASH'
+  if(Test-Path $f.h){Stop-Unsafe 'CI_FIRST_RENAME_HOST_PRESENT'}
+  Assert-HostTree $f.bk $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  $result=Restore-Layout $f.h $f.st $f.bk $f.old $f.new $false $g
+  if($result -cne 'OLD_HOST_RESTORED'){Stop-Unsafe 'CI_RESUME_FIRST'}
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  Write-Host 'UPD_01_CRASH_FIRST_RENAME=PASS; RECOVERY=PASS; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; DPAPI=UNCHANGED'
+
+  $f=New-Fixture 'crash-after-second-rename'
+  $g=Guard-For $f
+  Expected-Error {Restore-Layout $f.h $f.st $f.bk $f.old $f.new $false $g 'after-second-rename'} 'CI_SYNTHETIC_CRASH'
+  if(Test-Path $f.bk){Stop-Unsafe 'CI_SECOND_RENAME_BACKUP_EXISTS'}
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  $result=Restore-Layout $f.h $f.st $f.bk $f.old $f.new $false $g
+  if($result -cne 'ALREADY_RESTORED'){Stop-Unsafe 'CI_RESUME_SECOND'}
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  Write-Host 'UPD_01_CRASH_SECOND_RENAME=PASS; RECOVERY=IDEMPOTENT; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; DPAPI=UNCHANGED'
+
+  $f=New-Fixture 'unrecognized-file'
+  $g=Guard-For $f
+  [IO.File]::WriteAllText((Join-Path $f.h 'foreign.dll'),'UNOWNED')
+  Expected-Error {Restore-Layout $f.h $f.st $f.bk $f.old $f.new $false $g} 'STOP_HOST_TREE_COUNT'
+  if(-not (Test-Path (Join-Path $f.h 'foreign.dll')) -or (Test-Path $f.st)){Stop-Unsafe 'CI_UNOWNED_FILE_LOST'}
+  Assert-HostTree $f.bk $f.old $false
+  Proof $f
+  Write-Host 'UPD_01_FOREIGN_FILE=PASS; STOP=YES; UNKNOWN_FILE=PRESERVED; DPAPI=UNCHANGED'
+
+  $f=New-Fixture 'receipt-fixture'
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $raw=Receipt-Text $record.secrets
+  $parsed=Parse-Receipt $raw
+  Assert-ReceiptPair $record $parsed
+  $ok=Classify-CompletionText $raw $record
+  if(-not $ok.present -or $ok.corrupt){Stop-Unsafe 'CI_VALID_RECEIPT'}
+  $truncated=$raw.Substring(0,$raw.Length-2)
+  $classification=Classify-CompletionText $truncated $record
+  if(-not $classification.corrupt){Stop-Unsafe 'CI_TRUNCATED_COMPLETE_ACCEPTED'}
+  # Bad complete is preserved during separately approved Recover. The same
+  # Restore-Layout proves the original and new host bytes and DPAPI markers.
+  $corruptPath=Join-Path $f.folder 'complete-corrupt.keep'
+  [IO.File]::WriteAllText($corruptPath,$truncated)
+  $corruptHash=Sha-File $corruptPath
+  $g=Guard-For $f
+  $result=Restore-Layout $f.h $f.st $f.bk $f.old $f.new $false $g
+  if($result -cne 'OLD_HOST_RESTORED' -or (Sha-File $corruptPath) -cne $corruptHash){Stop-Unsafe 'CI_CORRUPT_COMPLETE_LOST'}
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  Write-Host 'UPD_02_CORRUPT_COMPLETE=PASS; RECOVER_OLD=PASS; CORRUPT_EVIDENCE=RETAINED; DPAPI=UNCHANGED'
+
+  $f=New-Fixture 'receipt-disagreement'
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $altered=[ordered]@{}
+  foreach($n in $secretNames){$altered[$n]=$f.proof[$n]}
+  $altered[$secretNames[0]]='f'*64
+  $conflicting=Parse-Receipt (Receipt-Text $altered)
+  Expected-Error {Assert-ReceiptPair $record $conflicting} 'STOP_INCONSISTENT_RECEIPTS'
+  Assert-HostTree $f.h $f.new $false
+  Assert-HostTree $f.bk $f.old $false
+  if(Test-Path $f.st){Stop-Unsafe 'CI_INCONSISTENT_MOVED'}
+  Proof $f
+  Write-Host 'UPD_03_CONFLICTING_RECEIPTS=PASS; STOP_BEFORE_SWAP=YES; HOSTS=UNCHANGED; DPAPI=UNCHANGED'
+
+  $raw=Receipt-Text $record.secrets
+  $extra=$raw.Substring(0,$raw.Length-1)+',"unlisted":"x"}'
+  Expected-Error {Classify-CompletionText $extra $record} 'STOP_RECEIPT_NONCANONICAL'
+  $dupe=$raw.Replace('"schema":1','"schema":1,"schema":1')
+  Expected-Error {Classify-CompletionText $dupe $record} 'STOP_RECEIPT_NONCANONICAL'
+  $escaped=$raw.Replace('"schema":1','"schema":1,"s\u0063hema":1')
+  Expected-Error {Classify-CompletionText $escaped $record} 'STOP_RECEIPT_NONCANONICAL'
+  $wrong=$raw.Replace('"schema":1','"schema":"1"')
+  Expected-Error {Classify-CompletionText $wrong $record} 'STOP_RECEIPT_NONCANONICAL'
+  Assert-HostTree $f.h $f.new $false
+  Assert-HostTree $f.bk $f.old $false
+  Proof $f
+  Write-Host 'UPD_03_MALFORMED_OR_DUPLICATE_RECEIPT=PASS; STOP=YES; HOSTS=UNCHANGED; DPAPI=UNCHANGED'
+
   $af=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
   $bf=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
   $names=@('payload/bridge/AzIdentResearch.dll','payload/bridge/AzIdentResearch.exe',
@@ -585,34 +710,8 @@ function Invoke-CISynthetic {
   }
   Assert-BundleDelta @{files=$af} @{files=$bf}
   $bf['payload/tunnel/tunnel-client.exe'].sha256='c'*64
-  $rejected=$false
-  try{Assert-BundleDelta @{files=$af} @{files=$bf}}catch{$rejected=$true}
-  if(-not $rejected){Stop-Unsafe 'CI_FOREIGN_PAYLOAD_ACCEPTED'}
-  $bf['payload/tunnel/tunnel-client.exe'].sha256='a'*64
-  Assert-HostTree $olddir $oldmap $false
-  Assert-HostTree $stagedir $newmap $false
-  Move-Exact $olddir $bakdir
-  Move-Exact $stagedir $olddir
-  Assert-HostTree $olddir $newmap $false
-  Assert-HostTree $bakdir $oldmap $false
-  if((Sha-File $sentinel) -cne $before){Stop-Unsafe 'CI_SECRET_DRIFT'}
-  Move-Exact $olddir $stagedir
-  Move-Exact $bakdir $olddir
-  Assert-HostTree $olddir $oldmap $false
-  Move-Exact $olddir $bakdir
-  Assert-HostTree $bakdir $oldmap $false
-  Assert-HostTree $stagedir $newmap $false
-  Move-Exact $bakdir $olddir
-  Assert-HostTree $olddir $oldmap $false
-  $failed=$false
-  [IO.File]::WriteAllText((Join-Path $olddir $p),'corrupt')
-  try{Assert-HostTree $olddir $oldmap $false}catch{$failed=$true}
-  if(-not $failed){Stop-Unsafe 'CI_TAMPER_ACCEPTED'}
-  $failed=$false
-  try{Move-Exact $stagedir $olddir}catch{$failed=$true}
-  if(-not $failed){Stop-Unsafe 'CI_OVERWRITE_ACCEPTED'}
-  if((Sha-File $sentinel) -cne $before){Stop-Unsafe 'CI_SECRET_DRIFT'}
-  Write-Host 'HOST_UPGRADE_CI=PASS; DIRECTORY_SWAP=PASS; ROLLBACK=PASS; TAMPER=STOP; OVERWRITE=STOP; SECRETS=UNCHANGED; SERVICE=NONE; IDENT=NONE; SQL=NONE; TUNNEL=NONE'
+  Expected-Error {Assert-BundleDelta @{files=$af} @{files=$bf}} 'STOP_UNAPPROVED_BUNDLE_DIFF'
+  Write-Host 'HOST_UPGRADE_CI=PASS; UPD_01=PASS; UPD_02=PASS; UPD_03=PASS; ROLLBACK=PASS; FOREIGN=RETAINED; DPAPI=UNCHANGED; IDENT=NONE; SERVICE=NONE; SQL=NONE; TUNNEL=NONE'
  }finally{
   if($base.StartsWith([IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){
    Remove-Item -LiteralPath $base -Recurse -Force -ErrorAction SilentlyContinue
