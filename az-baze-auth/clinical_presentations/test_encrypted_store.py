@@ -67,6 +67,18 @@ class EncryptedCaseTests(unittest.TestCase):
         opts.update(kw)
         return render_secure_version(self.db, self.ring, **opts)
 
+    def test_auth_database_mixing_is_refused_even_when_payload_is_encrypted(self):
+        with sqlite3.connect(":memory:") as misplaced:
+            misplaced.execute("CREATE TABLE users(id INTEGER PRIMARY KEY)")
+            with self.assertRaisesRegex(RuntimeError, "separate private database"):
+                init_schema(misplaced)
+        self.db.execute("CREATE TABLE permissions(user_id INTEGER,section TEXT)")
+        self.db.commit()
+        with self.assertRaisesRegex(RuntimeError, "separate private database"):
+            self.upload(self.before, picture("red"))
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM cp_enc_originals").fetchone()[0], 0)
+
     def test_missing_or_rejecting_antivirus_fail_closed(self):
         raw = picture("red")
         common = dict(
