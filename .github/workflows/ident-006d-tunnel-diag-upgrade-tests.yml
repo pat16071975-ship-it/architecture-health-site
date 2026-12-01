@@ -40,6 +40,7 @@ jobs:
           foreach($pin in @(
            '2a3c7ebed4e9184d8b4716e6afb17037129a5d91e8be5f7a15f4e45fc0428d08',
            'b317a435b1b273c40999ef23e168c73a232ece844a0aef8b557292f63a122dd9',
+           'd907d4c4ae2e8712435a1bee9244747caf803526e8b947fa934c1c780dee38a4',
            '508ee87720b95ff8cc5a82eb359e6f215f9c5ec9',
            '5493254e62eb8b709828d978640547ec61c240d2'
           )){if(-not $text.Contains($pin)){throw 'BUNDLE_PINS_MISSING'}}
@@ -50,6 +51,12 @@ jobs:
           [System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$errors)|Out-Null
           if($errors.Count){$errors|ForEach-Object{Write-Host "SYNTAX_ERROR=$($_.Message)"};throw 'SCRIPT_SYNTAX'}
           Write-Host 'PINNED_UPGRADE_SCOPE=PASS; HOST_SOURCE=UNCHANGED; INSTALLER=SEPARATE; EX18_4=UNTOUCHED'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: IDENT-006D-EX18-4-source-only-candidate
+          run-id: 46393932422
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ident006d-upgrade-ci-original
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: IDENT-006D-EX18-4-source-only-candidate
@@ -71,15 +78,16 @@ jobs:
           & pwsh -NoProfile -NonInteractive -File $script -Mode CISynthetic
           if($LASTEXITCODE -ne 0){throw 'PWSH7_SYNTHETIC_FAILED'}
           Write-Host 'HOST_DIAG_UPGRADE_SYNTHETIC=PASS; WINPS51=PASS; PWSH7=PASS; IDENT=NONE; SERVICE=NONE; SQL=NONE; TUNNEL=NONE'
-      - name: Byte-verify both pinned ZIPs and host-only source delta
+      - name: Byte-verify original plus both pinned ZIPs and host-only source delta
         run: |
           $ErrorActionPreference='Stop'
           $script=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research/deploy/Upgrade-DiagnosticIdent006DHost.ps1'
+          $originalZip=Join-Path $env:RUNNER_TEMP 'ident006d-upgrade-ci-original/IDENT-006D-EX18-4-source-only-candidate.zip'
           $oldZip=Join-Path $env:RUNNER_TEMP 'ident006d-upgrade-ci-old/IDENT-006D-EX18-4-source-only-candidate.zip'
           $newZip=Join-Path $env:RUNNER_TEMP 'ident006d-upgrade-ci-new/IDENT-006D-DIAG-508ee877-host-only-candidate.zip'
-          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script -Mode CIPackage -OldPackage $oldZip -NewPackage $newZip
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script -Mode CIPackage -OriginalPackage $originalZip -OldPackage $oldZip -NewPackage $newZip
           if($LASTEXITCODE -ne 0){throw 'WINPS51_PINNED_PACKAGE_FAILED'}
-          & pwsh -NoProfile -NonInteractive -File $script -Mode CIPackage -OldPackage $oldZip -NewPackage $newZip
+          & pwsh -NoProfile -NonInteractive -File $script -Mode CIPackage -OriginalPackage $originalZip -OldPackage $oldZip -NewPackage $newZip
           if($LASTEXITCODE -ne 0){throw 'PWSH7_PINNED_PACKAGE_FAILED'}
           Write-Host 'HOST_DIAG_RELEASE_GUARDS=PASS; PR280_RECEIPTS=PROTECTED; RELEASE=NOT_APPLIED; EX18_4=UNTOUCHED; MERGE_DEPLOY=NONE'
       - name: Seal source-only kit for review (no execution)
@@ -97,6 +105,10 @@ jobs:
            'SOURCE_ONLY=YES; PHYSICAL_INSTALL=NOT_AUTHORIZED; DO_NOT_EXECUTE',
            'REPOSITORY=pat16071975-ship-it/architecture-health-site',
            'AUDITED_DIAGNOSTIC_SOURCE=508ee87720b95ff8cc5a82eb359e6f215f9c5ec9',
+           'ORIGINAL_PR280_PREVIOUS_BACKUP_ZIP_SHA256=d907d4c4ae2e8712435a1bee9244747caf803526e8b947fa934c1c780dee38a4',
+           'ORIGINAL_PACKAGE_SOURCE=GitHub_Actions_run_46393932422',
+           'PHYSICAL_UPGRADE_REQUIRES_OriginalPackage_OLD_ARCHIVE=YES',
+           'IDENT-283-01=FIXED_SOURCE_ONLY; IDENT-283-02=FIXED_SOURCE_ONLY; AUDIT_PENDING=YES',
            'OLD_INSTALLED_PACKAGE_SHA256=b317a435b1b273c40999ef23e168c73a232ece844a0aef8b557292f63a122dd9',
            'NEW_DIAGNOSTIC_PACKAGE_SHA256=2a3c7ebed4e9184d8b4716e6afb17037129a5d91e8be5f7a15f4e45fc0428d08',
            "UPGRADE_SCRIPT_SHA256=$scriptSha",
