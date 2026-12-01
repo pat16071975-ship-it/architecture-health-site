@@ -1555,6 +1555,64 @@ function Invoke-CISynthetic {
   Proof $f
   Write-Host 'DIAG_PREVIOUS_RECEIPTS=PASS; CANONICAL=YES; FOREIGN_PENDING=STOP; ORIGINAL_EVIDENCE=RETAINED; DPAPI=UNCHANGED'
 
+  # Full PR283 predecessor verification, including exact 5493254e backup bytes.
+  $f=New-Fixture 'previous-pr283-diagnostic-evidence'
+  $prevDir=Join-Path $f.folder 'host-ident006d-diag-backup'
+  [IO.Directory]::CreateDirectory($prevDir) | Out-Null
+  $fixtureFiles=@{
+   'AzIdentResearchHost.dll'='synthetic-pr280-diagnostic-previous-host-dll'
+   'AzIdentResearchHost.exe'='synthetic-pr280-diagnostic-previous-host-exe'
+  }
+  $prevMap=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::OrdinalIgnoreCase)
+  foreach($name in $fixtureFiles.Keys){
+   $source=Join-Path $prevDir $name
+   [IO.File]::WriteAllText($source,$fixtureFiles[$name],[Text.UTF8Encoding]::new($false))
+   $prevMap.Add($name,@{length=(Get-Item $source).Length;sha256=(Sha-File $source)})
+  }
+  $prior=Previous-DiagnosticReceiptText $f.proof
+  $prevIntent=Join-Path $f.folder 'host-ident006d-diag-intent.json'
+  $prevComplete=Join-Path $f.folder 'host-ident006d-diag-complete.json'
+  [IO.File]::WriteAllText($prevIntent,$prior,[Text.UTF8Encoding]::new($false))
+  [IO.File]::WriteAllText($prevComplete,$prior,[Text.UTF8Encoding]::new($false))
+  if((Assert-PreviousDiagnosticUpgrade $f.folder $f.proof $prevMap $false) -cne 'PREVIOUS_DIAGNOSTIC=PINNED'){Stop-Unsafe 'CI_PR283_SOURCE_CHAIN'}
+  $originalIntentSha=Sha-File $prevIntent
+  $dll=Join-Path $prevDir 'AzIdentResearchHost.dll'
+  $goodDllSha=Sha-File $dll
+  [IO.File]::WriteAllText($dll,('Z'*$fixtureFiles['AzIdentResearchHost.dll'].Length),[Text.UTF8Encoding]::new($false))
+  $badDllSha=Sha-File $dll
+  Expected-Error {Assert-PreviousDiagnosticUpgrade $f.folder $f.proof $prevMap $false} 'STOP_HOST_TREE_DIGEST'
+  if((Sha-File $dll) -cne $badDllSha){Stop-Unsafe 'CI_PR283_BACKUP_TOUCHED'}
+  [IO.File]::WriteAllText($dll,$fixtureFiles['AzIdentResearchHost.dll'],[Text.UTF8Encoding]::new($false))
+  if((Sha-File $dll) -cne $goodDllSha){Stop-Unsafe 'CI_PR283_BACKUP_RESTORATION_FIXTURE'}
+  $foreign=Join-Path $prevDir 'foreigner.keep'
+  [IO.File]::WriteAllText($foreign,'NEVER_DELETE',[Text.UTF8Encoding]::new($false))
+  $foreignSha=Sha-File $foreign
+  Expected-Error {Assert-PreviousDiagnosticUpgrade $f.folder $f.proof $prevMap $false} 'STOP_HOST_TREE_COUNT'
+  if((Sha-File $foreign) -cne $foreignSha){Stop-Unsafe 'CI_PR283_FOREIGN_DELETED'}
+  Remove-Item -LiteralPath $foreign -Force
+  $exe=Join-Path $prevDir 'AzIdentResearchHost.exe'
+  $sidelined=Join-Path $f.folder 'synthetic-missing-pr283-host.exe'
+  [IO.File]::Move($exe,$sidelined)
+  $sidelinedSha=Sha-File $sidelined
+  Expected-Error {Assert-PreviousDiagnosticUpgrade $f.folder $f.proof $prevMap $false} 'STOP_HOST_TREE_COUNT'
+  if((Sha-File $sidelined) -cne $sidelinedSha){Stop-Unsafe 'CI_PR283_MISSING_BACKUP_TOUCHED'}
+  [IO.File]::Move($sidelined,$exe)
+  [IO.File]::WriteAllText($prevComplete,$prior.Substring(0,$prior.Length-1),[Text.UTF8Encoding]::new($false))
+  $corruptedReceiptSha=Sha-File $prevComplete
+  Expected-Error {Assert-PreviousDiagnosticUpgrade $f.folder $f.proof $prevMap $false} 'STOP_PREVIOUS_DIAG_RECEIPT_MISMATCH'
+  if((Sha-File $prevComplete) -cne $corruptedReceiptSha){Stop-Unsafe 'CI_PR283_RECEIPT_CHANGED'}
+  [IO.File]::WriteAllText($prevComplete,$prior,[Text.UTF8Encoding]::new($false))
+  $pending=Join-Path $f.folder 'host-ident006d-diag-rollback.json.pending'
+  [IO.File]::WriteAllText($pending,'FOREIGN',[Text.UTF8Encoding]::new($false))
+  $pendingSha=Sha-File $pending
+  Expected-Error {Assert-PreviousDiagnosticUpgrade $f.folder $f.proof $prevMap $false} 'STOP_PREVIOUS_DIAG_INCOMPLETE_OR_ROLLED_BACK'
+  if((Sha-File $pending) -cne $pendingSha){Stop-Unsafe 'CI_PR283_PENDING_CHANGED'}
+  Remove-Item -LiteralPath $pending -Force
+  if((Assert-PreviousDiagnosticUpgrade $f.folder $f.proof $prevMap $false) -cne 'PREVIOUS_DIAGNOSTIC=PINNED' -or
+     (Sha-File $prevIntent) -cne $originalIntentSha){Stop-Unsafe 'CI_PR283_SECOND_VERIFICATION'}
+  Proof $f
+  Write-Host 'MCPPATH_PR283_PREDECESSOR=PASS; PR283_HOST_BACKUP=PINNED; CANONICAL_RECEIPTS=PASS; CORRUPT=STOP; MISSING=STOP; FOREIGN=STOP; PENDING=STOP; DPAPI=UNCHANGED'
+
   $af=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
   $bf=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
   $names=@('payload/bridge/AzIdentResearch.dll','payload/bridge/AzIdentResearch.exe',
