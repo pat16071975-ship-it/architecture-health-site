@@ -3,7 +3,7 @@
 # Replaces the Windows host directory only, not bridge, tunnel, service or IDENT.
 [CmdletBinding()]
 param(
- [ValidateSet('Preflight','Apply','Verify','Rollback','Recover','CISynthetic')]
+ [ValidateSet('Preflight','Apply','Verify','Rollback','Recover','CISynthetic','CIPackage')]
  [string]$Mode='Preflight',
  [string]$OldPackage,
  [string]$NewPackage,
@@ -1206,5 +1206,35 @@ function Invoke-CISynthetic {
   }
  }
 }
+# Windows CI only. Validates both pinned ZIPs and every manifest file byte
+# without touching EX-18-4 service, registry, secrets or SQL.
+function Invoke-CIPackage {
+ if($env:GITHUB_ACTIONS -cne 'true' -or
+    [Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT){Stop-Unsafe 'CI_ONLY'}
+ Assert-SyntheticPath $OldPackage
+ Assert-SyntheticPath $NewPackage
+ $old=$null;$new=$null
+ try{
+  $old=Get-Zip $OldPackage $oldZipSha $oldCommit $oldTree
+  $new=Get-Zip $NewPackage $newZipSha $newCommit $newTree
+  Assert-BundleDelta $old $new
+  $a=Host-Map $old
+  $b=Host-Map $new
+  if($a.Count -ne $b.Count){Stop-Unsafe 'HOST_COUNT_DIFFERENT'}
+  foreach($bundle in @($old,$new)){
+   foreach($n in $bundle.files.Keys){
+    $entry=$bundle.archive.GetEntry($n)
+    if($null -eq $entry){Stop-Unsafe 'ZIP_FILE_MISSING'}
+    $stream=$entry.Open()
+    $sha=[Security.Cryptography.SHA256]::Create()
+    try{$hash=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','').ToLowerInvariant()}
+    finally{$sha.Dispose();$stream.Dispose()}
+    if($hash -cne [string]$bundle.files[$n].sha256){Stop-Unsafe 'PACKAGE_MANIFEST_DIGEST'}
+   }
+  }
+  Write-Host 'HOST_DIAG_UPGRADE_PACKAGE=PASS; OLD_ZIP=PINNED; NEW_ZIP=PINNED; MANIFEST=PASS; HOST_ONLY_DELTA=PASS; SQL=NONE; SERVICE=NONE; TUNNEL=NONE'
+ }finally{Close-Zip $new;Close-Zip $old}
+}
 if($Mode -eq 'CISynthetic'){Invoke-CISynthetic}
+elseif($Mode -eq 'CIPackage'){Invoke-CIPackage}
 else{Invoke-Source}
