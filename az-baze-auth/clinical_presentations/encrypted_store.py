@@ -61,8 +61,18 @@ CREATE INDEX IF NOT EXISTS ix_cp_enc_versions_case
 """
 
 
+def _ensure_private_database(conn: sqlite3.Connection) -> None:
+    """Never allow medical ciphertext to share the AZ BAZE auth users DB."""
+    if conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name IN ('users','permissions') LIMIT 1"
+    ).fetchone() is not None:
+        raise RuntimeError("Clinical media must use a separate private database")
+
+
 def init_schema(conn: sqlite3.Connection) -> None:
     """Explicit test/migration entry point; never invoked by GET or app startup."""
+    _ensure_private_database(conn)
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(SCHEMA)
 
@@ -180,6 +190,7 @@ def add_original(conn: sqlite3.Connection, ring: SecretKeyRing, *,
     model, external messaging service or user-controlled boolean. This source
     stage does not select or install an antivirus provider.
     """
+    _ensure_private_database(conn)
     case_store._require(conn, case_id, scope_key, actor_id, "edit")
     allowed = {r["id"] for r in _load_protocol() if not r["allow_video"]}
     if slot_id not in allowed:
@@ -250,6 +261,7 @@ def _latest_assets(conn, ring, *, case_id, scope_key, dates):
 
 def read_original(conn, ring, *, case_id, scope_key, actor_id, object_id) -> bytes:
     """Read only for explicit per-case view permission; every read is audited."""
+    _ensure_private_database(conn)
     with case_store._write(conn):
         case_store._require(conn, case_id, scope_key, actor_id, "view")
         row = conn.execute(
@@ -271,9 +283,11 @@ def render_secure_version(conn, ring, *, case_id, scope_key, actor_id,
                           date_a, date_b, regular_font, bold_font,
                           test_font=False) -> ProtectedVersion:
     """Build and atomically save an immutable, ENCRYPTED internal JPEG/ZIP."""
+    _ensure_private_database(conn)
     date_a, date_b = case_store._day(date_a), case_store._day(date_b)
     if date_a >= date_b:
         raise ValueError("Before date must be strictly earlier")
+    _ensure_private_database(conn)
     with case_store._write(conn):
         case_store._require(conn, case_id, scope_key, actor_id, "export")
         case_store._require(conn, case_id, scope_key, actor_id, "view")
@@ -341,6 +355,7 @@ def verify_case_recovery(conn, ring, *, case_id, scope_key, actor_id) -> dict:
     Use this against an independently restored isolated DB to verify backups.
     The verification returns counts only, never raw medical content.
     """
+    _ensure_private_database(conn)
     case_store._require(conn, case_id, scope_key, actor_id, "manage")
     originals = conn.execute(
         "SELECT " + ORIGINAL_COLUMNS + " FROM cp_enc_originals o "
