@@ -61,14 +61,17 @@
 <section class="active">
   <h2>Кейс {{ selected[1] }}</h2>
   <p>Врач: {{ selected[2] }}</p>
+  {% if "edit" in capabilities %}
   <h2>Добавить дату обследования</h2>
   <form method="post" action="{{ url_for('clinical_presentations.stage', case_id=selected[0]) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Дата обследования<input type="date" name="stage_date" required></label>
     <button type="submit">Добавить дату</button>
   </form>
+  {% endif %}
 </section>
 {% if dates %}
+{% if "edit" in capabilities %}
 <section>
   <h2>Загрузить фотографию к существующей дате</h2>
   <form method="post" enctype="multipart/form-data"
@@ -101,6 +104,8 @@
     <p class="info">При повторной загрузке прежний оригинал не заменяется. Сохраняется новая ревизия того же плана.</p>
   </form>
 </section>
+{% endif %}
+{% if "export" in capabilities %}
 <section>
   <h2>Собрать сравнение двух дат</h2>
   <form method="post" action="{{ url_for('clinical_presentations.build', case_id=selected[0]) }}">
@@ -115,6 +120,7 @@
     <p class="info">Только внутренний экспорт, одинаковый план и две реальные даты. Пустые ракурсы не подменяются. Требуется проверка выравнивания.</p>
   </form>
 </section>
+{% endif %}
 <section>
   <h2>История исследований</h2>
   <div class="scroll"><table>
@@ -124,6 +130,18 @@
     {% endfor %}</tbody>
   </table></div>
 </section>
+{% if versions %}
+<section>
+  <h2>Сохранённые версии презентации</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Версия</th><th>Даты</th><th>Создано</th><th>Архив</th></tr></thead>
+    <tbody>{% for v in versions %}<tr>
+      <td>№ {{ v[1] }}</td><td>{{ v[2] }} / {{ v[3] }}</td><td>{{ v[5] }}</td>
+      <td><a href="{{ url_for('clinical_presentations.download', case_id=selected[0], version_id=v[0]) }}">Скачать</a></td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
 {% endif %}
 </main>
 {% endif %}
