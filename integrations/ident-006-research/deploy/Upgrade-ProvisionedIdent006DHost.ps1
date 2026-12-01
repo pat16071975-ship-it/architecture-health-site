@@ -371,6 +371,38 @@ function Assert-Intent($old,$new){
  Assert-Secrets $j.secrets
  return $j
 }
+# Restore an owned host without deleting or overwriting anything. The four
+# permitted layouts account for crashes during both Apply and Rollback.
+# Same transition function exercised in Windows CI with synthetic files.
+function Restore-Layout([string]$h,[string]$st,[string]$bak,$oldMap,$newMap,
+                        [bool]$acl,[scriptblock]$guard,[string]$fault=''){
+ & $guard
+ $he=Test-Path -LiteralPath $h
+ $se=Test-Path -LiteralPath $st
+ $be=Test-Path -LiteralPath $bak
+ if($he -and $be -and -not $se){
+  Assert-HostTree $h $newMap $acl
+  Assert-HostTree $bak $oldMap $acl
+  & $guard
+  Move-Exact $h $st
+  if($fault -ceq 'after-first-rename'){throw 'CI_SYNTHETIC_CRASH'}
+ }elseif(-not $he -and $be -and $se){
+  Assert-HostTree $st $newMap $acl
+  Assert-HostTree $bak $oldMap $acl
+ }elseif($he -and -not $be -and $se){
+  Assert-HostTree $h $oldMap $acl
+  Assert-HostTree $st $newMap $acl
+  & $guard
+  return 'ALREADY_RESTORED'
+ }else{Stop-Unsafe 'RESTORE_UNRECOGNIZED_LAYOUT'}
+ & $guard
+ Move-Exact $bak $h
+ if($fault -ceq 'after-second-rename'){throw 'CI_SYNTHETIC_CRASH'}
+ Assert-HostTree $h $oldMap $acl
+ Assert-HostTree $st $newMap $acl
+ & $guard
+ return 'OLD_HOST_RESTORED'
+}
 function Invoke-Source {
  Assert-HostMachine
  $old=$null;$new=$null
