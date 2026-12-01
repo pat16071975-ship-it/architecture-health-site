@@ -67,7 +67,7 @@ class OfflineWorkbenchTests(unittest.TestCase):
                 page.goto(url, wait_until='domcontentloaded')
                 page.wait_for_function("document.getElementById('slideNav').children.length===30")
                 self.assertEqual(page.locator('#slideNav button').count(), 30)
-                self.assertEqual(page.locator('#slideInfo').inner_text().split(' · ')[0], '3 фото')
+                self.assertEqual(page.locator('#slideInfo').inner_text().split(' · ')[0], '4 фото')
                 page.locator('#demoButton').click()
                 page.wait_for_function("document.getElementById('assetCounter').textContent!=='0 загрузок'")
                 self.assertEqual(page.locator('#beforeDate').input_value(), '2026-01-15')
