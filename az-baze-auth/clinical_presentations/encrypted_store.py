@@ -172,13 +172,23 @@ VERSION_COLUMNS = ("v.id,v.scope_key,v.case_id,v.version,v.before_date,v.after_d
 
 def add_original(conn: sqlite3.Connection, ring: SecretKeyRing, *,
                  case_id, scope_key, actor_id, stage_id, slot_id,
-                 original: bytes, mime_type: str) -> tuple[str, int]:
-    """Append a revision with authenticated encrypted bytes, no plaintext BLOB."""
+                 original: bytes, mime_type: str,
+                 local_antivirus_scan=None) -> tuple[str, int]:
+    """Append encrypted revision, fail closed without a local AV verdict.
+
+    The scanner must be an approved on-premises validator, never a remote
+    model, external messaging service or user-controlled boolean. This source
+    stage does not select or install an antivirus provider.
+    """
     case_store._require(conn, case_id, scope_key, actor_id, "edit")
     allowed = {r["id"] for r in _load_protocol() if not r["allow_video"]}
     if slot_id not in allowed:
         raise ValueError("Only known photographic plans are supported")
     case_store._check_image(original, mime_type)
+    if not callable(local_antivirus_scan):
+        raise RuntimeError("Approved local antivirus scanner is required")
+    if local_antivirus_scan(original, mime_type) is not True:
+        raise PermissionError("Clinical image rejected by local antivirus scanner")
     with case_store._write(conn):
         case_store._require(conn, case_id, scope_key, actor_id, "edit")
         stage = conn.execute(
