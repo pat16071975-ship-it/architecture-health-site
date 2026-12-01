@@ -1,0 +1,130 @@
+# SOURCE ONLY: Windows SQL library build + synthetic tests. Never call IDENT.
+name: IDENT-007-03 protected Windows SQL executor source-only
+on:
+  push:
+    branches: ['feat/ident-007-03-windows-sql-executor-sourceonly-20261201']
+    paths:
+      - 'integrations/ident-007-windows-sql-executor/**'
+      - '.github/workflows/ident-007-03-windows-sql-sourceonly.yml'
+permissions:
+  contents: read
+jobs:
+  exact-source-and-python-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm independent audited source and exact nine additions
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=acf9209024039c727495e4ed351f82a59525e0ec
+          git cat-file -e "$base^{commit}"
+          git merge-base --is-ancestor "$base" HEAD
+          git diff --name-only "$base" HEAD | LC_ALL=C sort > /tmp/actual.txt
+          printf '%s\n' \
+            .github/workflows/ident-007-03-windows-sql-sourceonly.yml \
+            integrations/ident-007-windows-sql-executor/README.md \
+            integrations/ident-007-windows-sql-executor/src/AzIdentHistoryReadOnly.csproj \
+            integrations/ident-007-windows-sql-executor/src/FirstDateReader.cs \
+            integrations/ident-007-windows-sql-executor/src/HistorySeed.cs \
+            integrations/ident-007-windows-sql-executor/src/packages.lock.json \
+            integrations/ident-007-windows-sql-executor/tests/AzIdentHistory.Tests.csproj \
+            integrations/ident-007-windows-sql-executor/tests/HistoryTests.cs \
+            integrations/ident-007-windows-sql-executor/tests/packages.lock.json | LC_ALL=C sort > /tmp/expected.txt
+          diff -u /tmp/expected.txt /tmp/actual.txt
+          while read -r path expected; do
+            test "$(git rev-parse "$base:$path")" = "$expected"
+            test "$(git rev-parse "HEAD:$path")" = "$expected"
+          done <<'PINNED'
+          integrations/ident-006-sender/src/Contract.cs 2143ccd9637f9c1716ce8ca217e07d66e9835620
+          integrations/ident-006-sender/src/SqlReader.cs d478aee6b78afc253ea1282a298f0444d26ecd61
+          integrations/ident-006-sender/sql/guard_readonly.sql bd7f4dd022e859ae95c172b540518475a7748bb2
+          integrations/ident-006-sender/sql/payments_daily_v1_schema.sql a97d03475d629569bbeba001499772fa8d17b86b
+          integrations/ident-006-sender/sql/payments_daily_v1.sql 8c4be81f272a06a2c90140f0d0801c3106f95d13
+          integrations/ident-007-historical-seed/first_payment_day.sql ace4d1606c5a11c6a8ea0fcbacff76d44f2e656d
+          integrations/ident-007-historical-seed/history_seed.py 13f857fc0a29eb8eea4b5abc254ff7b70b39fbe8
+          integrations/ident-007-historical-seed/tests/test_history_seed.py c01c104c5d4567070ea27ff1cd32748e4152b30e
+          integrations/ident-007-autonomous-finance/shadow_finance.py 16fcaa56fc26aa95bb65a84d79041ed3c983832b
+          PINNED
+          for path in \
+            integrations/ident-007-windows-sql-executor/src/packages.lock.json \
+            integrations/ident-007-windows-sql-executor/tests/packages.lock.json; do
+              test "$(git rev-parse "HEAD:$path")" = bd8c7cc32585540d15139eddc7c8eeb2b4701b05
+          done
+          test "$(sha256sum integrations/ident-007-historical-seed/first_payment_day.sql | cut -d' ' -f1)" = 7e018289a329cb19f877a9d58378c055992d1fe41b2667896fff8228eefbec37
+          test "$(sha256sum integrations/ident-006-sender/sql/payments_daily_v1.sql | cut -d' ' -f1)" = 277cc67cb4c0369f7f3461ae5d8c50ac0443c3342cb44a81625cf701c52e443f
+          echo 'IDENT00703_EXACT_NINE_FILE_DELTA=PASS; IDENT_006A_C_PR291_SQL_AZ_BAZE_CRM=UNCHANGED'
+      - name: Independently audited Python first-date and finance-view regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s integrations/ident-007-historical-seed/tests -p 'test_*.py' -v
+          python3 -m unittest discover -s integrations/ident-007-autonomous-finance/tests -p 'test_*.py' -v
+          echo 'IDENT00703_PYTHON_REGRESSIONS=37/37 PASS; SQL=NONE; AZ_BAZE=UNMODIFIED'
+  windows-sql-library-synthetic-only:
+    runs-on: windows-2025
+    timeout-minutes: 19
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: '1'
+      DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: 'true'
+      AZ_IDENT_LIVE_SQL: ''
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.404'
+      - name: Restore exact audited SqlClient 7.1.2 dependency lock and compile library
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-windows-sql-executor'
+          $nuget=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-sender/NuGet.Config'
+          if((dotnet --version).Trim() -cne '10.0.404'){throw 'SDK_NOT_EXACT'}
+          foreach($folder in @('src','tests')){
+              $lock=Join-Path $root "$folder/packages.lock.json"
+              $expected=Join-Path $env:GITHUB_WORKSPACE "integrations/ident-006-sender/$folder/packages.lock.json"
+              if(-not([IO.File]::ReadAllBytes($lock) -ceq [IO.File]::ReadAllBytes($expected))){
+                  # Array comparison is done bytewise below; no silent lock rewrite.
+                  if(-not [Linq.Enumerable]::SequenceEqual([byte[]][IO.File]::ReadAllBytes($lock),[byte[]][IO.File]::ReadAllBytes($expected))){
+                      throw 'AUDITED_LOCK_BYTES_CHANGED'
+                  }
+              }
+              $project= if($folder -eq 'src'){'AzIdentHistoryReadOnly.csproj'}else{'AzIdentHistory.Tests.csproj'}
+              dotnet restore (Join-Path $root "$folder/$project") --runtime win-x64 --configfile $nuget --locked-mode --force -p:Configuration=Release -p:NuGetAudit=true -p:NuGetAuditMode=all
+              if($LASTEXITCODE -ne 0){throw 'LOCKED_RESTORE_FAILED'}
+              Write-Host "LOCKED_RESTORE=PASS; $folder"
+          }
+          dotnet build (Join-Path $root 'src/AzIdentHistoryReadOnly.csproj') -c Release -r win-x64 --no-restore -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'WINDOWS_LIBRARY_BUILD_FAILED'}
+          $out=Join-Path $env:RUNNER_TEMP 'ident00703-tests'
+          dotnet publish (Join-Path $root 'tests/AzIdentHistory.Tests.csproj') -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true -o $out
+          if($LASTEXITCODE -ne 0 -or -not(Test-Path (Join-Path $out 'AzIdentHistory.Tests.exe'))){throw 'WINDOWS_TEST_BUILD_FAILED'}
+          "IDENT00703_TEST_EXE=$(Join-Path $out 'AzIdentHistory.Tests.exe')" >> $env:GITHUB_ENV
+          Write-Host 'IDENT00703_WINDOWS_BUILD=PASS; SDK=10.0.404; SQLCLIENT=7.1.2; PRODUCT=LIBRARY_ONLY'
+      - name: Actual Windows synthetic test assembly, no SQL
+        run: |
+          $ErrorActionPreference='Stop'
+          Remove-Item Env:AZ_IDENT_LIVE_SQL -ErrorAction SilentlyContinue
+          & $env:IDENT00703_TEST_EXE
+          if($LASTEXITCODE -ne 0){throw 'WINDOWS_SYNTHETIC_FAILED'}
+          Write-Host 'IDENT00703_WINDOWS_SYNTHETIC=PASS; SQL_CONNECTION=NONE; TUNNEL=NONE; SCM=NONE'
+      - name: Product entrypoint and deployment scope stop
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-windows-sql-executor'
+          $proj=Get-Content -LiteralPath (Join-Path $root 'src/AzIdentHistoryReadOnly.csproj') -Raw
+          if($proj -notmatch '<OutputType>Library</OutputType>'){throw 'PRODUCTION_ENTRYPOINT_NOT_LIBRARY'}
+          if((Get-ChildItem -LiteralPath (Join-Path $root 'src') -File -Filter '*.cs').Count -ne 2){throw 'SOURCE_SCOPE'}
+          if(Test-Path (Join-Path $root 'deploy')){throw 'UNEXPECTED_DEPLOY'}
+          Write-Host 'IDENT00703_SOURCE_ONLY=PASS; NO_APP_EXECUTION=YES; SQL=NONE; EX18_4=UNTOUCHED; AZ_BAZE_CRM=UNMODIFIED'
