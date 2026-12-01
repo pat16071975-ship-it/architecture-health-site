@@ -347,6 +347,133 @@ class AdministratorsTests(unittest.TestCase):
                         data={"csrf": "admin-test-csrf"}).status_code, 403)
                     self.assertEqual(self.snapshot(), snapshot)
 
+    def test_az_cp_281_acl_03_medium_fake_check_comment_or_string_fails_closed(self):
+        # Both tables have ALL canonical columns, FK and UNIQUE/PK indexes.
+        # Prior string-search check is fooled by a comment/quoted literal:
+        # only enforced SQLite CHECK semantics can distinguish these.
+        snapshot = self.snapshot()
+        exam_check = "CHECK(exam_type IN ('functional','before_after','timeline'))"
+        access_check = "CHECK(capability IN ('view','edit','export','manage'))"
+        alternatives = (
+            ("comment-case", "/* " + exam_check + " */",
+             ", " + access_check, "case"),
+            ("comment-access", ", " + exam_check,
+             "/* " + access_check + " */", "access"),
+            ("quoted-case", ', CHECK("' + exam_check + '" <> \'\')',
+             ", " + access_check, "case"),
+            ("quoted-access", ", " + exam_check,
+             ', CHECK("' + access_check + '" <> \'\')', "access"),
+        )
+        with sqlite3.connect(self.clinical_db_path) as canonical:
+            expected_columns = {
+                table: canonical.execute(
+                    f'PRAGMA table_info("{table}")'
+                ).fetchall()
+                for table in ("cp_cases", "cp_access")
+            }
+            expected_fk = canonical.execute(
+                'PRAGMA foreign_key_list("cp_access")'
+            ).fetchall()
+
+        for label, case_constraint, acl_constraint, weakened in alternatives:
+            with self.subTest(schema=label):
+                path = self.clinical_db_path.parent / (label + ".sqlite")
+                cases_ddl = f"""
+                    CREATE TABLE cp_cases (
+                        id TEXT PRIMARY KEY, scope_key TEXT NOT NULL,
+                        case_code TEXT NOT NULL, doctor_label TEXT NOT NULL,
+                        exam_type TEXT NOT NULL,
+                        description TEXT NOT NULL DEFAULT '',
+                        created_by INTEGER NOT NULL, created_at TEXT NOT NULL,
+                        UNIQUE(scope_key,case_code)
+                        {case_constraint}
+                    );
+                """
+                access_ddl = f"""
+                    CREATE TABLE cp_access (
+                        case_id TEXT NOT NULL REFERENCES cp_cases(id),
+                        actor_id INTEGER NOT NULL,
+                        capability TEXT NOT NULL,
+                        PRIMARY KEY(case_id,actor_id,capability)
+                        {acl_constraint}
+                    );
+                """
+                # Both fake definitions contain the previously trusted CHECK
+                # text, but one is inert (comment or string literal).
+                self.assertIn(exam_check, cases_ddl)
+                self.assertIn(access_check, access_ddl)
+                with sqlite3.connect(path) as private:
+                    private.executescript(cases_ddl + access_ddl)
+                    for table in ("cp_cases", "cp_access"):
+                        self.assertEqual(
+                            private.execute(
+                                f'PRAGMA table_info("{table}")'
+                            ).fetchall(), expected_columns[table],
+                        )
+                        unique = private.execute(
+                            f'PRAGMA index_list("{table}")'
+                        ).fetchall()
+                        self.assertTrue(any(row[2] == 1 for row in unique))
+                    self.assertEqual(private.execute(
+                        'PRAGMA foreign_key_list("cp_access")'
+                    ).fetchall(), expected_fk)
+                    self.assertIsNone(private.execute(
+                        "SELECT 1 FROM cp_access a JOIN cp_cases c "
+                        "ON c.id=a.case_id WHERE a.actor_id=? LIMIT 1",
+                        (3,),
+                    ).fetchone())
+
+                    # Demonstrate the supposed constraint is truly absent.
+                    private.execute(
+                        "INSERT INTO cp_cases("
+                        "id,scope_key,case_code,doctor_label,exam_type,"
+                        "created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+                        ("FAKE-CASE", "az-baze", "FAKE-CASE",
+                         "Synthetic clinician", "before_after", 1, "2026-01-01"),
+                    )
+                    if weakened == "case":
+                        private.execute(
+                            "INSERT INTO cp_cases("
+                            "id,scope_key,case_code,doctor_label,exam_type,"
+                            "created_by,created_at) VALUES(?,?,?,?,?,?,?)",
+                            ("INVALID-CASE", "az-baze", "INVALID-CASE",
+                             "Synthetic clinician", "__illegal_exam__", 1, "2026-01-01"),
+                        )
+                    else:
+                        private.execute(
+                            "INSERT INTO cp_access(case_id,actor_id,capability)"
+                            " VALUES(?,?,?)",
+                            ("FAKE-CASE", 888, "__illegal_capability__"),
+                        )
+                    private.commit()
+                with patch.dict(
+                    os.environ, {"AZBAZE_CLINICAL_CASE_DB": str(path)}
+                ):
+                    admin = self.client(2)
+                    url = "/admin/users/3"
+                    self.assertEqual(admin.get(url + "/edit").status_code, 403)
+                    self.assertEqual(admin.post(url + "/edit", data={
+                        "csrf": "admin-test-csrf",
+                        "full_name": "Взлом через ложный CHECK",
+                        "email": "intruder@example.test",
+                        "active": "1", "is_admin": "1",
+                    }).status_code, 403)
+                    reset = admin.post(
+                        url + "/reset-password",
+                        data={"csrf": "admin-test-csrf"},
+                    )
+                    self.assertEqual(reset.status_code, 403)
+                    self.assertNotIn("Временный пароль",
+                                     reset.get_data(as_text=True))
+                    self.assertEqual(self.snapshot(), snapshot)
+
+        # A true, complete case ACL source with zero grants still allows the
+        # preexisting non-clinical admin user-edit workflow.
+        self.assertEqual(
+            self.client(2).get("/admin/users/3/edit").status_code, 200
+        )
+        self.assertEqual(self.snapshot(), snapshot)
+
     def test_az_cp_281_acl_02_medium_readable_incomplete_schema_fails_closed(self):
         # Both DBs are readable, and the old JOIN query succeeds with no rows;
         # that must NOT be interpreted as authoritative absence of case access.
