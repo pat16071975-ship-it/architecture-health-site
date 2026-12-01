@@ -39,6 +39,7 @@ jobs:
           $text=[IO.File]::ReadAllText($script)
           foreach($pin in @(
            '324605599df47f2966545314e55eb7dd20e77eda6ab2066a009b4f8b24a60718',
+           '2a3c7ebed4e9184d8b4716e6afb17037129a5d91e8be5f7a15f4e45fc0428d08',
            'b317a435b1b273c40999ef23e168c73a232ece844a0aef8b557292f63a122dd9',
            'd907d4c4ae2e8712435a1bee9244747caf803526e8b947fa934c1c780dee38a4',
            '2812e0c020b84a81c1dd6604f85a21de8e477b9b',
@@ -89,7 +90,7 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'WINPS51_SYNTHETIC_FAILED'}
           & pwsh -NoProfile -NonInteractive -File $script -Mode CISynthetic
           if($LASTEXITCODE -ne 0){throw 'PWSH7_SYNTHETIC_FAILED'}
-          Write-Host 'HOST_DIAG_UPGRADE_SYNTHETIC=PASS; WINPS51=PASS; PWSH7=PASS; IDENT=NONE; SERVICE=NONE; SQL=NONE; TUNNEL=NONE'
+          Write-Host 'HOST_MCPPATH_UPGRADE_SYNTHETIC=PASS; WINPS51=PASS; PWSH7=PASS; IDENT=NONE; SERVICE=NONE; SQL=NONE; TUNNEL=NONE'
       - name: Byte-verify all four pinned ZIPs and host-only source delta
         run: |
           $ErrorActionPreference='Stop'
@@ -102,7 +103,7 @@ jobs:
           if($LASTEXITCODE -ne 0){throw 'WINPS51_PINNED_PACKAGE_FAILED'}
           & pwsh -NoProfile -NonInteractive -File $script -Mode CIPackage -OriginalPackage $originalZip -PreviousPackage $previousZip -OldPackage $oldZip -NewPackage $newZip
           if($LASTEXITCODE -ne 0){throw 'PWSH7_PINNED_PACKAGE_FAILED'}
-          Write-Host 'HOST_MCPPATH_RELEASE_GUARDS=PASS; PR280_RECEIPTS=PROTECTED; RELEASE=NOT_APPLIED; EX18_4=UNTOUCHED; MERGE_DEPLOY=NONE'
+          Write-Host 'HOST_MCPPATH_RELEASE_GUARDS=PASS; PR280_AND_PR283_RECEIPTS=PROTECTED; RELEASE=NOT_APPLIED; EX18_4=UNTOUCHED; MERGE_DEPLOY=NONE'
       - name: Seal source-only kit for review (no execution)
         run: |
           $ErrorActionPreference='Stop'
@@ -110,7 +111,7 @@ jobs:
           [IO.Directory]::CreateDirectory($stage) | Out-Null
           $script=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research/deploy/Upgrade-McpPathIdent006DHost.ps1'
           $newZip=Join-Path $env:RUNNER_TEMP 'ident006d-upgrade-ci-new/IDENT-006D-MCPPATH-2812e0c0-host-only-candidate.zip'
-          if((Get-FileHash $newZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne '2a3c7ebed4e9184d8b4716e6afb17037129a5d91e8be5f7a15f4e45fc0428d08'){throw 'CANDIDATE_PIN_CHANGED'}
+          if((Get-FileHash $newZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne '324605599df47f2966545314e55eb7dd20e77eda6ab2066a009b4f8b24a60718'){throw 'CANDIDATE_PIN_CHANGED'}
           Copy-Item -LiteralPath $script -Destination (Join-Path $stage 'Upgrade-McpPathIdent006DHost.ps1')
           Copy-Item -LiteralPath $newZip -Destination (Join-Path $stage 'IDENT-006D-MCPPATH-2812e0c0-host-only-candidate.zip')
           $scriptSha=(Get-FileHash (Join-Path $stage 'Upgrade-McpPathIdent006DHost.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
