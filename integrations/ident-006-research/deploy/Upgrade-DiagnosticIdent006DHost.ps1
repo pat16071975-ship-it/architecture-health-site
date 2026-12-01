@@ -5,6 +5,7 @@
 param(
  [ValidateSet('Preflight','Apply','Verify','Rollback','Recover','CISynthetic','CIPackage')]
  [string]$Mode='Preflight',
+ [string]$OriginalPackage,
  [string]$OldPackage,
  [string]$NewPackage,
  [string]$ApprovalPhrase
@@ -13,6 +14,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $oldZipSha='b317a435b1b273c40999ef23e168c73a232ece844a0aef8b557292f63a122dd9'
 $originalInstallZipSha='d907d4c4ae2e8712435a1bee9244747caf803526e8b947fa934c1c780dee38a4'
+$originalInstallCommit='9df97f2a83567d53a35cf9c5b4cfa1aa0004645d'
+$originalInstallTree='d80e4f5012b396261a01fbc5e2803299684abe70'
 $newZipSha='2a3c7ebed4e9184d8b4716e6afb17037129a5d91e8be5f7a15f4e45fc0428d08'
 $oldCommit='5493254e62eb8b709828d978640547ec61c240d2'
 $newCommit='508ee87720b95ff8cc5a82eb359e6f215f9c5ec9'
@@ -229,7 +232,7 @@ function Previous-ReceiptText($secretProof){
  }
  return (ConvertTo-Json -InputObject $record -Depth 7 -Compress)
 }
-function Assert-PreviousUpgrade([string]$rootDir,$secretProof,[bool]$checkAcl){
+function Assert-PreviousUpgrade([string]$rootDir,$secretProof,$originalHostMap,[bool]$checkAcl){
  $prevBackup=Join-Path $rootDir 'host-ident006d-upgrade-backup'
  $prevIntent=Join-Path $rootDir 'host-ident006d-upgrade-intent.json'
  $prevComplete=Join-Path $rootDir 'host-ident006d-upgrade-complete.json'
@@ -240,6 +243,9 @@ function Assert-PreviousUpgrade([string]$rootDir,$secretProof,[bool]$checkAcl){
  }
  Assert-PlainPath $prevBackup $true
  if($checkAcl){Assert-Acl $prevBackup $true}else{Assert-SyntheticPath $prevBackup}
+ # IDENT-283-02: prior PR280 backup must exactly match all original
+ # manifest paths, lengths and SHA256 hashes, never just directory ACL.
+ Assert-HostTree $prevBackup $originalHostMap $checkAcl
  $expected=Previous-ReceiptText $secretProof
  foreach($p in @($prevIntent,$prevComplete)){
   Assert-PlainPath $p $false
@@ -615,16 +621,18 @@ function Restore-Layout([string]$h,[string]$st,[string]$bak,$oldMap,$newMap,
 }
 function Invoke-Source {
  Assert-HostMachine
- $old=$null;$new=$null
+ $original=$null;$old=$null;$new=$null
  try{
+  $original=Get-Zip $OriginalPackage $originalInstallZipSha $originalInstallCommit $originalInstallTree
   $old=Get-Zip $OldPackage $oldZipSha $oldCommit $oldTree
   $new=Get-Zip $NewPackage $newZipSha $newCommit $newTree
   Assert-BundleDelta $old $new
   $oldMap=Host-Map $old
   $newMap=Host-Map $new
+  $originalHostMap=Host-Map $original
   Assert-Provisioned
   $previousSecrets=Secret-Snapshot
-  $null=Assert-PreviousUpgrade $app $previousSecrets $true
+  $null=Assert-PreviousUpgrade $app $previousSecrets $originalHostMap $true
   Assert-ServiceStopped
   if($Mode -in @('Preflight','Apply')){
    Assert-NewPathsAbsent
@@ -760,7 +768,7 @@ function Invoke-Source {
    Write-Host "HOST_UPGRADE_RECOVER=$status; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; SECRETS=UNCHANGED; SERVICE=STOPPED"
    return
   }
- }finally{Close-Zip $new;Close-Zip $old}
+ }finally{Close-Zip $new;Close-Zip $old;Close-Zip $original}
 }
 function Invoke-CISynthetic {
  if($env:GITHUB_ACTIONS -cne 'true' -or -not $env:RUNNER_TEMP -or
