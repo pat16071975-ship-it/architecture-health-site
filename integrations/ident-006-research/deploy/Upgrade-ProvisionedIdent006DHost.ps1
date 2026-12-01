@@ -444,55 +444,103 @@ function Invoke-Source {
    return
   }
   $j=Assert-Intent $old $new
+  $secretProof=$j.secrets
+  $realGuard={Assert-ServiceStopped; Assert-Secrets $secretProof}
   if($Mode -eq 'Verify'){
+   Assert-ReceiptPendingAbsent
+   if(Test-Path -LiteralPath $rollbackReceipt){Stop-Unsafe 'HOST_ALREADY_ROLLED_BACK'}
+   $final=Read-Record $complete
+   Assert-ReceiptPair $j $final
    if(Test-Path -LiteralPath $stage){Stop-Unsafe 'STAGE_CONFLICT'}
-   $null=Read-Record $complete
    Assert-HostTree $hostDir $newMap $true
    Assert-HostTree $backup $oldMap $true
-   Assert-Secrets $j.secrets
+   & $realGuard
    & (Join-Path $hostDir 'AzIdentResearchHost.exe') --verify-layout
    if($LASTEXITCODE -ne 0){Stop-Unsafe 'NEW_HOST_LAYOUT'}
-   Assert-ServiceStopped
-   Write-Host 'HOST_UPGRADE_VERIFY=PASS; OLD_HOST=RETAINED; SECRETS=UNCHANGED; SERVICE=STOPPED'
+   Write-Host 'HOST_UPGRADE_VERIFY=PASS; OLD_HOST=RETAINED; RECEIPTS=CONSISTENT; SECRETS=UNCHANGED; SERVICE=STOPPED'
    return
   }
-  if($Mode -eq 'Rollback' -or $Mode -eq 'Recover'){
-   $phrase=if($Mode -eq 'Rollback'){'AZ-IDENT-EX18-4-HOST-ROLLBACK-AUDITED'}else{'AZ-IDENT-EX18-4-HOST-RECOVER-AUDITED'}
-   if($ApprovalPhrase -cne $phrase){Stop-Unsafe 'RECOVERY_NOT_AUTHORIZED'}
-   if($Mode -eq 'Rollback'){
-    $final=Read-Record $complete
-    Assert-Secrets $final.secrets
-    if(Test-Path -LiteralPath $stage){Stop-Unsafe 'STAGE_CONFLICT'}
-    Assert-HostTree $hostDir $newMap $true
-    Assert-HostTree $backup $oldMap $true
-    Move-Exact $hostDir $stage
-   }else{
-    if(Test-Path -LiteralPath $complete){Stop-Unsafe 'COMMITTED_REQUIRES_ROLLBACK'}
-    if(-not (Test-Path -LiteralPath $backup)){
-     if(-not (Test-Path -LiteralPath $stage)){Stop-Unsafe 'RECOVERY_EVIDENCE_MISSING'}
-     Assert-HostTree $hostDir $oldMap $true
-     Assert-HostTree $stage $newMap $true
-     Assert-Secrets $j.secrets
-     Write-Host 'HOST_UPGRADE_PREPARED_ONLY=PASS; ORIGINAL_UNCHANGED=YES; STAGE_PRESERVED=YES'
-     return
-    }
-    Assert-HostTree $backup $oldMap $true
-    if(Test-Path -LiteralPath $stage){
-     if(Test-Path -LiteralPath $hostDir){Stop-Unsafe 'RECOVERY_CONFLICT'}
-     Assert-HostTree $stage $newMap $true
-    }else{
-     Assert-HostTree $hostDir $newMap $true
-     Move-Exact $hostDir $stage
-    }
-   }
-   Assert-ServiceStopped
-   Assert-Secrets $j.secrets
-   Move-Exact $backup $hostDir
-   Assert-HostTree $hostDir $oldMap $true
-   Assert-Secrets $j.secrets
+  if($Mode -eq 'Rollback'){
+   if($ApprovalPhrase -cne 'AZ-IDENT-EX18-4-HOST-ROLLBACK-AUDITED'){Stop-Unsafe 'ROLLBACK_NOT_AUTHORIZED'}
+   Assert-ReceiptPendingAbsent
+   if(Test-Path -LiteralPath $rollbackReceipt){Stop-Unsafe 'HOST_ALREADY_ROLLED_BACK'}
+   $final=Read-Record $complete
+   Assert-ReceiptPair $j $final
+   if(Test-Path -LiteralPath $stage){Stop-Unsafe 'STAGE_CONFLICT'}
+   $result=Restore-Layout $hostDir $stage $backup $oldMap $newMap $true $realGuard
+   if($result -cne 'OLD_HOST_RESTORED'){Stop-Unsafe 'ROLLBACK_NOT_PERFORMED'}
    & (Join-Path $hostDir 'AzIdentResearchHost.exe') --verify-layout
    if($LASTEXITCODE -ne 0){Stop-Unsafe 'RESTORED_HOST_LAYOUT'}
-   Write-Host 'HOST_UPGRADE_RESTORED=PASS; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; SECRETS=UNCHANGED; SERVICE=STOPPED'
+   Write-Record $rollbackReceipt $j
+   $rb=Read-Record $rollbackReceipt
+   Assert-ReceiptPair $j $rb
+   & $realGuard
+   Write-Host 'HOST_UPGRADE_ROLLBACK=PASS; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; RECEIPTS=CONSISTENT; SECRETS=UNCHANGED; SERVICE=STOPPED'
+   return
+  }
+  if($Mode -eq 'Recover'){
+   if($ApprovalPhrase -cne 'AZ-IDENT-EX18-4-HOST-RECOVER-AUDITED'){Stop-Unsafe 'RECOVERY_NOT_AUTHORIZED'}
+   if(Test-Path -LiteralPath ($intent+'.pending')){Stop-Unsafe 'UNFINALIZED_INTENT'}
+   $completion=Read-CompletionForRecovery $j
+   if(Test-Path -LiteralPath $rollbackReceipt){
+    $rb=Read-Record $rollbackReceipt
+    Assert-ReceiptPair $j $rb
+    if(Test-Path -LiteralPath $backup){Stop-Unsafe 'BACKUP_CONFLICT'}
+    Assert-HostTree $hostDir $oldMap $true
+    Assert-HostTree $stage $newMap $true
+    & $realGuard
+    Write-Host 'HOST_UPGRADE_RECOVER=ALREADY_RESTORED; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; SECRETS=UNCHANGED'
+    return
+   }
+   # Completed install must not be silently reversed by a recovery request.
+   if($completion.present -and -not $completion.corrupt -and
+      (Test-Path -LiteralPath $hostDir) -and (Test-Path -LiteralPath $backup) -and
+      -not (Test-Path -LiteralPath $stage)){Stop-Unsafe 'COMMITTED_REQUIRES_ROLLBACK'}
+   if(Test-Path -LiteralPath ($rollbackReceipt+'.pending')){
+    if((Test-Path -LiteralPath $backup) -or -not (Test-Path -LiteralPath $stage) -or
+       -not (Test-Path -LiteralPath $hostDir)){Stop-Unsafe 'ROLLBACK_RECEIPT_PENDING_CONFLICT'}
+    Assert-HostTree $hostDir $oldMap $true
+    Assert-HostTree $stage $newMap $true
+    & $realGuard
+    Promote-Pending $rollbackReceipt $j
+    $rb=Read-Record $rollbackReceipt
+    Assert-ReceiptPair $j $rb
+    Write-Host 'HOST_UPGRADE_RECOVER=ROLLED_BACK; PENDING_RECEIPT=ADOPTED; OLD_HOST=ACTIVE; NEW_HOST=RETAINED'
+    return
+   }
+   # Apply stopped before first rename: old host stays active and stage
+   # remains available for a separately approved follow-up.
+   if(-not $completion.present -and -not (Test-Path -LiteralPath $backup) -and
+      (Test-Path -LiteralPath $hostDir) -and (Test-Path -LiteralPath $stage)){
+    Assert-HostTree $hostDir $oldMap $true
+    Assert-HostTree $stage $newMap $true
+    & $realGuard
+    Write-Host 'HOST_UPGRADE_RECOVER=PREPARED_ONLY; OLD_HOST=ACTIVE; STAGE_PRESERVED=YES'
+    return
+   }
+   # Rollback crashed AFTER the second rename: no backup exists, old host
+   # is already active and the new candidate is preserved in stage.
+   if(-not (Test-Path -LiteralPath $backup) -and
+      (Test-Path -LiteralPath $hostDir) -and (Test-Path -LiteralPath $stage)){
+    Assert-HostTree $hostDir $oldMap $true
+    Assert-HostTree $stage $newMap $true
+    & $realGuard
+   }else{
+    $result=Restore-Layout $hostDir $stage $backup $oldMap $newMap $true $realGuard
+    if($result -cnotin @('OLD_HOST_RESTORED','ALREADY_RESTORED')){Stop-Unsafe 'RECOVER_NOT_RESTORED'}
+   }
+   & (Join-Path $hostDir 'AzIdentResearchHost.exe') --verify-layout
+   if($LASTEXITCODE -ne 0){Stop-Unsafe 'RESTORED_HOST_LAYOUT'}
+   Assert-HostTree $hostDir $oldMap $true
+   Assert-HostTree $stage $newMap $true
+   & $realGuard
+   if($completion.present){
+    Write-Record $rollbackReceipt $j
+    $rb=Read-Record $rollbackReceipt
+    Assert-ReceiptPair $j $rb
+   }
+   $status=if($completion.corrupt){'CORRUPT_COMPLETE_RETAINED'}elseif($completion.present){'ROLLBACK_RESUMED'}else{'INCOMPLETE_APPLY_RESTORED'}
+   Write-Host "HOST_UPGRADE_RECOVER=$status; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; SECRETS=UNCHANGED; SERVICE=STOPPED"
    return
   }
  }finally{Close-Zip $new;Close-Zip $old}
