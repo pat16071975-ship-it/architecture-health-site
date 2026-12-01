@@ -55,9 +55,28 @@ class TestShadow(unittest.TestCase):
                 (1, first, date(2026, 10, 31)),
                 (2, date(2026, 10, 30), terminal),
             ):
+                rows = []
+                d = lo
+                while d < hi:
+                    rows.append({
+                        "date": d.isoformat(), "records_count": 2, "paying_patients": 1,
+                        "positive_amount": "1.25", "negative_amount": "-0.25",
+                        "net_amount": "1.00"
+                    })
+                    d += timedelta(days=1)
                 p = json.dumps({
-                    "query_sha256": f.QUERY_SHA256, "dataset": f.DATASET,
-                    "date_from": lo.isoformat(),
+                    "contract_version": 1, "dataset": f.DATASET,
+                    "scope": "whole_source_database",
+                    "source_id": SRC, "stream_id": STREAM,
+                    "batch_id": f"{seq:08d}-1111-4111-8111-111111111111",
+                    "sequence": seq, "source_timezone": ZONE,
+                    "date_from": lo.isoformat(), "date_to_exclusive": hi.isoformat(),
+                    "query_started_at": "2026-11-03T10:00:00.000000Z",
+                    "observed_at": "2026-11-03T10:01:00.000000Z",
+                    "coverage": "full_query_window_as_observed",
+                    "query_sha256": f.QUERY_SHA256,
+                    "schema": {"payment_precision": 18, "payment_scale": 2},
+                    "rows": rows,
                 }, separators=(",", ":")).encode()
                 c.execute("INSERT INTO batches VALUES(?,?,?,?,?,?,?,?,?,?)", (
                     seq, f"{seq:08d}-1111-4111-8111-111111111111", sha256(p).hexdigest(),
@@ -180,6 +199,73 @@ class TestShadow(unittest.TestCase):
             c.execute("UPDATE batches SET payload_sha256=? WHERE sequence=1", (sha256(p).hexdigest(),))
             c.execute("UPDATE batches SET sequence=3 WHERE sequence=2")
         self.reject("BATCH_SEQUENCE_INCOMPLETE",self.report)
+
+    def test_corrupted_second_packet_rejected_even_for_first_day_query(self):
+        before = sha256(self.db.read_bytes()).hexdigest()
+        with sqlite3.connect(self.db) as c:
+            p = c.execute("SELECT payload FROM batches WHERE sequence=2").fetchone()[0]
+            c.execute("UPDATE batches SET payload=? WHERE sequence=2", (p + b" ",))
+        changed = sha256(self.db.read_bytes()).hexdigest()
+        self.assertNotEqual(before, changed)
+        self.reject("PACKET_HASH_MISMATCH",
+                    lambda:self.report("2026-10-01", "2026-10-02"))
+        self.assertEqual(sha256(self.db.read_bytes()).hexdigest(),changed)
+
+    def test_balanced_daily_money_tamper_detected_against_packet(self):
+        with sqlite3.connect(self.db) as c:
+            c.execute("""UPDATE daily
+                SET positive_amount='2.25',negative_amount='-0.25',net_amount='2.00'
+                WHERE date='2026-10-10'""")
+        before = sha256(self.db.read_bytes()).hexdigest()
+        self.reject("DAILY_PROJECTION_MISMATCH",
+                    lambda:self.report("2026-10-10", "2026-10-11"))
+        self.assertEqual(sha256(self.db.read_bytes()).hexdigest(),before)
+
+    def test_projection_sequence_tamper_detected_even_if_sums_unchanged(self):
+        with sqlite3.connect(self.db) as c:
+            c.execute("UPDATE daily SET sequence=1 WHERE date='2026-10-31'")
+        before = sha256(self.db.read_bytes()).hexdigest()
+        self.reject("DAILY_PROJECTION_MISMATCH",self.report)
+        self.assertEqual(sha256(self.db.read_bytes()).hexdigest(),before)
+
+    def test_valid_but_changed_second_packet_and_updated_digest_rejected(self):
+        with sqlite3.connect(self.db) as c:
+            raw = c.execute("SELECT payload FROM batches WHERE sequence=2").fetchone()[0]
+            packet = json.loads(raw)
+            row = packet["rows"][0]
+            row["positive_amount"], row["negative_amount"], row["net_amount"] = (
+                "2.25", "-0.25", "2.00"
+            )
+            changed = json.dumps(packet,separators=(",",":")).encode()
+            c.execute("UPDATE batches SET payload=?,payload_sha256=? WHERE sequence=2",
+                      (changed,sha256(changed).hexdigest()))
+        before = sha256(self.db.read_bytes()).hexdigest()
+        self.reject("DAILY_PROJECTION_MISMATCH",
+                    lambda:self.report("2026-10-01","2026-10-02"))
+        self.assertEqual(sha256(self.db.read_bytes()).hexdigest(),before)
+
+    def test_second_packet_metadata_mismatch_stops(self):
+        with sqlite3.connect(self.db) as c:
+            c.execute("UPDATE batches SET date_from='2026-10-29' WHERE sequence=2")
+        self.reject("PACKET_METADATA_MISMATCH",self.report)
+
+    def test_duplicate_json_keys_in_second_packet_fail_even_if_hash_updated(self):
+        with sqlite3.connect(self.db) as c:
+            raw = c.execute("SELECT payload FROM batches WHERE sequence=2").fetchone()[0]
+            changed = b'{"sequence":2,' + raw[1:]
+            c.execute("UPDATE batches SET payload=?,payload_sha256=? WHERE sequence=2",
+                      (changed,sha256(changed).hexdigest()))
+        self.reject("PACKET_DUPLICATE_KEY",self.report)
+
+    def test_wrong_batch_payload_sequence_rejected_even_if_digest_recomputed(self):
+        with sqlite3.connect(self.db) as c:
+            raw = c.execute("SELECT payload FROM batches WHERE sequence=2").fetchone()[0]
+            packet = json.loads(raw)
+            packet["sequence"] = 3
+            changed = json.dumps(packet,separators=(",",":")).encode()
+            c.execute("UPDATE batches SET payload=?,payload_sha256=? WHERE sequence=2",
+                      (changed,sha256(changed).hexdigest()))
+        self.reject("PACKET_METADATA_MISMATCH",self.report)
 
     def test_history_planner_no_gaps_or_infinite_loop(self):
         windows = f.plan_history("2024-02-29","2026-11-03")
