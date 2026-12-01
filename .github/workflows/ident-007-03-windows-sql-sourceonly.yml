@@ -95,14 +95,6 @@ jobs:
           & (Join-Path $out 'AzIdent00703.WindowsTests.exe')
           if($LASTEXITCODE -ne 0){throw 'SYNTHETIC_FAILED'}
           Write-Host 'IDENT00703_WINDOWS_SYNTHETIC=PASS; IDENT=UNTOUCHED; SQL=NONE; SERVICE=NONE'
-      - name: Independently audited seed and finance Python regression
-        run: |
-          $ErrorActionPreference='Stop'
-          python -m unittest discover -s integrations/ident-007-historical-seed/tests -p 'test_*.py' -v
-          if($LASTEXITCODE -ne 0){throw 'SEED_REGRESSION'}
-          python -m unittest discover -s integrations/ident-007-autonomous-finance/tests -p 'test_*.py' -v
-          if($LASTEXITCODE -ne 0){throw 'FINANCE_REGRESSION'}
-          Write-Host 'IDENT00702_AND_IDENT00701_REGRESSION=PASS; REAL_SQL=NONE'
       - name: Source-only STOP
         run: |
           $ErrorActionPreference='Stop'
@@ -110,3 +102,20 @@ jobs:
           if(Test-Path (Join-Path $root 'data')){throw 'DATA_SHOULD_NOT_EXIST'}
           if(Test-Path (Join-Path $root '.env')){throw 'SECRETS_SHOULD_NOT_EXIST'}
           Write-Host 'IDENT00703_SOURCE_ONLY=PASS; NO_DEPLOY=YES; NO_SERVICE=YES; NO_REAL_IDENT=YES'
+
+  independent-seed-finance-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exact source-only predecessor Python regressions
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s integrations/ident-007-historical-seed/tests -p 'test_*.py' -v
+          echo 'IDENT00702_SEED_REGRESSION=PASS; IDENT=UNTOUCHED'
+          python3 -m unittest discover -s integrations/ident-007-autonomous-finance/tests -p 'test_*.py' -v
+          echo 'IDENT00701_SHADOW_REGRESSION=PASS; AZ_BAZE=UNMODIFIED'
+          echo 'IDENT00703_REGRESSION_SOURCE_ONLY=PASS; LIVE_SQL=NONE; SERVICE=NONE; OPENAI_TUNNEL=NONE'
