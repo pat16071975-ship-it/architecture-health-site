@@ -93,7 +93,7 @@ class TestShadow(unittest.TestCase):
         self.assertEqual(r["batch_count"], 2)
         self.assertEqual(r["source_first_day"], "2026-10-01")
         self.assertEqual(r["source_covered_to_exclusive"], "2026-11-03")
-        self.assertTrue(r["earliest_source_day_verified_externally"])
+        self.assertTrue(r["earliest_source_day_matches_supplied_anchor"])
         self.assertEqual(r["mode"], "shadow_only")
         self.assertEqual(r["independent_source_reconciliation"], "not_performed")
         self.assertNotIn("unique_patients",r)
@@ -103,7 +103,7 @@ class TestShadow(unittest.TestCase):
     def test_subset_and_all_history_absence_flag(self):
         subset = self.report("2026-10-31","2026-11-02")
         self.assertEqual(subset["net_amount"], "2.00")
-        self.assertFalse(subset["earliest_source_day_verified_externally"])
+        self.assertFalse(subset["earliest_source_day_matches_supplied_anchor"])
         self.assertEqual(subset["coverage"], "complete_for_requested_period_in_shadow")
 
     def test_independent_reconciliation_never_edits(self):
