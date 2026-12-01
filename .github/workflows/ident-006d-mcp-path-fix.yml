@@ -27,14 +27,14 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $base='508ee87720b95ff8cc5a82eb359e6f215f9c5ec9'
-          $host='integrations/ident-006-research/service-host/Program.cs'
+          $hostPath='integrations/ident-006-research/service-host/Program.cs'
           $ci='.github/workflows/ident-006d-mcp-path-fix.yml'
           $changed=@(git diff --name-only $base HEAD)
           if($LASTEXITCODE -ne 0 -or $changed.Count -ne 2){throw 'UNEXPECTED_CHANGE_COUNT'}
-          foreach($file in $changed){if($file -cnotin @($host,$ci)){throw 'UNRELATED_CHANGE'}}
-          if((git rev-parse "$($base):$host").Trim() -cne 'd8bdea57ca0096c1e73ee6966cad90a5823f3edb'){throw 'AUDITED_HOST_BASELINE_CHANGED'}
+          foreach($file in $changed){if($file -cnotin @($hostPath,$ci)){throw 'UNRELATED_CHANGE'}}
+          if((git rev-parse "$($base):$hostPath").Trim() -cne 'd8bdea57ca0096c1e73ee6966cad90a5823f3edb'){throw 'AUDITED_HOST_BASELINE_CHANGED'}
           if((git rev-parse 'HEAD:integrations/ident-006-research/service-host/packages.lock.json').Trim() -cne '83dc7a37ca20111bfaf1f7403a33a613b6e8b15f'){throw 'DEPENDENCY_LOCK_CHANGED'}
-          $text=[IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE $host))
+          $text=[IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE $hostPath))
           if(-not $text.Contains("BridgeStdioCommand(BridgeExe)") -or
              -not $text.Contains("executable.Replace(") -or
              $text.Contains('RedirectStandardError') -or
@@ -59,7 +59,7 @@ jobs:
           if($LASTEXITCODE -ne 0 -or ($output -join ' ') -cnotmatch 'IDENT_HOST_SELF_TEST=44/44 PASS'){throw 'MCP_PATH_SELF_TEST'}
           Write-Host ($output -join ' ')
           Write-Host 'HOST_MCP_PATH_FORMAT=PASS; 44_OF_44=PASS; AUTH_SECRET=NONE; NO_REAL_EXECUTION=YES'
-      - name: Pin official tunnel-client v0.0.21 from its signed-release archive digest
+      - name: Pin official tunnel-client v0.0.21 using the SHA256-pinned official release archive
         run: |
           $ErrorActionPreference='Stop'
           $url='https://github.com/openai/tunnel-client/releases/download/v0.0.21/tunnel-client-v0.0.21-windows-amd64.zip'
