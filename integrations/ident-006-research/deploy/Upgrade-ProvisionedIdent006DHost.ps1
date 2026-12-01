@@ -305,22 +305,29 @@ function Assert-ReceiptPair($source,$other){
  $b=Receipt-Text $other.secrets
  if($a -cne $b){Stop-Unsafe 'INCONSISTENT_RECEIPTS'}
 }
-function Read-CompletionForRecovery($source){
- if(-not (Test-Path -LiteralPath $complete)){return @{present=$false;corrupt=$false}}
- Assert-PlainPath $complete $false
- Assert-Acl $complete $false
+function Classify-CompletionText([string]$raw,$source){
  try{
-  $c=Read-Record $complete
+  $c=Parse-Receipt $raw
   Assert-ReceiptPair $source $c
   return @{present=$true;corrupt=$false}
  }catch{
-  # A physically truncated/unparseable completion record may be ignored ONLY
-  # under separately approved Recover, with pinned host + backup + DPAPI proof.
-  # A well-formed conflicting or noncanonical record remains a hard STOP.
+  # Only syntactically corrupt or truncated completion receipts may be
+  # retained while explicitly authorized Recover validates both host trees.
+  # Valid conflicting receipts, duplicate keys and tampering are hard STOP.
   if($_.Exception.Message -cne 'STOP_RECEIPT_PARSE' -and
      $_.Exception.Message -cne 'STOP_RECEIPT_FORMAT'){throw}
   return @{present=$true;corrupt=$true}
  }
+}
+function Read-CompletionForRecovery($source){
+ if(-not (Test-Path -LiteralPath $complete)){return @{present=$false;corrupt=$false}}
+ Assert-PlainPath $complete $false
+ Assert-Acl $complete $false
+ $bytes=[IO.File]::ReadAllBytes($complete)
+ if($bytes.Length -gt 4096){Stop-Unsafe 'RECEIPT_OVERSIZE'}
+ try{$raw=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)}
+ catch{Stop-Unsafe 'RECEIPT_ENCODING'}
+ return (Classify-CompletionText $raw $source)
 }
 function Assert-ReceiptPendingAbsent {
  foreach($p in @(($intent+'.pending'),($complete+'.pending'),($rollbackReceipt+'.pending'))){
