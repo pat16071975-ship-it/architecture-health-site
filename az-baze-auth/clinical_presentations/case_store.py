@@ -226,7 +226,7 @@ def add_photo(conn, *, case_id, scope_key, actor_id, stage_id, slot_id, original
 def get_timeline(conn, *, case_id, scope_key, actor_id):
     _require(conn, case_id, scope_key, actor_id, "view")
     return conn.execute(
-        "SELECT s.stage_date,m.slot_id,m.revision,m.mime_type,m.sha256 "
+        "SELECT s.stage_date,s.id,m.slot_id,m.revision,m.mime_type,m.sha256 "
         "FROM cp_stages s LEFT JOIN cp_media m ON m.stage_id=s.id "
         "WHERE s.case_id=? ORDER BY s.stage_date,m.slot_id,m.revision",
         (case_id,),
