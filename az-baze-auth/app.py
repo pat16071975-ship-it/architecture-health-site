@@ -758,7 +758,7 @@ def _verify_clinical_acl_schema(source):
         ).fetchall()
         if len(rows) != 1 or not isinstance(rows[0][0], str):
             abort(403)
-        schema[table] = re.sub(r"\\s+", "", rows[0][0]).lower()
+        schema[table] = re.sub(r"\s+", "", rows[0][0]).lower()
         columns = source.execute(f'PRAGMA table_info("{table}")').fetchall()
         observed = tuple(
             (row[1], str(row[2]).upper(), row[3], row[4], row[5])
