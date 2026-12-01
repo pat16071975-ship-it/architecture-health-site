@@ -758,7 +758,7 @@ def _verify_clinical_acl_schema(source):
         ).fetchall()
         if len(rows) != 1 or not isinstance(rows[0][0], str):
             abort(403)
-        schema[table] = re.sub(r"\s+", "", rows[0][0]).lower()
+        schema[table] = rows[0][0]
         columns = source.execute(f'PRAGMA table_info("{table}")').fetchall()
         observed = tuple(
             (row[1], str(row[2]).upper(), row[3], row[4], row[5])
@@ -767,11 +767,8 @@ def _verify_clinical_acl_schema(source):
         if observed != definition:
             abort(403)
 
-    # These are integrity constraints, not just column names and a readable JOIN.
-    if "check(exam_typein('functional','before_after','timeline'))" not in schema["cp_cases"]:
-        abort(403)
-    if "check(capabilityin('view','edit','export','manage'))" not in schema["cp_access"]:
-        abort(403)
+    # A textual CHECK occurrence can be a SQL comment or string literal.
+    # Structural checks below must be followed by actual CHECK enforcement.
     foreign = source.execute('PRAGMA foreign_key_list("cp_access")').fetchall()
     if len(foreign) != 1 or (
         foreign[0][2], foreign[0][3], foreign[0][4]
@@ -794,6 +791,58 @@ def _verify_clinical_acl_schema(source):
         abort(403)
     if not has_unique_columns("cp_access", ("case_id", "actor_id", "capability")):
         abort(403)
+
+    # Recreate only the two observed CREATE TABLE statements in a disposable
+    # IN-MEMORY SQLite database. Never insert into the read-only clinical DB.
+    # SQLite must enforce each enum on a real INSERT, not merely display a
+    # CHECK-looking comment, quoted literal, or always-true expression.
+    probe = sqlite3.connect(":memory:")
+    try:
+        probe.execute("PRAGMA foreign_keys=ON")
+        probe.execute("PRAGMA ignore_check_constraints=OFF")
+        for table in ("cp_cases", "cp_access"):
+            # sqlite3.execute accepts exactly one statement, not a script.
+            probe.execute(schema[table])
+
+        case_insert = (
+            "INSERT INTO cp_cases("
+            "id,scope_key,case_code,doctor_label,exam_type,created_by,created_at"
+            ") VALUES(?,?,?,?,?,?,?)"
+        )
+        for index, exam in enumerate(("functional", "before_after", "timeline")):
+            probe.execute(case_insert, (
+                f"schema-check-case-{index}", "test-scope",
+                f"schema-check-code-{index}", "Synthetic doctor",
+                exam, 1, "2026-01-01",
+            ))
+
+        acl_insert = (
+            "INSERT INTO cp_access(case_id,actor_id,capability) VALUES(?,?,?)"
+        )
+        for index, capability in enumerate(("view", "edit", "export", "manage")):
+            probe.execute(acl_insert, ("schema-check-case-0", index + 10, capability))
+
+        def rejects_invalid_with_check(query, parameters):
+            try:
+                probe.execute(query, parameters)
+            except sqlite3.IntegrityError as error:
+                return "check constraint failed" in str(error).lower()
+            return False
+
+        if not rejects_invalid_with_check(case_insert, (
+            "schema-check-invalid", "test-scope", "schema-check-invalid",
+            "Synthetic doctor", "__invalid_exam_type__", 1, "2026-01-01",
+        )):
+            abort(403)
+        if not rejects_invalid_with_check(acl_insert, (
+            "schema-check-case-0", 99, "__invalid_capability__",
+        )):
+            abort(403)
+    except sqlite3.Error:
+        # Cannot prove mandatory CHECK semantics: protected account.
+        abort(403)
+    finally:
+        probe.close()
 
 
 def has_protected_clinical_case_access(user_id):
