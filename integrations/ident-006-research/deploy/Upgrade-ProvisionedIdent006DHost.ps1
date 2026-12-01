@@ -151,7 +151,7 @@ function Assert-Acl([string]$p,[bool]$directory){
      $ace.InheritanceFlags -ne $inherit -or
      $ace.PropagationFlags -ne [Security.AccessControl.PropagationFlags]::None -or
      [int]$ace.FileSystemRights -ne $expected[$sid]){Stop-Unsafe 'ACL_RIGHTS'}
-  $expected.Remove($sid)
+  $null=$expected.Remove($sid)
  }
  if($expected.Count){Stop-Unsafe 'ACL_MISSING'}
 }
