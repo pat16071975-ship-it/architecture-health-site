@@ -161,7 +161,7 @@ class ClinicalJPEGFoundationTests(unittest.TestCase):
 
     def test_slot_map_is_seed_not_unverified_30_slide_claim(self):
         cfg = json.loads((HERE / "seed_protocol.json").read_text(encoding="utf-8"))
-        self.assertEqual(cfg["status"], "SEED_ONLY_PENDING_EXACT_30_SLIDE_MAP")
+        self.assertEqual(cfg["status"], "SEED_ONLY_PENDING_SLOT_TO_SLIDE_MATCH")
         self.assertTrue(len(cfg["slots"]) >= 20)
         self.assertTrue(all(slot["slide_number"] is None for slot in cfg["slots"]))
         self.assertEqual(len({slot["id"] for slot in cfg["slots"]}), len(cfg["slots"]))
