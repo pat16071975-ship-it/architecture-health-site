@@ -66,4 +66,5 @@ def build_source_only_adapter(*, existing_auth_db, open_private_case_db, font_pa
         open_database=open_private_case_db,
         font_paths=font_paths,
         can_create_case=can_create,
+        case_access_auth_db=existing_auth_db,
     )
