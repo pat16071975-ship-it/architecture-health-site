@@ -19,7 +19,7 @@ import sqlite3
 import zipfile
 
 from flask import (
-    Blueprint, abort, g, redirect, render_template, request, send_file,
+    Blueprint, abort, current_app, g, redirect, render_template, request, send_file,
     session, url_for,
 )
 from werkzeug.exceptions import HTTPException
@@ -369,7 +369,7 @@ def make_secure_blueprint(
             date_a=request.form.get("date_a", ""),
             date_b=request.form.get("date_b", ""),
             regular_font=regular, bold_font=bold,
-            test_font=_synthetic_test_fonts,
+            test_font=(_synthetic_test_fonts and current_app.testing),
         )
         return redirect(
             url_for(".download", case_id=case_id, version_id=version.version_id),
