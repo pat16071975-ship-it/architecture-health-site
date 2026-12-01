@@ -725,6 +725,48 @@ def is_owner(user):
     return bool(user and OWNER_EMAIL and str(user["email"]).strip().lower() == OWNER_EMAIL)
 
 
+def _schema_has_active_enum_check(ddl, column, permitted):
+    """Match the canonical CHECK expression as SQL tokens, never as raw text.
+
+    SQL comments, quoted identifiers and string literals are indivisible
+    tokens. They cannot masquerade as an executable CHECK declaration.
+    Runtime SQLite enforcement is independently verified below.
+    """
+    token_pattern = re.compile(
+        r"(?P<space>\s+)"
+        r"|(?P<comment>--[^\n]*|/\*[\s\S]*?\*/)"
+        r"|(?P<string>'(?:''|[^'])*')"
+        r'|(?P<quoted>"(?:""|[^"])*"|\[(?:[^\]])*\]|\x60(?:\x60\x60|[^\x60])*\x60)'
+        r"|(?P<word>[A-Za-z_][A-Za-z_0-9]*)"
+        r"|(?P<punct>[(),])"
+        r"|(?P<other>.)"
+    )
+    tokens = []
+    for match in token_pattern.finditer(ddl):
+        kind, token = match.lastgroup, match.group()
+        if kind in ("space", "comment"):
+            continue
+        if kind == "string":
+            tokens.append(("string", token[1:-1].replace("''", "'").lower()))
+        elif kind == "word":
+            tokens.append(token.upper())
+        elif kind == "punct":
+            tokens.append(token)
+        else:
+            tokens.append(("quoted_or_other", token))
+
+    required = ["CHECK", "(", column.upper(), "IN", "("]
+    for index, value in enumerate(permitted):
+        if index:
+            required.append(",")
+        required.append(("string", value))
+    required.extend((")", ")"))
+    return any(
+        tokens[position:position + len(required)] == required
+        for position in range(len(tokens) - len(required) + 1)
+    )
+
+
 def _verify_clinical_acl_schema(source):
     """Require the actual AZ-CP-001 identity/ACL schema before accepting no grants.
 
@@ -767,8 +809,18 @@ def _verify_clinical_acl_schema(source):
         if observed != definition:
             abort(403)
 
-    # A textual CHECK occurrence can be a SQL comment or string literal.
-    # Structural checks below must be followed by actual CHECK enforcement.
+    # Canonical active CHECK tokens must exist outside SQL comments and
+    # quoted literals. A semantic probe below separately confirms enforcement.
+    if not _schema_has_active_enum_check(
+        schema["cp_cases"], "exam_type",
+        ("functional", "before_after", "timeline"),
+    ):
+        abort(403)
+    if not _schema_has_active_enum_check(
+        schema["cp_access"], "capability",
+        ("view", "edit", "export", "manage"),
+    ):
+        abort(403)
     foreign = source.execute('PRAGMA foreign_key_list("cp_access")').fetchall()
     if len(foreign) != 1 or (
         foreign[0][2], foreign[0][3], foreign[0][4]
