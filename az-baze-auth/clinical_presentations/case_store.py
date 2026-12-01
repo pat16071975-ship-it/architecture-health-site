@@ -321,7 +321,7 @@ def list_versions(conn, *, case_id, scope_key, actor_id):
     """Only explicit export grantees can discover historical ZIP snapshots."""
     _require(conn, case_id, scope_key, actor_id, "export")
     return conn.execute(
-        "SELECT id,version,before_date,after_date,sha256,created_at "
+        "SELECT id,version,before_date,after_date,sha256,created_at,manifest_json "
         "FROM cp_versions WHERE case_id=? ORDER BY version DESC",
         (case_id,),
     ).fetchall()
