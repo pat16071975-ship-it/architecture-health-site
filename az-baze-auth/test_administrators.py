@@ -347,6 +347,97 @@ class AdministratorsTests(unittest.TestCase):
                         data={"csrf": "admin-test-csrf"}).status_code, 403)
                     self.assertEqual(self.snapshot(), snapshot)
 
+    def test_az_cp_281_acl_02_medium_readable_incomplete_schema_fails_closed(self):
+        # Both DBs are readable, and the old JOIN query succeeds with no rows;
+        # that must NOT be interpreted as authoritative absence of case access.
+        snapshot = self.snapshot()
+        cases = (
+            (
+                "partial-case-structure.db",
+                """
+                CREATE TABLE cp_cases(id TEXT PRIMARY KEY,scope_key TEXT NOT NULL);
+                CREATE TABLE cp_access(
+                    case_id TEXT NOT NULL REFERENCES cp_cases(id),
+                    actor_id INTEGER NOT NULL,
+                    capability TEXT NOT NULL CHECK(
+                        capability IN ('view','edit','export','manage')),
+                    PRIMARY KEY(case_id,actor_id,capability)
+                );
+                """,
+            ),
+            (
+                "acl-without-integrity-constraints.db",
+                """
+                CREATE TABLE cp_cases(
+                    id TEXT PRIMARY KEY, scope_key TEXT NOT NULL,
+                    case_code TEXT NOT NULL, doctor_label TEXT NOT NULL,
+                    exam_type TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_by INTEGER NOT NULL, created_at TEXT NOT NULL,
+                    UNIQUE(scope_key,case_code),
+                    CHECK(exam_type IN ('functional','before_after','timeline'))
+                );
+                CREATE TABLE cp_access(
+                    case_id TEXT,actor_id INTEGER,capability TEXT
+                );
+                """,
+            ),
+            (
+                "case-without-unique-or-exam-check.db",
+                """
+                CREATE TABLE cp_cases(
+                    id TEXT PRIMARY KEY,scope_key TEXT NOT NULL,
+                    case_code TEXT NOT NULL,doctor_label TEXT NOT NULL,
+                    exam_type TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_by INTEGER NOT NULL,created_at TEXT NOT NULL
+                );
+                CREATE TABLE cp_access(
+                    case_id TEXT NOT NULL REFERENCES cp_cases(id),
+                    actor_id INTEGER NOT NULL,
+                    capability TEXT NOT NULL CHECK(
+                        capability IN ('view','edit','export','manage')),
+                    PRIMARY KEY(case_id,actor_id,capability)
+                );
+                """,
+            ),
+        )
+        for filename, ddl in cases:
+            with self.subTest(filename=filename):
+                test_source = self.clinical_db_path.parent / filename
+                with sqlite3.connect(test_source) as private:
+                    private.executescript(ddl)
+                    self.assertIsNone(private.execute(
+                        "SELECT 1 FROM cp_access a JOIN cp_cases c "
+                        "ON c.id=a.case_id WHERE a.actor_id=? LIMIT 1",
+                        (3,),
+                    ).fetchone())
+                with patch.dict(
+                    os.environ, {"AZBAZE_CLINICAL_CASE_DB": str(test_source)}
+                ):
+                    admin = self.client(2)
+                    self.assertEqual(admin.get(
+                        "/admin/users/3/edit").status_code, 403)
+                    self.assertEqual(admin.post(
+                        "/admin/users/3/edit", data={
+                            "csrf": "admin-test-csrf",
+                            "full_name": "Захват", "email": "hijacked@example.test",
+                            "is_admin": "1", "active": "1",
+                        }).status_code, 403)
+                    reset = admin.post(
+                        "/admin/users/3/reset-password",
+                        data={"csrf": "admin-test-csrf"},
+                    )
+                    self.assertEqual(reset.status_code, 403)
+                    self.assertNotIn("Временный пароль",
+                                     reset.get_data(as_text=True))
+                    self.assertEqual(self.snapshot(), snapshot)
+        # A complete, independently created source with no grants still
+        # allows ordinary nonclinical account editing.
+        self.assertEqual(self.client(2).get(
+            "/admin/users/3/edit").status_code, 200)
+        self.assertEqual(self.snapshot(), snapshot)
+
     def test_az_cp_281_01_high_nonowner_cannot_take_over_clinical_account(self):
         # The owner grants a non-admin clinician clinical access.
         self.assertEqual(self._update_user_clinical(1, checked=True).status_code, 302)
