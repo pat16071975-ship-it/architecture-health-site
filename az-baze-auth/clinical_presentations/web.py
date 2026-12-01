@@ -82,6 +82,8 @@ def make_blueprint(*, trusted_principal, open_database, font_paths):
         selected = None
         timeline = []
         dates = []
+        capabilities = frozenset()
+        versions = []
         if case_id:
             timeline = store.get_timeline(
                 db, case_id=case_id, scope_key=scope, actor_id=actor,
@@ -91,10 +93,16 @@ def make_blueprint(*, trusted_principal, open_database, font_paths):
             if selected is None:
                 abort(404)
             dates = sorted({r[0] for r in timeline})
+            capabilities = store.case_capabilities(
+                db, case_id=case_id, scope_key=scope, actor_id=actor)
+            if 'export' in capabilities:
+                versions = store.list_versions(
+                    db, case_id=case_id, scope_key=scope, actor_id=actor)
         response = render_template(
             "clinical_presentations_form.html",
             cases=records, selected=selected, timeline=timeline,
             dates=dates, slots=_load_protocol(), csrf_token=token(),
+            capabilities=capabilities, versions=versions,
         )
         return response, 200, {"Cache-Control": "no-store"}
 
