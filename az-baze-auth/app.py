@@ -9,7 +9,6 @@ import ztl
 import control_center
 import ztl_control
 import financial_model
-from clinical_presentations import rights_management as clinical_rights
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -63,10 +62,8 @@ ACCOUNTING_SECTIONS = {
     "bookkeeping": "Бухгалтерия",
 }
 
-SECTION_KEYS = ({key for key, _ in SECTIONS} | SURVEY_PERMISSION_KEYS | NN_PERMISSION_KEYS
-                | clinical_rights.CLINICAL_PERMISSION_KEYS)
-EXPLICIT_PERMISSION_KEYS = (set(SURVEY_PERMISSION_KEYS) | set(NN_PERMISSION_KEYS)
-                            | clinical_rights.CLINICAL_PERMISSION_KEYS)
+SECTION_KEYS = {key for key, _ in SECTIONS} | SURVEY_PERMISSION_KEYS | NN_PERMISSION_KEYS
+EXPLICIT_PERMISSION_KEYS = set(SURVEY_PERMISSION_KEYS) | set(NN_PERMISSION_KEYS)
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
@@ -761,9 +758,6 @@ def is_nn_only_user(user):
 
 def set_permissions(user_id, permissions):
     clean = set(permissions) & SECTION_KEYS
-    # Generic admin edits must neither grant nor silently revoke clinical rights.
-    clean = clinical_rights.ordinary_permissions_with_preserved_clinical(
-        clean, explicit_permissions(user_id))
     db().execute("DELETE FROM permissions WHERE user_id=?", (user_id,))
     db().executemany(
         "INSERT INTO permissions(user_id, section) VALUES(?,?)",
@@ -772,8 +766,7 @@ def set_permissions(user_id, permissions):
 
 
 def selected_permissions(include_nn=False):
-    # The clinical permission has no approved UI yet; never accept forged POST.
-    allowed = set(SECTION_KEYS) - clinical_rights.CLINICAL_PERMISSION_KEYS
+    allowed = set(SECTION_KEYS)
     if not include_nn:
         allowed -= NN_PERMISSION_KEYS
     # Reopening a closed payroll month is granted only by the owner.
