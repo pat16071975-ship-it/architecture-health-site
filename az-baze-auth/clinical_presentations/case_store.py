@@ -283,6 +283,16 @@ def render_version(conn, *, case_id, scope_key, actor_id, date_a, date_b,
     return version_id, version
 
 
+def case_capabilities(conn, *, case_id, scope_key, actor_id):
+    """For UI affordances only; every write still checks server ACL."""
+    _require(conn, case_id, scope_key, actor_id, "view")
+    return frozenset(row[0] for row in conn.execute(
+        "SELECT capability FROM cp_access WHERE case_id=? AND actor_id=?",
+        (case_id, actor_id),
+    ))
+
+
+
 def list_versions(conn, *, case_id, scope_key, actor_id):
     """Only explicit export grantees can discover historical ZIP snapshots."""
     _require(conn, case_id, scope_key, actor_id, "export")
