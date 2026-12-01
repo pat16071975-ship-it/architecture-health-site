@@ -155,9 +155,9 @@ internal static class FirstDateReader
             "NO_HISTORICAL_PAYMENTS");
         string rawDay = result.GetString(0);
         long count = result.GetInt64(1);
-        Guard.Require(rawDay.Length == 10 &&
-            DateOnly.TryParseExact(rawDay, "yyyy-MM-dd", CultureInfo.InvariantCulture,
-                DateTimeStyles.None, out var first) &&
+        bool parsed = DateOnly.TryParseExact(rawDay, "yyyy-MM-dd", CultureInfo.InvariantCulture,
+            DateTimeStyles.None, out var first);
+        Guard.Require(rawDay.Length == 10 && parsed &&
             first.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) == rawDay,
             "FIRST_DAY_INVALID");
         Guard.Require(count > 0 && !result.Read() && !result.NextResult(),
