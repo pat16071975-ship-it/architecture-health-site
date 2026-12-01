@@ -271,7 +271,8 @@ class SecureClinicalHttpTests(unittest.TestCase):
         self.assertEqual(self.client.get(route).status_code, 404)
 
     def test_global_admin_without_explicit_create_cannot_create(self):
-        self.assertFalse(self._can_create())
+        with self.app.app_context():
+            self.assertFalse(self._can_create())
         self.assertEqual(self._post(
             "/clinical-presentations/cases", case_code="CASE_200",
             doctor_label="Synthetic doctor",
