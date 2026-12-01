@@ -81,7 +81,9 @@ def money_units(value: object, precision: int, scale: int) -> int:
     must(type(value) is str and len(value) <= 80 and MONEY_RE.fullmatch(value) is not None,
          "MONEY_INVALID")
     major, _, frac = value.lstrip("-").partition(".")
-    must(len(frac) <= scale and len(major.lstrip("0")) <= precision - scale,
+    # SQL Server SUM(decimal(p,s)) returns decimal(38,s). The source column
+    # retains precision p in the packet schema, but aggregates may exceed p.
+    must(len(frac) <= scale and len(major.lstrip("0")) <= 38 - scale,
          "MONEY_PRECISION")
     try:
         with localcontext() as ctx:
