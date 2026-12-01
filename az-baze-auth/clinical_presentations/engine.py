@@ -62,7 +62,7 @@ def _clean_label(value: str, maximum: int, field: str) -> str:
 
 def _load_protocol() -> list[dict]:
     data = json.loads((HERE / "seed_protocol.json").read_text(encoding="utf-8"))
-    if data["status"] != "SEED_ONLY_PENDING_EXACT_30_SLIDE_MAP":
+    if data["status"] != "SEED_ONLY_PENDING_SLOT_TO_SLIDE_MATCH":
         raise RuntimeError("Неверифицированная карта протокола.")
     slots = data["slots"]
     ids = [row["id"] for row in slots]
@@ -253,7 +253,7 @@ def build_internal_comparison(
         "spec": "AZ-CP-001", "prototype": True, "scope": "internal",
         "case_code": code, "doctor": clinician,
         "dates": [date_a, date_b],
-        "protocol": "az-cp-001-seed", "protocol_status": "PENDING_EXACT_30_SLIDE_MAP",
+        "protocol": "az-cp-001-seed", "protocol_status": "PENDING_SLOT_TO_SLIDE_MATCH",
         "logo_sha256": LOGO_SHA256, "canvas": list(CANVAS),
         "slides": summary,
     }
