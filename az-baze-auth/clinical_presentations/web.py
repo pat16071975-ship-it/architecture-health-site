@@ -53,12 +53,13 @@ def make_blueprint(*, trusted_principal, open_database, font_paths):
     def protect():
         principal()
         if request.method == "POST":
+            # Reject an oversized multipart body BEFORE Werkzeug parses it.
+            if request.content_length is None or request.content_length > MAX_IMAGE_BYTES + 65536:
+                abort(413)
             expected = session.get("_cp_csrf")
             provided = request.form.get("csrf_token", "")
             if not isinstance(expected, str) or not hmac.compare_digest(expected, provided):
                 abort(403)
-            if request.content_length is None or request.content_length > MAX_IMAGE_BYTES + 65536:
-                abort(413)
 
     def token():
         if "_cp_csrf" not in session:
