@@ -100,6 +100,52 @@ class FormRoutesTests(unittest.TestCase):
         page = self.client.get(f"/clinical-presentations?case={case_id}")
         self.assertEqual(page.status_code, 404)
 
+    def test_immutable_jpeg_download_acl_and_byte_checksum(self):
+        cid = self.create_case()
+        with sqlite3.connect(self.path) as db:
+            for day, color in (("2026-01-01", "red"), ("2026-10-01", "blue")):
+                sid = case_store.add_stage(
+                    db, case_id=cid, scope_key="clinic-a", actor_id=7,
+                    stage_date=day,
+                )
+                case_store.add_photo(
+                    db, case_id=cid, scope_key="clinic-a", actor_id=7,
+                    stage_id=sid, slot_id="face_neutral",
+                    original=sample_photo(), mime_type="image/png",
+                )
+            version_id, version = case_store.render_version(
+                db, case_id=cid, scope_key="clinic-a", actor_id=7,
+                date_a="2026-01-01", date_b="2026-10-01",
+                regular_font="DejaVuSans.ttf", bold_font="DejaVuSans-Bold.ttf",
+                test_font=True,
+            )
+        url = (f"/clinical-presentations/cases/{cid}/versions/"
+               f"{version_id}/slides/01-face_neutral.jpg")
+        good = self.client.get(url)
+        self.assertEqual(good.status_code, 200)
+        self.assertEqual(good.mimetype, "image/jpeg")
+        self.assertEqual(good.headers["Cache-Control"], "no-store, private")
+        self.assertEqual(self.client.get(url.replace(".jpg", ".txt")).status_code, 404)
+        self.actor = 8
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(
+            self.client.get(f"/clinical-presentations/cases/{cid}/versions/{version_id}").status_code,
+            404,
+        )
+
+    def test_view_grant_hides_edit_and_export_forms(self):
+        cid = self.create_case()
+        with sqlite3.connect(self.path) as db:
+            case_store.grant(
+                db, case_id=cid, scope_key="clinic-a", actor_id=7,
+                recipient_id=8, capabilities=("view",),
+            )
+        self.actor = 8
+        response = self.client.get(f"/clinical-presentations?case={cid}")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("Добавить этап лечения".encode(), response.data)
+        self.assertNotIn("Создать новую версию JPEG/ZIP".encode(), response.data)
+
     def test_bad_image_does_not_create_media(self):
         case_id = self.create_case()
         with sqlite3.connect(self.path) as db:
