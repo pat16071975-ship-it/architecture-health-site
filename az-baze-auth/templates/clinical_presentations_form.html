@@ -48,6 +48,7 @@
     <li>Кейсов с доступом пока нет.</li>
     {% endfor %}
   </ul>
+  {% if can_create %}
   <h2>Новый кейс</h2>
   <form method="post" action="{{ url_for('clinical_presentations.create') }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
@@ -64,6 +65,7 @@
     <button type="submit">Создать кейс</button>
     <p class="info">Права и принадлежность к клинике определяются сервером, а не формой.</p>
   </form>
+  {% endif %}
 </section>
 {% if selected %}
 <section class="active">
