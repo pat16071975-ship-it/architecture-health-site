@@ -74,6 +74,20 @@ class ClinicalJPEGFoundationTests(unittest.TestCase):
         self.assertEqual(source_before, assets[0].original)
         self.assertEqual(source_after, assets[1].original)
 
+    def test_reversed_and_same_date_cannot_reverse_before_after(self):
+        for date_a, date_b in (
+            ("2026-11-12", "2026-01-12"),
+            ("2026-01-12", "2026-01-12"),
+        ):
+            with self.subTest(date_a=date_a, date_b=date_b):
+                with self.assertRaisesRegex(ValueError, "строго раньше"):
+                    build_internal_comparison(**kwargs(
+                        date_a=date_a, date_b=date_b,
+                    ))
+        valid = build_internal_comparison(**kwargs())
+        self.assertEqual(valid.manifest["dates"],
+                         ["2026-01-12", "2026-11-12"])
+
     def test_missing_date_not_replaced_with_some_other_photo(self):
         only = Asset("2026-01-12", "face_neutral", synthetic_photo(), "image/png")
         unrelated = Asset("2026-11-12", "posture_back", synthetic_photo(), "image/png")
