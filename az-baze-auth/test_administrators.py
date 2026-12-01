@@ -66,7 +66,16 @@ class AdministratorsTests(unittest.TestCase):
             clinical.executescript("""
                 PRAGMA foreign_keys=ON;
                 CREATE TABLE cp_cases (
-                    id TEXT PRIMARY KEY, scope_key TEXT NOT NULL
+                    id TEXT PRIMARY KEY,
+                    scope_key TEXT NOT NULL,
+                    case_code TEXT NOT NULL,
+                    doctor_label TEXT NOT NULL,
+                    exam_type TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_by INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(scope_key, case_code),
+                    CHECK(exam_type IN ('functional','before_after','timeline'))
                 );
                 CREATE TABLE cp_access (
                     case_id TEXT NOT NULL REFERENCES cp_cases(id),
@@ -75,7 +84,7 @@ class AdministratorsTests(unittest.TestCase):
                     CHECK(capability IN ('view','edit','export','manage')),
                     PRIMARY KEY (case_id,actor_id,capability)
                 );
-                INSERT INTO cp_cases VALUES ('SYNTH-CASE-1','az-baze');
+                INSERT INTO cp_cases (id,scope_key,case_code,doctor_label,exam_type,created_by,created_at) VALUES ('SYNTH-CASE-1','az-baze','TEST_CASE','Synthetic doctor','before_after',1,'2026-01-01');
             """)
         source_patcher = patch.dict(
             os.environ, {"AZBAZE_CLINICAL_CASE_DB": str(self.clinical_db_path)})
