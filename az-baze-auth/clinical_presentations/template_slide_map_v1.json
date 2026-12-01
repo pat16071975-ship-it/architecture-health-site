@@ -1,0 +1,1325 @@
+{
+  "schema_version": 1,
+  "map_id": "az-cp-003-private-reference-30slide-source-map-v1",
+  "map_status": "SOURCE_ONLY_DRAFT_PENDING_OWNER_AND_CLINICIAN_APPROVAL",
+  "rendering_enabled": false,
+  "reference": {
+    "private_pptx_sha256": "6f927afb929b0b606bbab869f0c5a02fa899ba7df2a7ab71985829dafc199ecb",
+    "source": "private reference PPTX; shape coordinates only; never embed images, video or personal text",
+    "canvas_emu": [
+      12192000,
+      6858000
+    ],
+    "slide_count": 30,
+    "shape_totals": {
+      "picture": 42,
+      "video": 10,
+      "text": 12
+    }
+  },
+  "binding_rules": {
+    "source_shape_order": "original PowerPoint object order; NOT spatial left-to-right order",
+    "coordinate_format": "x,y,width,height in absolute original PPTX EMU",
+    "candidate_meaning": "seed-slot suggestions at slide level only, NEVER approved shape binding",
+    "missing_media": "explicitly mark missing; NEVER substitute another date, angle or modality",
+    "video_in_jpeg": "only physician-approved still frame, preserving linked original video; NOT IMPLEMENTED",
+    "diagnostic_images": "preserve whole original; modality/slot labels require individual physician review",
+    "two_date_layout": "original geometry describes one dated slide; a comparison layout is NOT approved",
+    "render_use": "blocked until shape bindings, requiredness, two-date layout, media rules, visual approval",
+    "originals": "keep original clinical media unchanged; no patient payloads in repository"
+  },
+  "slides": [
+    {
+      "slide_number": 1,
+      "source_role": "title",
+      "role_label_ru": "Титульный портрет и три текстовых поля",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 3
+      },
+      "seed_slot_candidates": [
+        "face_neutral"
+      ],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "t",
+          "rect_emu": [
+            6978884,
+            3278124,
+            5113259,
+            584775
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 2,
+          "source_kind": "t",
+          "rect_emu": [
+            8831634,
+            3791181,
+            1407758,
+            369332
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 3,
+          "source_kind": "t",
+          "rect_emu": [
+            7421088,
+            6270137,
+            4228850,
+            369332
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 4,
+          "source_kind": "p",
+          "rect_emu": [
+            290962,
+            218531,
+            6360611,
+            6420938
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "PHOTO_TO_TEXT_FIELDS_UNBOUND"
+    },
+    {
+      "slide_number": 2,
+      "source_role": "posture_four_views",
+      "role_label_ru": "Полный рост, четыре ракурса в одном ряду",
+      "source_counts": {
+        "picture": 4,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [
+        "posture_front",
+        "posture_left",
+        "posture_back",
+        "posture_right"
+      ],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            135888,
+            94128,
+            2947208,
+            6669744
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 2,
+          "source_kind": "p",
+          "rect_emu": [
+            9195815,
+            94128,
+            2860297,
+            6669743
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 3,
+          "source_kind": "p",
+          "rect_emu": [
+            6248890,
+            94128,
+            2825756,
+            6669744
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 4,
+          "source_kind": "p",
+          "rect_emu": [
+            3235986,
+            94128,
+            2860014,
+            6669744
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "FOUR_IMAGE_TO_VIEW_BINDING_PENDING"
+    },
+    {
+      "slide_number": 3,
+      "source_role": "face_three_views",
+      "role_label_ru": "Лицо без улыбки, три ракурса",
+      "source_counts": {
+        "picture": 3,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [
+        "face_neutral",
+        "face_profile_left",
+        "face_profile_right"
+      ],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            8515833,
+            803811,
+            3676167,
+            5250378
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 2,
+          "source_kind": "p",
+          "rect_emu": [
+            3434292,
+            803811,
+            5195976,
+            5245257
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 3,
+          "source_kind": "p",
+          "rect_emu": [
+            0,
+            803811,
+            3434292,
+            5250377
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "INDIVIDUAL_FACE_VIEW_BINDING_PENDING"
+    },
+    {
+      "slide_number": 4,
+      "source_role": "face_smile_three_views",
+      "role_label_ru": "Лицо с улыбкой, три ракурса",
+      "source_counts": {
+        "picture": 3,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [
+        "face_smile",
+        "face_profile_left",
+        "face_profile_right"
+      ],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            3395409,
+            640977,
+            5401182,
+            5576044
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 2,
+          "source_kind": "p",
+          "rect_emu": [
+            8473706,
+            640978,
+            3718294,
+            5576045
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 3,
+          "source_kind": "p",
+          "rect_emu": [
+            0,
+            605119,
+            3572087,
+            5647762
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "SMILE_PROFILE_SLOTS_UNRESOLVED"
+    },
+    {
+      "slide_number": 5,
+      "source_role": "retractor_two_views",
+      "role_label_ru": "Два фронтальных кадра с ретракторами",
+      "source_counts": {
+        "picture": 2,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [
+        "bite_front"
+      ],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            6136911,
+            0,
+            3715347,
+            6858000
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 2,
+          "source_kind": "p",
+          "rect_emu": [
+            2339742,
+            0,
+            3496282,
+            6858000
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "TWO_DISTINCT_RETRACTOR_VIEWS_NEED_DEFINED_SLOTS"
+    },
+    {
+      "slide_number": 6,
+      "source_role": "occlusion_six_views",
+      "role_label_ru": "Окклюзия, шесть кадров в два ряда",
+      "source_counts": {
+        "picture": 6,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [
+        "bite_left",
+        "bite_front",
+        "bite_right"
+      ],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            4152835,
+            3693334,
+            4445565,
+            1908977
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 2,
+          "source_kind": "p",
+          "rect_emu": [
+            4152834,
+            1335618,
+            4445565,
+            1908978
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 3,
+          "source_kind": "p",
+          "rect_emu": [
+            0,
+            1335618,
+            4045602,
+            1908976
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 4,
+          "source_kind": "p",
+          "rect_emu": [
+            8705639,
+            1335617,
+            3486361,
+            1908977
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 5,
+          "source_kind": "p",
+          "rect_emu": [
+            0,
+            3693336,
+            4045602,
+            1908976
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 6,
+          "source_kind": "p",
+          "rect_emu": [
+            8705639,
+            3693335,
+            3486361,
+            1908977
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "SIX_CELLS_EXCEED_THREE_SEED_BITE_SLOTS"
+    },
+    {
+      "slide_number": 7,
+      "source_role": "upper_lower_arches",
+      "role_label_ru": "Верхняя и нижняя зубные дуги, два кадра",
+      "source_counts": {
+        "picture": 2,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [
+        "arch_upper",
+        "arch_lower"
+      ],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            5800966,
+            1205753,
+            6391034,
+            4494434
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 2,
+          "source_kind": "p",
+          "rect_emu": [
+            0,
+            1205753,
+            5738450,
+            4494434
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "LEFT_RIGHT_ARCH_BINDING_PENDING"
+    },
+    {
+      "slide_number": 8,
+      "source_role": "jaw_motion_videos",
+      "role_label_ru": "Три видео, два текстовых заголовка",
+      "source_counts": {
+        "picture": 0,
+        "video": 3,
+        "text": 2
+      },
+      "seed_slot_candidates": [
+        "jaw_lateral",
+        "jaw_protrusive"
+      ],
+      "visible_caption_labels": [
+        "Боковые движения челюсти",
+        "Протрузионные движения челюсти"
+      ],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "m",
+          "rect_emu": [
+            4620800,
+            439271,
+            3508309,
+            6236994
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 2,
+          "source_kind": "m",
+          "rect_emu": [
+            507429,
+            439271,
+            3508310,
+            6236996
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 3,
+          "source_kind": "m",
+          "rect_emu": [
+            8402790,
+            439271,
+            3505316,
+            6231674
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 4,
+          "source_kind": "t",
+          "rect_emu": [
+            869576,
+            27554,
+            2951257,
+            369332
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 5,
+          "source_kind": "t",
+          "rect_emu": [
+            6298447,
+            27554,
+            3661323,
+            369332
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "THIRD_VIDEO_AND_CAPTION_ASSOCIATION_UNRESOLVED"
+    },
+    {
+      "slide_number": 9,
+      "source_role": "orofacial_function_videos",
+      "role_label_ru": "Четыре функциональные видеопробы",
+      "source_counts": {
+        "picture": 0,
+        "video": 4,
+        "text": 4
+      },
+      "seed_slot_candidates": [
+        "tongue",
+        "swallow",
+        "chew",
+        "speech"
+      ],
+      "visible_caption_labels": [
+        "Оценка языка",
+        "Глотание",
+        "Жевание",
+        "Речь"
+      ],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "m",
+          "rect_emu": [
+            6276418,
+            1324428,
+            2664434,
+            4736772
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 2,
+          "source_kind": "m",
+          "rect_emu": [
+            161843,
+            1324428,
+            2664433,
+            4736771
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 3,
+          "source_kind": "m",
+          "rect_emu": [
+            3187113,
+            1324428,
+            2664435,
+            4736772
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 4,
+          "source_kind": "t",
+          "rect_emu": [
+            723303,
+            709053,
+            1541512,
+            369332
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 5,
+          "source_kind": "t",
+          "rect_emu": [
+            7053611,
+            763561,
+            1110047,
+            369332
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 6,
+          "source_kind": "t",
+          "rect_emu": [
+            3959753,
+            763561,
+            1119153,
+            369332
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 7,
+          "source_kind": "m",
+          "rect_emu": [
+            9365722,
+            1324428,
+            2664435,
+            4736772
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 8,
+          "source_kind": "t",
+          "rect_emu": [
+            10351530,
+            763561,
+            692818,
+            369332
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "EACH_VIDEO_TO_CAPTION_POSITION_PENDING"
+    },
+    {
+      "slide_number": 10,
+      "source_role": "motion_function_videos",
+      "role_label_ru": "Три видеопробы движений",
+      "source_counts": {
+        "picture": 0,
+        "video": 3,
+        "text": 3
+      },
+      "seed_slot_candidates": [
+        "gait",
+        "turn",
+        "mouth_open"
+      ],
+      "visible_caption_labels": [
+        "Походка",
+        "Поворот",
+        "Открывание рта"
+      ],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "m",
+          "rect_emu": [
+            8197352,
+            312824,
+            3505697,
+            6232351
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 2,
+          "source_kind": "m",
+          "rect_emu": [
+            4295535,
+            312823,
+            3505698,
+            6232351
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 3,
+          "source_kind": "t",
+          "rect_emu": [
+            9422748,
+            0,
+            1054904,
+            369332
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 4,
+          "source_kind": "t",
+          "rect_emu": [
+            5344126,
+            0,
+            1067856,
+            369332
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 5,
+          "source_kind": "m",
+          "rect_emu": [
+            425504,
+            312822,
+            3505698,
+            6232351
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 6,
+          "source_kind": "t",
+          "rect_emu": [
+            1293335,
+            0,
+            1770036,
+            369332
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "EACH_VIDEO_TO_CAPTION_POSITION_PENDING"
+    },
+    {
+      "slide_number": 11,
+      "source_role": "wide_functional_report",
+      "role_label_ru": "Широкое изображение функционального/постурального отчёта",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            0,
+            250526,
+            12192000,
+            6356947
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "DIAGNOSTIC_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 12,
+      "source_role": "wide_functional_report",
+      "role_label_ru": "Широкое изображение функционального/постурального отчёта",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            0,
+            250526,
+            12192000,
+            6356947
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "DIAGNOSTIC_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 13,
+      "source_role": "wide_functional_report",
+      "role_label_ru": "Широкое изображение функционального/постурального отчёта",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            0,
+            250526,
+            12192000,
+            6356947
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "DIAGNOSTIC_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 14,
+      "source_role": "radiology_pair",
+      "role_label_ru": "Два радиологических изображения",
+      "source_counts": {
+        "picture": 2,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            5936851,
+            704769,
+            6255149,
+            5552596
+          ],
+          "assigned_slot_id": null
+        },
+        {
+          "shape_index": 2,
+          "source_kind": "p",
+          "rect_emu": [
+            0,
+            704769,
+            5760008,
+            5552596
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "MODALITY_AND_TWO_TYPED_SLOTS_PENDING"
+    },
+    {
+      "slide_number": 15,
+      "source_role": "diagnostic_image",
+      "role_label_ru": "Одно диагностическое изображение",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            951782,
+            275785,
+            10288436,
+            6306430
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "DIAGNOSTIC_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 16,
+      "source_role": "panoramic_xray",
+      "role_label_ru": "Один панорамный рентгенологический снимок",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            160978,
+            588023,
+            11870043,
+            5681954
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "DIAGNOSTIC_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 17,
+      "source_role": "diagnostic_multiframe",
+      "role_label_ru": "Одно составное диагностическое изображение",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            272231,
+            181645,
+            11647538,
+            6494710
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "DIAGNOSTIC_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 18,
+      "source_role": "diagnostic_measurements",
+      "role_label_ru": "Одно диагностическое изображение с измерениями",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            761255,
+            118600,
+            10669489,
+            6620799
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "DIAGNOSTIC_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 19,
+      "source_role": "diagnostic_3d_visualization",
+      "role_label_ru": "Одно изображение 3D-диагностики",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            785071,
+            37626,
+            10621857,
+            6782747
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "DIAGNOSTIC_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 20,
+      "source_role": "cbct_multiframe",
+      "role_label_ru": "Одно составное изображение КЛКТ",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            468736,
+            190287,
+            11254527,
+            6477426
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "CBCT_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 21,
+      "source_role": "cbct_multiframe",
+      "role_label_ru": "Одно составное изображение КЛКТ",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            339738,
+            372119,
+            11512524,
+            6113761
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "CBCT_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 22,
+      "source_role": "cbct_multiframe",
+      "role_label_ru": "Одно составное изображение КЛКТ",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            443434,
+            190287,
+            11305131,
+            6477425
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "CBCT_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 23,
+      "source_role": "cbct_multiframe",
+      "role_label_ru": "Одно составное изображение КЛКТ",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            378246,
+            174828,
+            11435508,
+            6508344
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "CBCT_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 24,
+      "source_role": "cbct_multiframe",
+      "role_label_ru": "Одно составное изображение КЛКТ",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            932729,
+            37626,
+            10326541,
+            6782747
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "CBCT_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 25,
+      "source_role": "diagnostic_3d_visualization",
+      "role_label_ru": "Одно изображение 3D-диагностики",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            945482,
+            0,
+            10301035,
+            6858000
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "DIAGNOSTIC_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 26,
+      "source_role": "diagnostic_3d_visualization",
+      "role_label_ru": "Одно изображение 3D-диагностики",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            1433644,
+            0,
+            9324712,
+            6858000
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "DIAGNOSTIC_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 27,
+      "source_role": "diagnostic_3d_visualization",
+      "role_label_ru": "Одно изображение 3D-диагностики",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            1511920,
+            0,
+            9168159,
+            6858000
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "DIAGNOSTIC_SOURCE_AND_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 28,
+      "source_role": "medical_conclusion_image",
+      "role_label_ru": "Одно цельное изображение медицинского заключения",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            523097,
+            66205,
+            11145805,
+            6725589
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "IMAGE_WITH_EMBEDDED_TEXT_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 29,
+      "source_role": "medical_conclusion_image",
+      "role_label_ru": "Одно цельное изображение заключения",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            494518,
+            1633287,
+            11202963,
+            3591426
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "IMAGE_WITH_EMBEDDED_TEXT_TYPED_SLOT_PENDING"
+    },
+    {
+      "slide_number": 30,
+      "source_role": "diagnostic_table_image",
+      "role_label_ru": "Одно цельное изображение таблицы диагностического результата",
+      "source_counts": {
+        "picture": 1,
+        "video": 0,
+        "text": 0
+      },
+      "seed_slot_candidates": [],
+      "visible_caption_labels": [],
+      "cells": [
+        {
+          "shape_index": 1,
+          "source_kind": "p",
+          "rect_emu": [
+            1346225,
+            896192,
+            9499550,
+            5065616
+          ],
+          "assigned_slot_id": null
+        }
+      ],
+      "cell_bindings_approved": false,
+      "required_cells": null,
+      "two_date_layout_approved": false,
+      "unresolved_code": "IMAGE_WITH_EMBEDDED_TEXT_TYPED_SLOT_PENDING"
+    }
+  ]
+}
