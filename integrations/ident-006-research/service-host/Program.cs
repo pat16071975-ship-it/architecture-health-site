@@ -27,6 +27,13 @@ internal static class HostProgram
         StartupPhase.TunnelMonitor => 6106,
         _ => 6199
     };
+    // Report only a bounded numeric child exit status through SCM. The code
+    // does not imply WHY the tunnel exited (auth, VPN, network, CLI, etc.).
+    // 6200-6455 = observed child exit status 0-255; 6499 = other status.
+    // 6106 remains the fallback for a monitoring exception/unknown outcome.
+    private static int TunnelExitDiagnostic(int childExitCode) =>
+        childExitCode is >= 0 and <= 255 ? 6200 + childExitCode : 6499;
+
     static readonly ManualResetEventSlim StopRequested=new(false);
     static readonly ServiceMainCallback MainCallbackRef=ServiceMain;
     static readonly ControlCallback ControlCallbackRef=OnControl;
@@ -105,6 +112,7 @@ internal static class HostProgram
         if(serviceHandle==IntPtr.Zero){exitCode=1;return;}
         SetStatus(StartPending,30000);
         StartupPhase phase=StartupPhase.ServiceIdentity;
+        int tunnelDiagnostic=0;
         try
         {
             PrivateStore.AssertService();
@@ -122,7 +130,13 @@ internal static class HostProgram
                 // Process started != remotely ready. Require separate /readyz + ChatGPT acceptance.
                 SetStatus(Running,0);
                 while(!StopRequested.IsSet&&!tunnel.HasExited) StopRequested.Wait(TimeSpan.FromSeconds(1));
-                if(!StopRequested.IsSet) throw new Blocked("TUNNEL_EXITED_UNEXPECTEDLY");
+                if(!StopRequested.IsSet)
+                {
+                    // HasExited was observed: preserve only a bounded numeric
+                    // status, never child stderr/stdout, arguments or env.
+                    tunnelDiagnostic=TunnelExitDiagnostic(tunnel.ExitCode);
+                    throw new Blocked("TUNNEL_EXITED_UNEXPECTEDLY");
+                }
                 SetStatus(StopPending,15000);
                 StopChild(tunnel);
             }
@@ -131,7 +145,8 @@ internal static class HostProgram
         }
         catch(Exception)
         {
-            exitCode=1;SetStatus(Stopped,0,true,DiagnosticCode(phase));
+            exitCode=1;
+            SetStatus(Stopped,0,true,tunnelDiagnostic!=0?tunnelDiagnostic:DiagnosticCode(phase));
         }
     }
 
@@ -291,6 +306,17 @@ internal static class HostProgram
         Check(DiagnosticCode(StartupPhase.TunnelStart)==6105);
         Check(DiagnosticCode(StartupPhase.TunnelMonitor)==6106);
         Check(DiagnosticCode((StartupPhase)(-1))==6199);
+        // Negative/edge tests for the exact numeric-only mapping used by
+        // ServiceMain. Never start the tunnel or access patient/SQL data.
+        Check(TunnelExitDiagnostic(0)==6200);
+        Check(TunnelExitDiagnostic(1)==6201);
+        Check(TunnelExitDiagnostic(7)==6207);
+        Check(TunnelExitDiagnostic(127)==6327);
+        Check(TunnelExitDiagnostic(255)==6455);
+        Check(TunnelExitDiagnostic(-1)==6499);
+        Check(TunnelExitDiagnostic(256)==6499);
+        Check(TunnelExitDiagnostic(int.MinValue)==6499);
+        Check(TunnelExitDiagnostic(int.MaxValue)==6499);
 
         const int ad=(int)FileSystemRights.CreateDirectories;
         const int sync=(int)FileSystemRights.Synchronize;
