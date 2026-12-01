@@ -202,7 +202,8 @@ class AdministratorsTests(unittest.TestCase):
     def test_clinical_right_not_automatically_granted_to_admin(self):
         row = self.conn.execute("SELECT * FROM users WHERE id=2").fetchone()
         self.assertTrue(row["is_admin"])
-        self.assertNotIn("clinical_presentations_create", core.user_permissions(row))
+        with self.web.app_context():
+            self.assertNotIn("clinical_presentations_create", core.user_permissions(row))
         self.assertFalse(self._clinical_right_exists(2))
         self.assertEqual(self._update_user_clinical(
             1, target_id=2, checked=True).status_code, 302)
