@@ -147,7 +147,11 @@
     <thead><tr><th>Версия</th><th>Даты</th><th>Создано</th><th>Архив</th></tr></thead>
     <tbody>{% for v in versions %}<tr>
       <td>№ {{ v[1] }}</td><td>{{ v[2] }} / {{ v[3] }}</td><td>{{ v[5] }}</td>
-      <td><a href="{{ url_for('clinical_presentations.download', case_id=selected[0], version_id=v[0]) }}">Скачать</a></td>
+      <td><a href="{{ url_for('clinical_presentations.download', case_id=selected[0], version_id=v[0]) }}">ZIP</a>
+        {% for jpeg_name in v[6] %}
+          <a href="{{ url_for('clinical_presentations.download_slide', case_id=selected[0], version_id=v[0], filename=jpeg_name) }}">{{ loop.index }}. JPEG</a>
+        {% endfor %}
+      </td>
     </tr>{% endfor %}</tbody>
   </table></div>
 </section>
