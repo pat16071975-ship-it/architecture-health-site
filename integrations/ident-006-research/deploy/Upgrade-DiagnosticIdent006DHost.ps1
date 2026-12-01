@@ -1345,11 +1345,12 @@ function Invoke-CISynthetic {
   if((Sha-File $oldDll) -cne $damagedBackupSha -or (Sha-File $prevIntent) -cne $originalIntentSha){Stop-Unsafe 'CI_DAMAGED_PREVIOUS_BACKUP_TOUCHED'}
   [IO.File]::WriteAllText($oldDll,$priorFiles['AzIdentResearchHost.dll'],[Text.UTF8Encoding]::new($false))
   if((Sha-File $oldDll) -cne $validOldDllSha){Stop-Unsafe 'CI_ORIGINAL_BACKUP_BYTES'}
-  [IO.File]::Move($oldExe,($oldExe+'.temporarily-absent'))
-  $absentSha=Sha-File ($oldExe+'.temporarily-absent')
+  $sidelinedOldExe=Join-Path $f.folder 'synthetic-sidelined-oldhost.exe'
+  [IO.File]::Move($oldExe,$sidelinedOldExe)
+  $absentSha=Sha-File $sidelinedOldExe
   Expected-Error {Assert-PreviousUpgrade $f.folder $f.proof $originalBackupMap $false} 'STOP_HOST_TREE_COUNT'
-  if((Sha-File ($oldExe+'.temporarily-absent')) -cne $absentSha){Stop-Unsafe 'CI_MISSING_BACKUP_TOUCHED'}
-  [IO.File]::Move(($oldExe+'.temporarily-absent'),$oldExe)
+  if((Sha-File $sidelinedOldExe) -cne $absentSha){Stop-Unsafe 'CI_MISSING_BACKUP_TOUCHED'}
+  [IO.File]::Move($sidelinedOldExe,$oldExe)
   $foreignBackup=Join-Path $prevDir 'foreign-not-owned'
   [IO.File]::WriteAllText($foreignBackup,'NEVER_DELETE',[Text.UTF8Encoding]::new($false))
   $foreignSha=Sha-File $foreignBackup
