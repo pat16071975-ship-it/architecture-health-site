@@ -26,6 +26,7 @@ $stage=Join-Path $app 'host-ident006d-upgrade-stage'
 $backup=Join-Path $app 'host-ident006d-upgrade-backup'
 $intent=Join-Path $app 'host-ident006d-upgrade-intent.json'
 $complete=Join-Path $app 'host-ident006d-upgrade-complete.json'
+$rollbackReceipt=Join-Path $app 'host-ident006d-upgrade-rollback.json'
 $adminSid='S-1-5-32-544'
 $systemSid='S-1-5-18'
 $serviceSid=$null
@@ -228,25 +229,115 @@ function Assert-Secrets($snapshot){
  }
 }
 function Assert-NewPathsAbsent {
- foreach($p in @($stage,$backup,$intent,$complete)){
+ foreach($p in @($stage,$backup,$intent,$complete, $rollbackReceipt, ($intent+'.pending'),($complete+'.pending'),($rollbackReceipt+'.pending'))){
   if(Test-Path -LiteralPath $p){Stop-Unsafe 'UPGRADE_ALREADY_PREPARED'}
  }
 }
+# Canonical, complete and byte-exact receipts: malformed, duplicate, extra,
+# escaped-key or divergent JSON is never silently accepted by ConvertFrom-Json.
+function Canonical-Receipt($secrets){
+ $items=[ordered]@{}
+ $count=if($secrets -is [System.Collections.IDictionary]){$secrets.Count}else{@($secrets.PSObject.Properties).Count}
+ if($count -ne $secretNames.Count){Stop-Unsafe 'RECEIPT_SECRET_FIELDS'}
+ foreach($name in $secretNames){
+  $val=if($secrets -is [System.Collections.IDictionary]){
+   if(-not $secrets.Contains($name)){Stop-Unsafe 'RECEIPT_SECRET_FIELDS'}
+   $secrets[$name]
+  }else{
+   $prop=$secrets.PSObject.Properties[$name]
+   if($null -eq $prop){Stop-Unsafe 'RECEIPT_SECRET_FIELDS'}
+   $prop.Value
+  }
+  if($val -isnot [string] -or $val -cnotmatch '^[a-f0-9]{64}$'){Stop-Unsafe 'RECEIPT_SECRET_FORMAT'}
+  $items[$name]=$val
+ }
+ return [ordered]@{
+  schema=1;old_zip=$oldZipSha;new_zip=$newZipSha;
+  old_commit=$oldCommit;new_commit=$newCommit;secrets=$items
+ }
+}
+function Receipt-Text($secrets){
+ return (ConvertTo-Json -InputObject (Canonical-Receipt $secrets) -Depth 7 -Compress)
+}
+function Parse-Receipt([string]$raw){
+ if($null -eq $raw -or $raw.Length -lt 100 -or $raw.Length -gt 4096){Stop-Unsafe 'RECEIPT_FORMAT'}
+ try{$j=ConvertFrom-Json -InputObject $raw -ErrorAction Stop}
+ catch{Stop-Unsafe 'RECEIPT_PARSE'}
+ try{
+  if($null -eq $j -or $j.schema -ne 1 -or
+     $j.old_zip -cne $oldZipSha -or $j.new_zip -cne $newZipSha -or
+     $j.old_commit -cne $oldCommit -or $j.new_commit -cne $newCommit){Stop-Unsafe 'RECEIPT_PROVENANCE'}
+  $canonical=Receipt-Text $j.secrets
+ }catch{Stop-Unsafe 'RECEIPT_PROVENANCE'}
+ if($raw -cne $canonical){Stop-Unsafe 'RECEIPT_NONCANONICAL'}
+ return $j
+}
 function Write-Record([string]$path,$data){
  if(Test-Path -LiteralPath $path){Stop-Unsafe 'JOURNAL_EXISTS'}
- $bytes=[Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $data -Depth 7))
- $s=[IO.FileStream]::new($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
- try{$s.Write($bytes,0,$bytes.Length);$s.Flush($true)}finally{$s.Dispose()}
- Set-Acl -LiteralPath $path -AclObject (Get-Acl -LiteralPath (Join-Path $root 'source-only-installation.json'))
+ $raw=Receipt-Text $data.secrets
+ $pending=$path+'.pending'
+ if(Test-Path -LiteralPath $pending){
+  Assert-PlainPath $pending $false
+  Assert-Acl $pending $false
+  if([IO.File]::ReadAllText($pending,[Text.UTF8Encoding]::new($false,$true)) -cne $raw){Stop-Unsafe 'PENDING_RECEIPT_MISMATCH'}
+ }else{
+  $bytes=[Text.UTF8Encoding]::new($false).GetBytes($raw)
+  $out=[IO.FileStream]::new($pending,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+  try{$out.Write($bytes,0,$bytes.Length);$out.Flush($true)}finally{$out.Dispose()}
+  Set-Acl -LiteralPath $pending -AclObject (Get-Acl -LiteralPath (Join-Path $root 'source-only-installation.json'))
+ }
+ Assert-PlainPath $pending $false
+ Assert-Acl $pending $false
+ [IO.File]::Move($pending,$path)
  Assert-Acl $path $false
+ $null=Read-Record $path
 }
 function Read-Record([string]$path){
  Assert-PlainPath $path $false
  Assert-Acl $path $false
- $j=Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
- if($j.schema -ne 1 -or $j.old_zip -cne $oldZipSha -or $j.new_zip -cne $newZipSha -or
-    $j.old_commit -cne $oldCommit -or $j.new_commit -cne $newCommit -or $null -eq $j.secrets){Stop-Unsafe 'UPGRADE_JOURNAL'}
- return $j
+ $bytes=[IO.File]::ReadAllBytes($path)
+ if($bytes.Length -lt 100 -or $bytes.Length -gt 4096){Stop-Unsafe 'RECEIPT_FORMAT'}
+ $raw=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
+ return (Parse-Receipt $raw)
+}
+function Assert-ReceiptPair($source,$other){
+ $a=Receipt-Text $source.secrets
+ $b=Receipt-Text $other.secrets
+ if($a -cne $b){Stop-Unsafe 'INCONSISTENT_RECEIPTS'}
+}
+function Read-CompletionForRecovery($source){
+ if(-not (Test-Path -LiteralPath $complete)){return @{present=$false;corrupt=$false}}
+ Assert-PlainPath $complete $false
+ Assert-Acl $complete $false
+ try{
+  $c=Read-Record $complete
+  Assert-ReceiptPair $source $c
+  return @{present=$true;corrupt=$false}
+ }catch{
+  # A physically truncated/unparseable completion record may be ignored ONLY
+  # under separately approved Recover, with pinned host + backup + DPAPI proof.
+  # A well-formed conflicting or noncanonical record remains a hard STOP.
+  if($_.Exception.Message -cne 'STOP_RECEIPT_PARSE' -and
+     $_.Exception.Message -cne 'STOP_RECEIPT_FORMAT'){throw}
+  return @{present=$true;corrupt=$true}
+ }
+}
+function Assert-ReceiptPendingAbsent {
+ foreach($p in @(($intent+'.pending'),($complete+'.pending'),($rollbackReceipt+'.pending'))){
+  if(Test-Path -LiteralPath $p){Stop-Unsafe 'PENDING_RECEIPT_REQUIRES_RECOVERY'}
+ }
+}
+function Promote-Pending([string]$path,$source){
+ $pending=$path+'.pending'
+ if(-not (Test-Path -LiteralPath $pending)){return}
+ if(Test-Path -LiteralPath $path){Stop-Unsafe 'PENDING_RECEIPT_CONFLICT'}
+ Assert-PlainPath $pending $false
+ Assert-Acl $pending $false
+ if([IO.File]::ReadAllText($pending,[Text.UTF8Encoding]::new($false,$true)) -cne (Receipt-Text $source.secrets)){
+  Stop-Unsafe 'PENDING_RECEIPT_MISMATCH'
+ }
+ [IO.File]::Move($pending,$path)
+ Assert-Acl $path $false
 }
 function Stage-NewHost($new,$oldMap,$newMap){
  [IO.Directory]::CreateDirectory($stage) | Out-Null
