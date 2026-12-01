@@ -1213,6 +1213,95 @@ function Invoke-CISynthetic {
   Proof $f
   Write-Host 'UPD_02_ROLLBACK_EVIDENCE_CONFLICT=PASS; STOP_BEFORE_RENAME=YES; FILES=RETAINED; DPAPI=UNCHANGED'
 
+  # IDENT-283-01: realistic ordinary Rollback, then crash during Write-Record.
+  # The same Finalize-RollbackReceipt is used by real physical Recover.
+  foreach($failure in @('after-create','after-partial-write')){
+   $f=New-Fixture ('ordinary-rollback-'+$failure)
+   $g=Guard-For $f
+   $j=[pscustomobject](Canonical-Receipt $f.proof)
+   $rb=Join-Path $f.folder 'rollback'
+   if((Restore-Layout $f.h $f.st $f.bk $f.old $f.new $false $g) -cne 'OLD_HOST_RESTORED'){Stop-Unsafe 'CI_283_01_LAYOUT'}
+   Expected-Error {Write-Record $rb $j $false $failure} 'CI_SYNTHETIC_CRASH'
+   $pending=$rb+'.pending'
+   if((Test-Path $rb) -or -not (Test-Path $pending)){Stop-Unsafe 'CI_283_01_CRASH'}
+   $sha=Sha-File $pending
+   $evidence=$pending+'.interrupted-'+$sha
+   if((Finalize-RollbackReceipt $f.h $f.st $f.bk $rb $j $f.old $f.new $false $g) -cne 'ROLLED_BACK'){
+    Stop-Unsafe 'CI_283_01_RECOVER'
+   }
+   if((Test-Path $pending) -or (Sha-File $evidence) -cne $sha){Stop-Unsafe 'CI_283_01_EVIDENCE'}
+   Assert-ReceiptPair $j (Read-Record $rb $false)
+   if((Finalize-RollbackReceipt $f.h $f.st $f.bk $rb $j $f.old $f.new $false $g) -cne 'ALREADY_RESTORED'){
+    Stop-Unsafe 'CI_283_01_REPEAT'
+   }
+   Assert-HostTree $f.h $f.old $false
+   Assert-HostTree $f.st $f.new $false
+   Proof $f
+   Write-Host "IDENT_283_01_ORDINARY_$failure=PASS; REPEAT=PASS; EVIDENCE=RETAINED; BOTH_HOSTS=VERIFIED; DPAPI=UNCHANGED"
+  }
+  $f=New-Fixture 'ordinary-rollback-evidence-move-crash'
+  $g=Guard-For $f
+  $j=[pscustomobject](Canonical-Receipt $f.proof)
+  $rb=Join-Path $f.folder 'rollback'
+  $null=Restore-Layout $f.h $f.st $f.bk $f.old $f.new $false $g
+  Expected-Error {Write-Record $rb $j $false 'after-partial-write'} 'CI_SYNTHETIC_CRASH'
+  $pending=$rb+'.pending'
+  $sha=Sha-File $pending
+  $evidence=$pending+'.interrupted-'+$sha
+  Expected-Error {Finalize-RollbackReceipt $f.h $f.st $f.bk $rb $j $f.old $f.new $false $g $false 'after-evidence-move'} 'CI_SYNTHETIC_CRASH'
+  if((Test-Path $rb) -or (Test-Path $pending) -or (Sha-File $evidence) -cne $sha){Stop-Unsafe 'CI_283_01_SECOND_CRASH'}
+  if((Finalize-RollbackReceipt $f.h $f.st $f.bk $rb $j $f.old $f.new $false $g $true) -cne 'ROLLED_BACK'){
+   Stop-Unsafe 'CI_283_01_SECOND_RECOVER'
+  }
+  if((Finalize-RollbackReceipt $f.h $f.st $f.bk $rb $j $f.old $f.new $false $g) -cne 'ALREADY_RESTORED' -or
+     (Sha-File $evidence) -cne $sha){Stop-Unsafe 'CI_283_01_SECOND_REPEAT'}
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Proof $f
+  Write-Host 'IDENT_283_01_EVIDENCE_CRASH=PASS; REPEATED=PASS; BOTH_HOSTS=VERIFIED; DPAPI=UNCHANGED'
+
+  # Full canonical pending, unknown foreign pending, foreign evidence collision,
+  # and rollback intent still pointing to the not-yet-restored old backup.
+  foreach($scenario in @('full','foreign','collision','not-restored')){
+   $f=New-Fixture ('ordinary-rollback-'+$scenario)
+   $g=Guard-For $f
+   $j=[pscustomobject](Canonical-Receipt $f.proof)
+   $rb=Join-Path $f.folder 'rollback'
+   $pending=$rb+'.pending'
+   if($scenario -cne 'not-restored'){
+    $null=Restore-Layout $f.h $f.st $f.bk $f.old $f.new $false $g
+   }
+   $raw=if($scenario -ceq 'foreign'){'FOREIGN_UNOWNED'}elseif($scenario -ceq 'full'){Receipt-Text $j.secrets}else{(Receipt-Text $j.secrets).Substring(0,35)}
+   [IO.File]::WriteAllText($pending,$raw,[Text.UTF8Encoding]::new($false))
+   $sha=Sha-File $pending
+   if($scenario -ceq 'collision'){
+    $evidence=$pending+'.interrupted-'+$sha
+    [IO.File]::WriteAllText($evidence,'FOREIGN_EVIDENCE',[Text.UTF8Encoding]::new($false))
+    $foreignSha=Sha-File $evidence
+   }
+   if($scenario -ceq 'full'){
+    if((Finalize-RollbackReceipt $f.h $f.st $f.bk $rb $j $f.old $f.new $false $g) -cne 'ROLLED_BACK'){
+     Stop-Unsafe 'CI_283_01_FULL_PROMOTE'
+    }
+    if(Test-Path $pending){Stop-Unsafe 'CI_283_01_FULL_PENDING_RETAINED'}
+    Assert-ReceiptPair $j (Read-Record $rb $false)
+   }else{
+    $reason=if($scenario -ceq 'foreign'){'STOP_PENDING_ROLLBACK_UNTRUSTED'}elseif($scenario -ceq 'collision'){'STOP_PENDING_ROLLBACK_EVIDENCE_CONFLICT'}else{'STOP_ROLLBACK_BACKUP_CONFLICT'}
+    Expected-Error {Finalize-RollbackReceipt $f.h $f.st $f.bk $rb $j $f.old $f.new $false $g} $reason
+    if((Sha-File $pending) -cne $sha -or (Test-Path $rb)){Stop-Unsafe 'CI_283_01_FOREIGN_TOUCHED'}
+    if($scenario -ceq 'collision' -and (Sha-File $evidence) -cne $foreignSha){Stop-Unsafe 'CI_283_01_COLLISION_TOUCHED'}
+   }
+   if($scenario -ceq 'not-restored'){
+    Assert-HostTree $f.h $f.new $false
+    Assert-HostTree $f.bk $f.old $false
+    if(Test-Path $f.st){Stop-Unsafe 'CI_283_01_UNAUTHORIZED_RENAME'}
+   }else{
+    Assert-HostTree $f.h $f.old $false
+    Assert-HostTree $f.st $f.new $false
+   }
+   Proof $f
+   Write-Host "IDENT_283_01_$scenario=PASS; FOREIGN_UNMODIFIED=YES; BOTH_HOSTS=SAFE; DPAPI=UNCHANGED"
+  }
   # Previous upgrade proof MUST be complete, canonical and unchanged.
   $f=New-Fixture 'previous-upgrade-evidence'
   $prevDir=Join-Path $f.folder 'host-ident006d-upgrade-backup'
