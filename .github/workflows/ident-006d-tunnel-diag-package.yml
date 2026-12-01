@@ -46,14 +46,22 @@ jobs:
           run-id: 46585610696
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/ident006d-old-package
+      - name: Checkout exact audited source for binary provenance
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 508ee87720b95ff8cc5a82eb359e6f215f9c5ec9
+          path: audited-source
+          persist-credentials: false
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
           dotnet-version: '10.0.404'
       - name: Build exact audited Windows host
         run: |
           $ErrorActionPreference='Stop'
-          $root=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research'
+          $root=Join-Path $env:GITHUB_WORKSPACE 'audited-source/integrations/ident-006-research'
           Set-Location $root
+          if((git rev-parse HEAD).Trim() -cne '508ee87720b95ff8cc5a82eb359e6f215f9c5ec9'){throw 'SOURCE_CHECKOUT_MISMATCH'}
+          if((git rev-parse 'HEAD:integrations/ident-006-research/service-host/Program.cs').Trim() -cne 'd8bdea57ca0096c1e73ee6966cad90a5823f3edb'){throw 'AUDITED_HOST_SOURCE_MISMATCH'}
           if((dotnet --version).Trim() -cne '10.0.404'){throw 'SDK_VERSION'}
           dotnet restore service-host/AzIdentResearchHost.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
           if($LASTEXITCODE -ne 0){throw 'LOCKED_RESTORE'}
