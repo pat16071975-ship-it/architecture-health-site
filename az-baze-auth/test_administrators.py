@@ -128,6 +128,89 @@ class AdministratorsTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=1) as pool:
             return pool.submit(write_http).result(timeout=10)
 
+    def _clinical_right_exists(self, uid=3):
+        return self.conn.execute(
+            "SELECT 1 FROM permissions WHERE user_id=? "
+            "AND section='clinical_presentations_create'", (uid,)
+        ).fetchone() is not None
+
+    def _update_user_clinical(self, actor_id, target_id=3, *, checked=False, csrf=True):
+        row = self.conn.execute(
+            "SELECT email,full_name,is_admin,active FROM users WHERE id=?",
+            (target_id,)
+        ).fetchone()
+        data = {"full_name": row["full_name"], "email": row["email"],
+                "active": str(row["active"])}
+        if row["is_admin"]:
+            data["is_admin"] = "1"
+        if checked:
+            data["perm_clinical_presentations_create"] = "1"
+        if csrf:
+            data["csrf"] = "admin-test-csrf"
+        return self.client(actor_id).post(f"/admin/users/{target_id}/edit", data=data)
+
+    def test_clinical_right_checkbox_visible_only_to_owner(self):
+        owner_form = self.client(1).get("/admin/users/3/edit")
+        self.assertEqual(owner_form.status_code, 200)
+        self.assertIn("Клинические презентации", owner_form.text)
+        self.assertIn('name="perm_clinical_presentations_create"', owner_form.text)
+        self.assertIn("Создавать клинические кейсы", owner_form.text)
+        system_admin = self.client(2).get("/admin/users/3/edit")
+        self.assertEqual(system_admin.status_code, 200)
+        self.assertNotIn('name="perm_clinical_presentations_create"', system_admin.text)
+
+    def test_clinical_right_owner_grant_admin_cannot_forge_or_erase(self):
+        self.assertFalse(self._clinical_right_exists())
+        admin_attempt = self._update_user_clinical(2, checked=True)
+        self.assertEqual(admin_attempt.status_code, 302)
+        self.assertFalse(self._clinical_right_exists())
+        owner_grant = self._update_user_clinical(1, checked=True)
+        self.assertEqual(owner_grant.status_code, 302)
+        self.assertTrue(self._clinical_right_exists())
+        owner_form = self.client(1).get("/admin/users/3/edit").text
+        self.assertIn('name="perm_clinical_presentations_create" value="1" checked', owner_form)
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM audit_log "
+            "WHERE target_user_id=3 AND action='clinical_create_granted'"
+        ).fetchone()[0], 1)
+        # Ordinary admin submits the existing form without that hidden checkbox.
+        admin_edit = self._update_user_clinical(2, checked=False)
+        self.assertEqual(admin_edit.status_code, 302)
+        self.assertTrue(self._clinical_right_exists())
+        # Forging a nonexistent clinical checkbox still cannot revoke it.
+        self.assertEqual(self._update_user_clinical(2, checked=True).status_code, 302)
+        self.assertTrue(self._clinical_right_exists())
+        owner_revoke = self._update_user_clinical(1, checked=False)
+        self.assertEqual(owner_revoke.status_code, 302)
+        self.assertFalse(self._clinical_right_exists())
+        self.assertEqual(self.conn.execute(
+            "SELECT COUNT(*) FROM audit_log "
+            "WHERE target_user_id=3 AND action='clinical_create_revoked'"
+        ).fetchone()[0], 1)
+
+    def test_clinical_right_csrf_and_inactive_grant_denied(self):
+        self.assertEqual(self._update_user_clinical(
+            1, checked=True, csrf=False).status_code, 400)
+        self.assertFalse(self._clinical_right_exists())
+        self.conn.execute("UPDATE users SET active=0 WHERE id=3")
+        self.conn.commit()
+        self.assertEqual(self._update_user_clinical(1, checked=True).status_code, 403)
+        self.assertFalse(self._clinical_right_exists())
+        self.assertEqual(self.conn.execute(
+            "SELECT active FROM users WHERE id=3").fetchone()[0], 0)
+
+    def test_clinical_right_not_automatically_granted_to_admin(self):
+        row = self.conn.execute("SELECT * FROM users WHERE id=2").fetchone()
+        self.assertTrue(row["is_admin"])
+        self.assertNotIn("clinical_presentations_create", core.user_permissions(row))
+        self.assertFalse(self._clinical_right_exists(2))
+        self.assertEqual(self._update_user_clinical(
+            1, target_id=2, checked=True).status_code, 302)
+        self.assertTrue(self._clinical_right_exists(2))
+        self.assertEqual(self._update_user_clinical(
+            1, target_id=2, checked=False).status_code, 302)
+        self.assertFalse(self._clinical_right_exists(2))
+
     def test_access_and_permissions_explicit_for_system_admin(self):
         for uid, code in ((None, 302), (1, 200), (2, 403), (3, 200), (4, 200), (5, 200)):
             self.assertEqual(self.client(uid).get("/administrators/").status_code, code)
