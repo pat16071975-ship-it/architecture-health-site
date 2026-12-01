@@ -561,7 +561,7 @@ def create_app():
         user = db().execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         if not user:
             abort(404)
-        if protected_admin_target(user) and not is_owner(g.user):
+        if not is_owner(g.user) and protected_admin_target(user):
             abort(403)
         error = None
         if request.method == "POST":
@@ -618,7 +618,7 @@ def create_app():
         user = db().execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
         if not user:
             abort(404)
-        if protected_admin_target(user) and not is_owner(g.user):
+        if not is_owner(g.user) and protected_admin_target(user):
             abort(403)
         temp_password = secrets.token_urlsafe(10)
         db().execute(
@@ -725,13 +725,58 @@ def is_owner(user):
     return bool(user and OWNER_EMAIL and str(user["email"]).strip().lower() == OWNER_EMAIL)
 
 
-def protected_admin_target(user):
-    """Protect account identity and password from non-owner takeover.
+def has_protected_clinical_case_access(user_id):
+    """Read the real case ACL through an isolated, read-only clinical database.
 
-    A user with explicitly granted clinical case creation is a privileged
-    account, even without system-admin status. Both user edit (including
-    email/identity changes) and password reset must stay owner-only.
+    The private database path comes exclusively from trusted server settings.
+    Missing/unreadable/invalid configuration MUST deny ordinary administrator
+    identity edits and password resets; a missing source cannot mean 'no ACL'.
+    The database is never created, attached to auth.db, or written here.
     """
+    if type(user_id) is not int or user_id <= 0:
+        abort(403)
+    configured = os.environ.get("AZBAZE_CLINICAL_CASE_DB", "").strip()
+    if not configured:
+        abort(403)
+    source = None
+    try:
+        private_file = Path(configured)
+        if not private_file.is_absolute() or private_file.is_symlink():
+            abort(403)
+        private_file = private_file.resolve(strict=True)
+        if not private_file.is_file():
+            abort(403)
+        auth_file = DB_PATH.resolve(strict=True)
+        private_stat, auth_stat = private_file.stat(), auth_file.stat()
+        if (private_stat.st_dev, private_stat.st_ino) == (auth_stat.st_dev, auth_stat.st_ino):
+            abort(403)
+        source = sqlite3.connect(private_file.as_uri() + "?mode=ro",
+                                 uri=True, timeout=1.0)
+        source.execute("PRAGMA query_only=ON")
+        if source.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name IN ('users','permissions') LIMIT 1"
+        ).fetchone():
+            abort(403)
+        # Each capability is a genuine cp_access row tied to a real case.
+        # ALL case grants count as sensitive, including view-only grants.
+        row = source.execute(
+            "SELECT 1 FROM cp_access AS a "
+            "JOIN cp_cases AS c ON c.id=a.case_id "
+            "WHERE a.actor_id=? AND a.capability IN ('view','edit','export','manage') "
+            "LIMIT 1", (user_id,),
+        ).fetchone()
+        return row is not None
+    except (OSError, sqlite3.Error, ValueError) as exc:
+        # Never turn a clinical ACL backend outage into an account-takeover path.
+        abort(403)
+    finally:
+        if source is not None:
+            source.close()
+
+
+def protected_admin_target(user):
+    """Protect account identity and passwords based on ALL clinical grants."""
     return bool(
         user and (
             is_owner(user)
@@ -740,6 +785,7 @@ def protected_admin_target(user):
                 explicit_permissions(user["id"])
                 & ({"admins_reopen"} | clinical_rights.CLINICAL_PERMISSION_KEYS)
             )
+            or has_protected_clinical_case_access(user["id"])
         )
     )
 
