@@ -22,8 +22,10 @@ from .engine import Asset, MAX_IMAGE_BYTES, MAX_IMAGE_PIXELS, build_internal_com
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS cp_cases (
   id TEXT PRIMARY KEY, scope_key TEXT NOT NULL, case_code TEXT NOT NULL,
-  doctor_label TEXT NOT NULL, created_by INTEGER NOT NULL,
-  created_at TEXT NOT NULL, UNIQUE(scope_key, case_code)
+  doctor_label TEXT NOT NULL, exam_type TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '', created_by INTEGER NOT NULL,
+  created_at TEXT NOT NULL, UNIQUE(scope_key, case_code),
+  CHECK(exam_type IN ('functional','before_after','timeline'))
 );
 CREATE TABLE IF NOT EXISTS cp_access (
   case_id TEXT NOT NULL REFERENCES cp_cases(id), actor_id INTEGER NOT NULL,
@@ -32,7 +34,8 @@ CREATE TABLE IF NOT EXISTS cp_access (
 );
 CREATE TABLE IF NOT EXISTS cp_stages (
   id TEXT PRIMARY KEY, case_id TEXT NOT NULL REFERENCES cp_cases(id),
-  stage_date TEXT NOT NULL, created_by INTEGER NOT NULL,
+  stage_date TEXT NOT NULL, stage_label TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '', created_by INTEGER NOT NULL,
   created_at TEXT NOT NULL, UNIQUE(case_id, stage_date)
 );
 CREATE TABLE IF NOT EXISTS cp_media (
@@ -98,6 +101,14 @@ def _label(value, limit=120):
     return value
 
 
+def _optional_text(value, limit):
+    if not isinstance(value, str) or len(value) > limit:
+        raise ValueError("Invalid note length")
+    if any((ord(ch) < 32 and ch not in "\n\r\t") or ord(ch) == 127 for ch in value):
+        raise ValueError("Control characters prohibited")
+    return value.strip()
+
+
 def _day(value):
     if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
         raise ValueError("Invalid stage date")
@@ -133,18 +144,25 @@ def _audit(conn, case_id, actor_id, action, details=""):
                  " VALUES(?,?,?,?,?)", (case_id, actor_id, action, _utc(), details))
 
 
-def create_case(conn, *, scope_key, case_code, doctor_label, actor_id):
+def create_case(conn, *, scope_key, case_code, doctor_label, actor_id,
+                exam_type="functional", description=""):
     """The trusted caller supplies scope and actor, NOT public form fields."""
     scope_key = _label(scope_key, 80)
     case_code = _label(case_code, 80)
     doctor_label = _label(doctor_label)
+    description = _optional_text(description, 1000)
+    if exam_type not in ("functional", "before_after", "timeline"):
+        raise ValueError("Invalid examination protocol")
     _actor(actor_id)
     if not re.fullmatch(r"[A-Za-zА-Яа-яЁё0-9_-]+", case_code):
         raise ValueError("Opaque case code required; no personal identifiers")
     case_id = _id()
     with _write(conn):
-        conn.execute("INSERT INTO cp_cases VALUES(?,?,?,?,?,?)",
-                     (case_id, scope_key, case_code, doctor_label, actor_id, _utc()))
+        conn.execute("INSERT INTO cp_cases "
+                     "(id,scope_key,case_code,doctor_label,exam_type,description,created_by,created_at) "
+                     "VALUES(?,?,?,?,?,?,?,?)",
+                     (case_id, scope_key, case_code, doctor_label,
+                      exam_type, description, actor_id, _utc()))
         for capability in _CAPABILITIES:
             conn.execute("INSERT INTO cp_access VALUES(?,?,?)",
                          (case_id, actor_id, capability))
@@ -177,13 +195,19 @@ def list_cases(conn, *, scope_key, actor_id):
     ).fetchall()
 
 
-def add_stage(conn, *, case_id, scope_key, actor_id, stage_date):
+def add_stage(conn, *, case_id, scope_key, actor_id, stage_date,
+              stage_label="", note=""):
     stage_date = _day(stage_date)
+    stage_label = _optional_text(stage_label, 120)
+    note = _optional_text(note, 1000)
     stage_id = _id()
     with _write(conn):
         _require(conn, case_id, scope_key, actor_id, "edit")
-        conn.execute("INSERT INTO cp_stages VALUES(?,?,?,?,?)",
-                     (stage_id, case_id, stage_date, actor_id, _utc()))
+        conn.execute("INSERT INTO cp_stages "
+                     "(id,case_id,stage_date,stage_label,note,created_by,created_at) "
+                     "VALUES(?,?,?,?,?,?,?)",
+                     (stage_id, case_id, stage_date, stage_label, note,
+                      actor_id, _utc()))
         _audit(conn, case_id, actor_id, "stage.created", stage_date)
     return stage_id
 
