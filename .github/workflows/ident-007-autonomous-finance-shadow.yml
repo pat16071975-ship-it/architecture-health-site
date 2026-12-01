@@ -1,0 +1,56 @@
+# SOURCE ONLY: new read-only financial shadow view. Never deploy or read clinical data.
+name: IDENT-007 autonomous finance shadow source-only
+on:
+  push:
+    branches: ['feat/ident-007-autonomous-finance-shadow-20261201']
+    paths:
+      - 'integrations/ident-007-autonomous-finance/**'
+      - '.github/workflows/ident-007-autonomous-finance-shadow.yml'
+permissions:
+  contents: read
+jobs:
+  shadow-history-and-reconciliation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Pin audited base and permit exactly four new files
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=5493254e62eb8b709828d978640547ec61c240d2
+          git cat-file -e "$base^{commit}"
+          test "$(git rev-parse "$base:integrations/ident-006-sender/src/Journal.cs")" = 6bdda52b278646c5005356ba2172d87174b1e4a5
+          test "$(git rev-parse "$base:integrations/ident-006-sender/src/Program.cs")" = e554976297d669727609513ce08c3cfab52e4181
+          test "$(git rev-parse "$base:integrations/ident-006-receiver/gateway.py")" = 233865f4c961e6a2e9fe9fac9fd50a8c1ab222c4
+          test "$(git rev-parse "$base:integrations/ident-006-sender/sql/payments_daily_v1.sql")" = 8c4be81f272a06a2c90140f0d0801c3106f95d13
+          test "$(git rev-parse "HEAD:integrations/ident-006-sender/src/Journal.cs")" = 6bdda52b278646c5005356ba2172d87174b1e4a5
+          test "$(git rev-parse "HEAD:integrations/ident-006-sender/src/Program.cs")" = e554976297d669727609513ce08c3cfab52e4181
+          test "$(git rev-parse "HEAD:integrations/ident-006-receiver/gateway.py")" = 233865f4c961e6a2e9fe9fac9fd50a8c1ab222c4
+          test "$(git rev-parse "HEAD:integrations/ident-006-sender/sql/payments_daily_v1.sql")" = 8c4be81f272a06a2c90140f0d0801c3106f95d13
+          git diff --name-only "$base" HEAD | LC_ALL=C sort > /tmp/actual-files.txt
+          printf '%s\n' \
+            .github/workflows/ident-007-autonomous-finance-shadow.yml \
+            integrations/ident-007-autonomous-finance/README.md \
+            integrations/ident-007-autonomous-finance/shadow_finance.py \
+            integrations/ident-007-autonomous-finance/tests/test_shadow_finance.py | LC_ALL=C sort > /tmp/expected-files.txt
+          diff -u /tmp/expected-files.txt /tmp/actual-files.txt
+          echo 'IDENT007_EXACT_FOUR_FILE_DELTA=PASS; EXISTING_SENDER_RECEIVER_SQL=UNCHANGED'
+      - name: Python 3 read-only finance projection and full-history planning tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -m unittest discover -s integrations/ident-007-autonomous-finance/tests -p 'test_*.py' -v
+          echo 'IDENT007_FINANCE_SHADOW_TESTS=PASS; SYNTHETIC_SQLITE=YES; LIVE_IDENT=NONE; AZ_BAZE=UNMODIFIED'
+      - name: No deployment or external connectivity
+        shell: bash
+        run: |
+          set -euo pipefail
+          test ! -f integrations/ident-007-autonomous-finance/.env
+          test ! -d integrations/ident-007-autonomous-finance/data
+          test "$(git diff --name-only 5493254e62eb8b709828d978640547ec61c240d2 HEAD | wc -l)" -eq 4
+          echo 'SOURCE_ONLY_IDENT_007_FINANCE_CI=PASS; DEPLOY=NONE; SERVICE=NONE; PATIENT_DATA=NONE; PRODUCTION=NONE'
