@@ -134,6 +134,13 @@ def _safe_database(path: Path) -> Path:
             "SHADOW_FILE_UNSAFE")
     require(stat.S_ISDIR(parent.st_mode) and parent.st_uid == os.geteuid() and
             stat.S_IMODE(parent.st_mode) == 0o700, "SHADOW_DIRECTORY_UNSAFE")
+    for ancestor in path.parents:
+        item = ancestor.lstat()
+        require(stat.S_ISDIR(item.st_mode) and item.st_uid in (0, os.geteuid()),
+                "SHADOW_ANCESTOR_UNSAFE")
+        world_writable = bool(stat.S_IMODE(item.st_mode) & 0o022)
+        safe_sticky = item.st_uid == 0 and bool(item.st_mode & stat.S_ISVTX)
+        require(not world_writable or safe_sticky, "SHADOW_ANCESTOR_UNSAFE")
     for suffix in ("-wal", "-shm"):
         require(not Path(str(path) + suffix).exists() and
                 not Path(str(path) + suffix).is_symlink(), "SHADOW_SIDECAR_UNEXPECTED")
@@ -257,7 +264,7 @@ def read_period(path: Path, scope: Scope, date_from: str, date_to_exclusive: str
         "organization_id": scope.organization_id,
         "date_from": date_from, "date_to_exclusive": date_to_exclusive,
         "source_first_day": seed_start, "source_covered_to_exclusive": maximum_end,
-        "earliest_source_day_verified_externally": anchor is not None,
+        "earliest_source_day_matches_supplied_anchor": anchor is not None,
         "coverage": "complete_for_requested_period_in_shadow",
         "independent_source_reconciliation": "not_performed",
         "batch_count": count,
