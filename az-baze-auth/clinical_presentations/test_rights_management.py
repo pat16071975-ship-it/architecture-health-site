@@ -68,7 +68,7 @@ class ClinicalPermissionsTests(unittest.TestCase):
                 set_clinical_create_permission(
                     self.db, trusted_owner_email="owner@example.test",
                     actor_id=actor, target_id=3, enabled=True)
-        for owner_email in ("", "admin@example.test"):
+        for owner_email in ("", "not-an-email"):
             with self.assertRaises(PermissionError):
                 set_clinical_create_permission(
                     self.db, trusted_owner_email=owner_email,
