@@ -23,8 +23,6 @@ from flask import (
     Blueprint, abort, g, redirect, render_template, request, send_file,
     session, url_for,
 )
-from werkzeug.exceptions import HTTPException
-
 from . import case_access, case_store, encrypted_store
 from .engine import MAX_IMAGE_BYTES, _load_protocol
 
@@ -136,6 +134,15 @@ def make_secure_blueprint(*, trusted_principal, open_private_case_db,
     @bp.errorhandler(ValueError)
     def bad_form(_exc):
         return "Некорректные данные формы.", 400
+
+    @bp.errorhandler(RuntimeError)
+    @bp.errorhandler(sqlite3.Error)
+    def backend_unavailable(_exc):
+        # Do not expose key IDs, DB filenames, ciphertext/ZIP details or
+        # storage exceptions. A failed encryption provider is never success.
+        return "Клиническое хранилище недоступно.", 503, {
+            "Cache-Control": "no-store, private"
+        }
 
     def sensitive_payload(payload, mime, filename):
         response = send_file(
