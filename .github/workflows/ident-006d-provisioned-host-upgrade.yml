@@ -1,0 +1,50 @@
+name: IDENT-006D provisioned host upgrade source-only laboratory
+on:
+  push:
+    branches: ['feat/ident-006d-provisioned-host-upgrade-20261201']
+    paths:
+      - 'integrations/ident-006-research/deploy/Upgrade-ProvisionedIdent006DHost.ps1'
+      - '.github/workflows/ident-006d-provisioned-host-upgrade.yml'
+permissions:
+  contents: read
+jobs:
+  guarded-host-upgrade:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Pinned source-only scope
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='5493254e62eb8b709828d978640547ec61c240d2'
+          $allowed=@(
+            'integrations/ident-006-research/deploy/Upgrade-ProvisionedIdent006DHost.ps1',
+            '.github/workflows/ident-006d-provisioned-host-upgrade.yml'
+          )
+          $changed=@(git diff --name-only $base HEAD)
+          if($LASTEXITCODE -ne 0 -or $changed.Count -ne 2){throw 'UNEXPECTED_CHANGE_COUNT'}
+          foreach($name in $changed){if($name -cnotin $allowed){throw 'UNRELATED_SOURCE_CHANGE'}}
+          $hostBlob=(git rev-parse 'HEAD:integrations/ident-006-research/service-host/Program.cs').Trim()
+          if($LASTEXITCODE -ne 0 -or $hostBlob -cne '4d63bb04e854baba4758c99409bc3231c60db5e3'){throw 'AUDITED_HOST_SOURCE_CHANGED'}
+          Write-Host 'PINNED_HOST=PASS; ALLOWED_SOURCE_FILES=2; OTHER_CODE=UNCHANGED; EX18_4=UNTOUCHED'
+      - name: Windows PowerShell 5.1 and PowerShell 7 synthetic safety
+        run: |
+          $ErrorActionPreference='Stop'
+          $script=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research/deploy/Upgrade-ProvisionedIdent006DHost.ps1'
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count -ne 0){$errors|ForEach-Object{Write-Host "SYNTAX_ERROR=$($_.Message)"};throw 'UPGRADE_SYNTAX'}
+          $text=[IO.File]::ReadAllText($script)
+          foreach($forbidden in @('Start-Service','Restart-Service','Set-Service','Invoke-Sqlcmd','sqlcmd.exe')){
+            if($text.Contains($forbidden)){throw 'FORBIDDEN_RUNTIME_ACTION'}
+          }
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script -Mode CISynthetic
+          if($LASTEXITCODE -ne 0){throw 'WINPS51_SYNTHETIC_FAILED'}
+          & pwsh -NoProfile -NonInteractive -File $script -Mode CISynthetic
+          if($LASTEXITCODE -ne 0){throw 'PWSH7_SYNTHETIC_FAILED'}
+          Write-Host 'HOST_UPGRADE_SOURCE_ONLY=PASS; WINPS51=PASS; PWSH7=PASS; EX18_4=UNTOUCHED; IDENT=UNTOUCHED; SQL=NONE; TUNNEL=NONE; MERGE_DEPLOY=NONE'
