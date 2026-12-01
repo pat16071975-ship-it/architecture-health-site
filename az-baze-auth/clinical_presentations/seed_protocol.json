@@ -1,0 +1,193 @@
+{
+  "id": "az-cp-001-seed",
+  "version": "0.1.0",
+  "based_on": "AZ-CP-001 v1.0 (2026-11-30), section 5",
+  "status": "SEED_ONLY_PENDING_EXACT_30_SLIDE_MAP",
+  "note": "These are slot groups stated in the approved task; exact slide-by-slide Dubsky ordering and required flags are not inferred.",
+  "slots": [
+    {
+      "id": "face_neutral",
+      "title": "Лицо — анфас нейтрально",
+      "group": "face",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "face_smile",
+      "title": "Лицо — анфас улыбка",
+      "group": "face",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "face_profile_left",
+      "title": "Лицо — профиль слева",
+      "group": "face",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "face_profile_right",
+      "title": "Лицо — профиль справа",
+      "group": "face",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "posture_front",
+      "title": "Осанка — полный рост анфас",
+      "group": "posture",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "posture_left",
+      "title": "Осанка — профиль слева",
+      "group": "posture",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "posture_back",
+      "title": "Осанка — со спины",
+      "group": "posture",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "posture_right",
+      "title": "Осанка — профиль справа",
+      "group": "posture",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "bite_front",
+      "title": "Прикус — фронтально",
+      "group": "dentition",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "bite_right",
+      "title": "Прикус — справа",
+      "group": "dentition",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "bite_left",
+      "title": "Прикус — слева",
+      "group": "dentition",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "arch_upper",
+      "title": "Верхняя челюсть",
+      "group": "dentition",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "arch_lower",
+      "title": "Нижняя челюсть",
+      "group": "dentition",
+      "required": null,
+      "slide_number": null,
+      "allow_video": false
+    },
+    {
+      "id": "diagnostic_extra",
+      "title": "Диагностический материал",
+      "group": "diagnostic",
+      "required": null,
+      "slide_number": null,
+      "allow_video": true
+    },
+    {
+      "id": "jaw_lateral",
+      "title": "Боковые движения челюсти",
+      "group": "function",
+      "required": null,
+      "slide_number": null,
+      "allow_video": true
+    },
+    {
+      "id": "jaw_protrusive",
+      "title": "Протрузионные движения челюсти",
+      "group": "function",
+      "required": null,
+      "slide_number": null,
+      "allow_video": true
+    },
+    {
+      "id": "tongue",
+      "title": "Оценка языка",
+      "group": "function",
+      "required": null,
+      "slide_number": null,
+      "allow_video": true
+    },
+    {
+      "id": "swallow",
+      "title": "Глотание",
+      "group": "function",
+      "required": null,
+      "slide_number": null,
+      "allow_video": true
+    },
+    {
+      "id": "chew",
+      "title": "Жевание",
+      "group": "function",
+      "required": null,
+      "slide_number": null,
+      "allow_video": true
+    },
+    {
+      "id": "speech",
+      "title": "Речь",
+      "group": "function",
+      "required": null,
+      "slide_number": null,
+      "allow_video": true
+    },
+    {
+      "id": "gait",
+      "title": "Походка",
+      "group": "function",
+      "required": null,
+      "slide_number": null,
+      "allow_video": true
+    },
+    {
+      "id": "turn",
+      "title": "Поворот",
+      "group": "function",
+      "required": null,
+      "slide_number": null,
+      "allow_video": true
+    },
+    {
+      "id": "mouth_open",
+      "title": "Открывание рта",
+      "group": "function",
+      "required": null,
+      "slide_number": null,
+      "allow_video": true
+    }
+  ]
+}
