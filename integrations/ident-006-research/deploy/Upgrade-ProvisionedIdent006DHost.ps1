@@ -815,7 +815,8 @@ function Invoke-CISynthetic {
   $final=Join-Path $f.folder 'complete'
   $rb=Join-Path $f.folder 'rollback'
   $full=Receipt-Text $record.secrets
-  [IO.File]::WriteAllText($pending,$full.Substring(0,$full.Length-17),[Text.UTF8Encoding]::new($false))
+  Expected-Error {Write-Record $final $record $false 'after-partial-write'} 'CI_SYNTHETIC_CRASH'
+  if(-not (Test-Path $pending) -or (Test-Path $final)){Stop-Unsafe 'CI_PENDING_WRITE_FAULT'}
   $pendingBefore=Sha-File $pending
   $result=Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g
   if($result -cne 'OLD_HOST_RESTORED' -or (Test-Path $f.bk) -or
@@ -834,6 +835,27 @@ function Invoke-CISynthetic {
   Assert-HostTree $f.st $f.new $false
   Proof $f
   Write-Host 'UPD_02_PENDING_REPEAT=PASS; RECOVERY=IDEMPOTENT; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; DPAPI=UNCHANGED'
+
+  # Crash immediately after creation leaves a zero-byte uncommitted pending.
+  $f=New-Fixture 'complete-pending-empty'
+  $g=Guard-For $f
+  $record=[pscustomobject](Canonical-Receipt $f.proof)
+  $pending=Join-Path $f.folder 'complete.pending'
+  $final=Join-Path $f.folder 'complete'
+  $rb=Join-Path $f.folder 'rollback'
+  Expected-Error {Write-Record $final $record $false 'after-create'} 'CI_SYNTHETIC_CRASH'
+  if(-not (Test-Path $pending) -or (Get-Item $pending).Length -ne 0){Stop-Unsafe 'CI_PENDING_EMPTY_WRITE'}
+  $result=Recover-PendingCompletion $f.h $f.st $f.bk $pending $final $rb $record $f.old $f.new $false $g
+  if($result -cne 'OLD_HOST_RESTORED' -or (Test-Path $final) -or (Get-Item $pending).Length -ne 0){
+   Stop-Unsafe 'CI_PENDING_EMPTY_RECOVERY'
+  }
+  Assert-HostTree $f.h $f.old $false
+  Assert-HostTree $f.st $f.new $false
+  Assert-ReceiptPair $record (Read-Record $rb $false)
+  Proof $f
+  Write-Host 'UPD_02_PENDING_ZERO_BYTE=PASS; REAL_WRITE_FAULT=PASS; FULL_RECOVERY=PASS; BOTH_HOSTS=VERIFIED; DPAPI=UNCHANGED'
+
+
 
   # Crash after first rename during recovery; resume from exact same helper.
   $f=New-Fixture 'complete-pending-crash-during-rollback'
