@@ -1,0 +1,24 @@
+name: AZ-CP-001 clinical JPEG foundation
+
+on:
+  pull_request:
+    paths:
+      - "az-baze-auth/clinical_presentations/**"
+      - ".github/workflows/az-clinical-presentations.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source-only-renderer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -m pip install Pillow==11.3.0 Flask==3.1.1 cryptography==50.0.1
+      - name: Synthetic JPEG/ZIP regression — no patients, no network
+        working-directory: az-baze-auth
+        run: python -B -m unittest -v clinical_presentations.test_engine clinical_presentations.test_case_store clinical_presentations.test_web clinical_presentations.test_template_geometry clinical_presentations.test_integration clinical_presentations.test_rights_management clinical_presentations.test_encrypted_store clinical_presentations.test_case_access
