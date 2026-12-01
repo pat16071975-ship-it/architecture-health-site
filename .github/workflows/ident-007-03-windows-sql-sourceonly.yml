@@ -30,7 +30,10 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'
           $base='acf9209024039c727495e4ed351f82a59525e0ec'
-          if((dotnet --version).Trim() -cne '10.0.404'){throw 'SDK_DRIFT'}
+          $sdkRoot=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-03-windows-executor'
+          Push-Location $sdkRoot
+          try { if((dotnet --version).Trim() -cne '10.0.404'){throw 'SDK_DRIFT'} }
+          finally { Pop-Location }
           $expectedBlobs=@{
             'integrations/ident-006-sender/src/SqlReader.cs'='d478aee6b78afc253ea1282a298f0444d26ecd61'
             'integrations/ident-006-sender/src/Contract.cs'='2143ccd9637f9c1716ce8ca217e07d66e9835620'
@@ -59,6 +62,7 @@ jobs:
             'integrations/ident-007-03-windows-executor/HistoricalSqlExecutor.csproj'
             'integrations/ident-007-03-windows-executor/NuGet.Config'
             'integrations/ident-007-03-windows-executor/README.md'
+            'integrations/ident-007-03-windows-executor/global.json'
             'integrations/ident-007-03-windows-executor/packages.lock.json'
             'integrations/ident-007-03-windows-executor/tests/HistoryTests.cs'
             'integrations/ident-007-03-windows-executor/tests/HistoryTests.csproj'
@@ -67,7 +71,7 @@ jobs:
           $actual=@(git diff --name-only $base HEAD | Sort-Object)
           if($LASTEXITCODE -ne 0 -or $expected.Count -ne $actual.Count -or
              (Compare-Object $expected $actual)){throw 'DELTA_OUT_OF_SCOPE'}
-          Write-Host 'IDENT00703_EXACT_NINE_FILE_DELTA=PASS; IDENT006ABC=UNCHANGED; SQL_PROFILES=UNCHANGED'
+          Write-Host 'IDENT00703_EXACT_TEN_FILE_DELTA=PASS; IDENT006ABC=UNCHANGED; SQL_PROFILES=UNCHANGED'
       - name: Restore and compile restricted Windows x64 library
         run: |
           $ErrorActionPreference='Stop'
