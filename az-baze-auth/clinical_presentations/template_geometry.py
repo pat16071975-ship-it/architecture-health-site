@@ -1,6 +1,6 @@
 """Exact source geometry without any private picture, video, text or patient bytes.
 
-Original local reference: Дубский Н.А шаблон(1).pptx (30 slides).
+Original local reference: закрытый клинический эталон PPTX (30 slides).
 Coordinates: PowerPoint EMU, image/video/text shape order as in PPTX.
 This is source geometry, NOT an approved two-date placement or a slot mapping.
 """
