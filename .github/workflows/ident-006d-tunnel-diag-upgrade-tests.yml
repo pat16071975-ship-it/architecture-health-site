@@ -1,0 +1,126 @@
+# SOURCE ONLY: second host upgrade synthetic safety and pinned ZIP inspection.
+name: IDENT-006D second host diagnostic upgrade source-only safety
+on:
+  push:
+    branches: ['feat/ident-006d-tunnel-diag-guarded-upgrade-20261201']
+    paths:
+      - 'integrations/ident-006-research/deploy/Upgrade-DiagnosticIdent006DHost.ps1'
+      - '.github/workflows/ident-006d-tunnel-diag-upgrade-tests.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  guarded-upgrade:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Pinned source and exact three-file scope
+        run: |
+          $ErrorActionPreference='Stop'
+          $audited='508ee87720b95ff8cc5a82eb359e6f215f9c5ec9'
+          $changed=@(git diff --name-only $audited HEAD)
+          $allowed=@(
+            '.github/workflows/ident-006d-tunnel-diag-package.yml',
+            '.github/workflows/ident-006d-tunnel-diag-upgrade-tests.yml',
+            'integrations/ident-006-research/deploy/Upgrade-DiagnosticIdent006DHost.ps1'
+          )
+          if($LASTEXITCODE -ne 0 -or $changed.Count -ne 3){throw 'UNEXPECTED_CHANGE_COUNT'}
+          foreach($p in $changed){if($p -cnotin $allowed){throw 'UNRELATED_CHANGE'}}
+          $hostBlob=(git rev-parse 'HEAD:integrations/ident-006-research/service-host/Program.cs').Trim()
+          if($LASTEXITCODE -ne 0 -or $hostBlob -cne 'd8bdea57ca0096c1e73ee6966cad90a5823f3edb'){throw 'AUDITED_HOST_SOURCE_CHANGED'}
+          $script=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research/deploy/Upgrade-DiagnosticIdent006DHost.ps1'
+          $text=[IO.File]::ReadAllText($script)
+          foreach($pin in @(
+           '2a3c7ebed4e9184d8b4716e6afb17037129a5d91e8be5f7a15f4e45fc0428d08',
+           'b317a435b1b273c40999ef23e168c73a232ece844a0aef8b557292f63a122dd9',
+           'd907d4c4ae2e8712435a1bee9244747caf803526e8b947fa934c1c780dee38a4',
+           '508ee87720b95ff8cc5a82eb359e6f215f9c5ec9',
+           '5493254e62eb8b709828d978640547ec61c240d2'
+          )){if(-not $text.Contains($pin)){throw 'BUNDLE_PINS_MISSING'}}
+          foreach($forbidden in @('Start-Service','Restart-Service','Set-Service','Invoke-Sqlcmd','sqlcmd.exe')){
+           if($text.Contains($forbidden)){throw 'FORBIDDEN_RUNTIME_ACTION'}
+          }
+          $tokens=$null;$errors=$null
+          [System.Management.Automation.Language.Parser]::ParseFile($script,[ref]$tokens,[ref]$errors)|Out-Null
+          if($errors.Count){$errors|ForEach-Object{Write-Host "SYNTAX_ERROR=$($_.Message)"};throw 'SCRIPT_SYNTAX'}
+          Write-Host 'PINNED_UPGRADE_SCOPE=PASS; HOST_SOURCE=UNCHANGED; INSTALLER=SEPARATE; EX18_4=UNTOUCHED'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: IDENT-006D-EX18-4-source-only-candidate
+          run-id: 46393932422
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ident006d-upgrade-ci-original
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: IDENT-006D-EX18-4-source-only-candidate
+          run-id: 46585610696
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ident006d-upgrade-ci-old
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: IDENT-006D-DIAG-508ee877-host-only-candidate
+          run-id: 46609981005
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ident006d-upgrade-ci-new
+      - name: Windows PowerShell 5.1 and PowerShell 7 negative recovery
+        run: |
+          $ErrorActionPreference='Stop'
+          $script=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research/deploy/Upgrade-DiagnosticIdent006DHost.ps1'
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script -Mode CISynthetic
+          if($LASTEXITCODE -ne 0){throw 'WINPS51_SYNTHETIC_FAILED'}
+          & pwsh -NoProfile -NonInteractive -File $script -Mode CISynthetic
+          if($LASTEXITCODE -ne 0){throw 'PWSH7_SYNTHETIC_FAILED'}
+          Write-Host 'HOST_DIAG_UPGRADE_SYNTHETIC=PASS; WINPS51=PASS; PWSH7=PASS; IDENT=NONE; SERVICE=NONE; SQL=NONE; TUNNEL=NONE'
+      - name: Byte-verify original plus both pinned ZIPs and host-only source delta
+        run: |
+          $ErrorActionPreference='Stop'
+          $script=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research/deploy/Upgrade-DiagnosticIdent006DHost.ps1'
+          $originalZip=Join-Path $env:RUNNER_TEMP 'ident006d-upgrade-ci-original/IDENT-006D-EX18-4-source-only-candidate.zip'
+          $oldZip=Join-Path $env:RUNNER_TEMP 'ident006d-upgrade-ci-old/IDENT-006D-EX18-4-source-only-candidate.zip'
+          $newZip=Join-Path $env:RUNNER_TEMP 'ident006d-upgrade-ci-new/IDENT-006D-DIAG-508ee877-host-only-candidate.zip'
+          & powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $script -Mode CIPackage -OriginalPackage $originalZip -OldPackage $oldZip -NewPackage $newZip
+          if($LASTEXITCODE -ne 0){throw 'WINPS51_PINNED_PACKAGE_FAILED'}
+          & pwsh -NoProfile -NonInteractive -File $script -Mode CIPackage -OriginalPackage $originalZip -OldPackage $oldZip -NewPackage $newZip
+          if($LASTEXITCODE -ne 0){throw 'PWSH7_PINNED_PACKAGE_FAILED'}
+          Write-Host 'HOST_DIAG_RELEASE_GUARDS=PASS; PR280_RECEIPTS=PROTECTED; RELEASE=NOT_APPLIED; EX18_4=UNTOUCHED; MERGE_DEPLOY=NONE'
+      - name: Seal source-only kit for review (no execution)
+        run: |
+          $ErrorActionPreference='Stop'
+          $stage=Join-Path $env:RUNNER_TEMP 'ident006d-diag-kit'
+          [IO.Directory]::CreateDirectory($stage) | Out-Null
+          $script=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research/deploy/Upgrade-DiagnosticIdent006DHost.ps1'
+          $newZip=Join-Path $env:RUNNER_TEMP 'ident006d-upgrade-ci-new/IDENT-006D-DIAG-508ee877-host-only-candidate.zip'
+          if((Get-FileHash $newZip -Algorithm SHA256).Hash.ToLowerInvariant() -cne '2a3c7ebed4e9184d8b4716e6afb17037129a5d91e8be5f7a15f4e45fc0428d08'){throw 'CANDIDATE_PIN_CHANGED'}
+          Copy-Item -LiteralPath $script -Destination (Join-Path $stage 'Upgrade-DiagnosticIdent006DHost.ps1')
+          Copy-Item -LiteralPath $newZip -Destination (Join-Path $stage 'IDENT-006D-DIAG-508ee877-host-only-candidate.zip')
+          $scriptSha=(Get-FileHash (Join-Path $stage 'Upgrade-DiagnosticIdent006DHost.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
+          @(
+           'SOURCE_ONLY=YES; PHYSICAL_INSTALL=NOT_AUTHORIZED; DO_NOT_EXECUTE',
+           'REPOSITORY=pat16071975-ship-it/architecture-health-site',
+           'AUDITED_DIAGNOSTIC_SOURCE=508ee87720b95ff8cc5a82eb359e6f215f9c5ec9',
+           'ORIGINAL_PR280_PREVIOUS_BACKUP_ZIP_SHA256=d907d4c4ae2e8712435a1bee9244747caf803526e8b947fa934c1c780dee38a4',
+           'ORIGINAL_PACKAGE_SOURCE=GitHub_Actions_run_46393932422',
+           'PHYSICAL_UPGRADE_REQUIRES_OriginalPackage_OLD_ARCHIVE=YES',
+           'IDENT-283-01=FIXED_SOURCE_ONLY; IDENT-283-02=FIXED_SOURCE_ONLY; AUDIT_PENDING=YES',
+           'OLD_INSTALLED_PACKAGE_SHA256=b317a435b1b273c40999ef23e168c73a232ece844a0aef8b557292f63a122dd9',
+           'NEW_DIAGNOSTIC_PACKAGE_SHA256=2a3c7ebed4e9184d8b4716e6afb17037129a5d91e8be5f7a15f4e45fc0428d08',
+           "UPGRADE_SCRIPT_SHA256=$scriptSha",
+           'INDEPENDENT_AUDIT=PENDING; EX18_4=UNTOUCHED; SERVICE=STOPPED',
+           'NO_MERGE_DEPLOY_INSTALL_RUN_SERVICE_OR_PHYSICAL_RECOVER'
+          ) | Set-Content -LiteralPath (Join-Path $stage 'SOURCE-ONLY-READ-ME.txt') -Encoding utf8NoBOM
+          $kit=Join-Path $env:RUNNER_TEMP 'IDENT-006D-DIAG-SOURCE-ONLY-PRE-AUDIT-KIT.zip'
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $kit -CompressionLevel Optimal
+          Write-Host "HOST_DIAG_KIT=PASS; SHA256=$((Get-FileHash $kit -Algorithm SHA256).Hash.ToLowerInvariant()); SCRIPT_SHA256=$scriptSha; INSTALL=NONE"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: IDENT-006D-DIAG-SOURCE-ONLY-PRE-AUDIT-KIT
+          path: ${{ runner.temp }}/IDENT-006D-DIAG-SOURCE-ONLY-PRE-AUDIT-KIT.zip
+          retention-days: 14
+          if-no-files-found: error
