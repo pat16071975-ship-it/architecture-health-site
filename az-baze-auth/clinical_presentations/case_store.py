@@ -265,10 +265,10 @@ def latest_photos(conn, *, case_id, scope_key, actor_id, dates):
     """Resolve revisions only within the authorized case, never across patients."""
     _require(conn, case_id, scope_key, actor_id, "view")
     normalized = tuple(_day(v) for v in dates)
-    if len(normalized) != 2 or normalized[0] == normalized[1]:
-        raise ValueError("Two distinct dates required")
+    if len(normalized) != 2 or normalized[0] >= normalized[1]:
+        raise ValueError("Comparison dates must be strictly chronological")
     rows = conn.execute(
-        "SELECT s.stage_date,m.slot_id,m.original_bytes,m.mime_type "
+        "SELECT s.stage_date,m.slot_id,m.original_bytes,m.mime_type,m.sha256 "
         "FROM cp_media m JOIN cp_stages s ON s.id=m.stage_id "
         "WHERE s.case_id=? AND s.stage_date IN (?,?) AND m.revision=("
         "SELECT MAX(x.revision) FROM cp_media x "
@@ -276,7 +276,15 @@ def latest_photos(conn, *, case_id, scope_key, actor_id, dates):
         "ORDER BY s.stage_date,m.slot_id",
         (case_id, *normalized),
     ).fetchall()
-    return [Asset(d, slot, bytes(original), mime, False) for d, slot, original, mime in rows]
+    assets = []
+    for stage_date, slot, original, mime, stored_sha256 in rows:
+        # Verify ORIGINAL stored bytes before decoding, displaying or rendering.
+        # A visually valid but altered PNG/JPEG must never silently pass.
+        payload = bytes(original)
+        if hashlib.sha256(payload).hexdigest() != stored_sha256:
+            raise RuntimeError("Stored original image integrity mismatch")
+        assets.append(Asset(stage_date, slot, payload, mime, False))
+    return assets
 
 
 def render_version(conn, *, case_id, scope_key, actor_id, date_a, date_b,
