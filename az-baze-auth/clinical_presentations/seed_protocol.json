@@ -2,8 +2,8 @@
   "id": "az-cp-001-seed",
   "version": "0.1.0",
   "based_on": "AZ-CP-001 v1.0 (2026-11-30), section 5",
-  "status": "SEED_ONLY_PENDING_EXACT_30_SLIDE_MAP",
-  "note": "These are slot groups stated in the approved task; exact slide-by-slide Dubsky ordering and required flags are not inferred.",
+  "status": "SEED_ONLY_PENDING_SLOT_TO_SLIDE_MATCH",
+  "note": "These are slot groups stated in the approved task; Exact 30-slide source geometry was extracted separately; clinical slot-to-slide assignment and required flags remain unverified.",
   "slots": [
     {
       "id": "face_neutral",
