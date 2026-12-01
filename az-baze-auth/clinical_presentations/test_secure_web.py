@@ -399,6 +399,16 @@ class SecureClinicalHttpTests(unittest.TestCase):
                 continue
             self.assertEqual(self.client.get("/clinical-presentations").status_code, 403)
 
+    def test_synthetic_font_override_never_operates_in_non_testing_app(self):
+        self._upload(self.before)
+        self._upload(self.after, photo("blue"))
+        self.app.config["TESTING"] = False
+        try:
+            self.assertEqual(self._build().status_code, 400)
+            self.assertEqual(self._counts()["cp_enc_versions"], 0)
+        finally:
+            self.app.config["TESTING"] = True
+
     def test_untrusted_zip_names_and_manifest_rejected(self):
         fake = io.BytesIO()
         with zipfile.ZipFile(fake, "w") as archive:
