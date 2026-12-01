@@ -484,6 +484,66 @@ function Inspect-PendingRollback([string]$path,$source,[bool]$checkAcl){
  }
  return @{present=$true;partial=$partial;sha=$sha;evidence=$evidence}
 }
+# IDENT-283-01: an ordinary committed Rollback may crash while writing
+# rollback.pending. Never try to promote a truncated pending file.
+# Verify both exact host trees before touching a pending receipt; preserve
+# interrupted bytes as separately named immutable evidence on partial writes.
+# Repeated recovery must never overwrite/delete any foreign evidence.
+function Finalize-RollbackReceipt([string]$h,[string]$st,[string]$bak,
+ [string]$receiptPath,$source,$oldMap,$newMap,[bool]$checkAcl,
+ [scriptblock]$guard,[bool]$allowAbsentPending=$false,[string]$fault=''){
+ if($fault -and ($checkAcl -or $fault -cne 'after-evidence-move')){
+  Stop-Unsafe 'FAULT_INJECTION_FORBIDDEN'
+ }
+ $pendingPath=$receiptPath+'.pending'
+ $finalExists=Test-Path -LiteralPath $receiptPath
+ $pendingExists=Test-Path -LiteralPath $pendingPath
+ if($finalExists -and $pendingExists){Stop-Unsafe 'ROLLBACK_RECEIPT_CONFLICT'}
+ if(-not $finalExists -and -not $pendingExists -and -not $allowAbsentPending){
+  Stop-Unsafe 'ROLLBACK_RECEIPT_NOT_FOUND'
+ }
+ $pending=$null
+ if($pendingExists){$pending=Inspect-PendingRollback $pendingPath $source $checkAcl}
+ if(Test-Path -LiteralPath $bak){Stop-Unsafe 'ROLLBACK_BACKUP_CONFLICT'}
+ Assert-HostTree $h $oldMap $checkAcl
+ Assert-HostTree $st $newMap $checkAcl
+ & $guard
+ if($finalExists){
+  $rb=Read-Record $receiptPath $checkAcl
+  Assert-ReceiptPair $source $rb
+  return 'ALREADY_RESTORED'
+ }
+ if($pendingExists){
+  Assert-PlainPath $pendingPath $false
+  if($checkAcl){Assert-Acl $pendingPath $false}else{Assert-SyntheticPath $pendingPath}
+  if((Sha-File $pendingPath) -cne $pending.sha){Stop-Unsafe 'PENDING_ROLLBACK_CHANGED'}
+  if($pending.partial){
+   if(Test-Path -LiteralPath $pending.evidence){Stop-Unsafe 'PENDING_ROLLBACK_EVIDENCE_CONFLICT'}
+   & $guard
+   if((Sha-File $pendingPath) -cne $pending.sha){Stop-Unsafe 'PENDING_ROLLBACK_CHANGED'}
+   [IO.File]::Move($pendingPath,$pending.evidence)
+   Assert-PlainPath $pending.evidence $false
+   if($checkAcl){Assert-Acl $pending.evidence $false}else{Assert-SyntheticPath $pending.evidence}
+   if((Sha-File $pending.evidence) -cne $pending.sha){Stop-Unsafe 'PENDING_ROLLBACK_EVIDENCE_CHANGED'}
+   if($fault -ceq 'after-evidence-move'){throw 'CI_SYNTHETIC_CRASH'}
+   Write-Record $receiptPath $source $checkAcl
+  }else{
+   # Full canonical bytes may be promoted only after layout + secrets check.
+   [IO.File]::Move($pendingPath,$receiptPath)
+   if($checkAcl){Assert-Acl $receiptPath $false}
+  }
+ }else{
+  # Recover after the evidence rename, or crash after the second host rename.
+  # The caller permits this only after checking completed install provenance.
+  Write-Record $receiptPath $source $checkAcl
+ }
+ $rb=Read-Record $receiptPath $checkAcl
+ Assert-ReceiptPair $source $rb
+ Assert-HostTree $h $oldMap $checkAcl
+ Assert-HostTree $st $newMap $checkAcl
+ & $guard
+ return 'ROLLED_BACK'
+}
 # Full recovery path shared between the physically guarded Recover mode and
 # the Windows synthetic fault tests. Does not rename/delete complete.pending.
 function Recover-PendingCompletion([string]$h,[string]$st,[string]$bak,
@@ -708,12 +768,8 @@ function Invoke-Source {
    }
    $completion=Read-CompletionForRecovery $j
    if(Test-Path -LiteralPath $rollbackReceipt){
-    $rb=Read-Record $rollbackReceipt
-    Assert-ReceiptPair $j $rb
-    if(Test-Path -LiteralPath $backup){Stop-Unsafe 'BACKUP_CONFLICT'}
-    Assert-HostTree $hostDir $oldMap $true
-    Assert-HostTree $stage $newMap $true
-    & $realGuard
+    $result=Finalize-RollbackReceipt $hostDir $stage $backup $rollbackReceipt $j $oldMap $newMap $true $realGuard
+    if($result -cne 'ALREADY_RESTORED'){Stop-Unsafe 'ALREADY_RESTORED_STATE'}
     Write-Host 'HOST_UPGRADE_RECOVER=ALREADY_RESTORED; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; SECRETS=UNCHANGED'
     return
    }
@@ -722,15 +778,9 @@ function Invoke-Source {
       (Test-Path -LiteralPath $hostDir) -and (Test-Path -LiteralPath $backup) -and
       -not (Test-Path -LiteralPath $stage)){Stop-Unsafe 'COMMITTED_REQUIRES_ROLLBACK'}
    if(Test-Path -LiteralPath ($rollbackReceipt+'.pending')){
-    if((Test-Path -LiteralPath $backup) -or -not (Test-Path -LiteralPath $stage) -or
-       -not (Test-Path -LiteralPath $hostDir)){Stop-Unsafe 'ROLLBACK_RECEIPT_PENDING_CONFLICT'}
-    Assert-HostTree $hostDir $oldMap $true
-    Assert-HostTree $stage $newMap $true
-    & $realGuard
-    Promote-Pending $rollbackReceipt $j
-    $rb=Read-Record $rollbackReceipt
-    Assert-ReceiptPair $j $rb
-    Write-Host 'HOST_UPGRADE_RECOVER=ROLLED_BACK; PENDING_RECEIPT=ADOPTED; OLD_HOST=ACTIVE; NEW_HOST=RETAINED'
+    $result=Finalize-RollbackReceipt $hostDir $stage $backup $rollbackReceipt $j $oldMap $newMap $true $realGuard
+    if($result -cne 'ROLLED_BACK'){Stop-Unsafe 'ROLLBACK_PENDING_NOT_RECOVERED'}
+    Write-Host 'HOST_UPGRADE_RECOVER=ROLLED_BACK; PENDING_RECEIPT=SAFE_RECOVERY; OLD_HOST=ACTIVE; NEW_HOST=RETAINED'
     return
    }
    # Apply stopped before first rename: old host stays active and stage
@@ -760,9 +810,8 @@ function Invoke-Source {
    Assert-HostTree $stage $newMap $true
    & $realGuard
    if($completion.present){
-    Write-Record $rollbackReceipt $j
-    $rb=Read-Record $rollbackReceipt
-    Assert-ReceiptPair $j $rb
+    $result=Finalize-RollbackReceipt $hostDir $stage $backup $rollbackReceipt $j $oldMap $newMap $true $realGuard $true
+    if($result -cne 'ROLLED_BACK'){Stop-Unsafe 'ROLLBACK_RECOVERY_RECEIPT'}
    }
    $status=if($completion.corrupt){'CORRUPT_COMPLETE_RETAINED'}elseif($completion.present){'ROLLBACK_RESUMED'}else{'INCOMPLETE_APPLY_RESTORED'}
    Write-Host "HOST_UPGRADE_RECOVER=$status; OLD_HOST=ACTIVE; NEW_HOST=RETAINED; SECRETS=UNCHANGED; SERVICE=STOPPED"
