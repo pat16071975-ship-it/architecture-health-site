@@ -394,6 +394,23 @@ function Invoke-CISynthetic {
   $mk={param($dir,$name) $f=Join-Path $dir $name; return @{length=(Get-Item $f).Length;sha256=(Sha-File $f)}}
   $oldmap=@{$p=(& $mk $olddir $p)}
   $newmap=@{$p=(& $mk $stagedir $p)}
+  $af=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+  $bf=[Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+  $names=@('payload/bridge/AzIdentResearch.dll','payload/bridge/AzIdentResearch.exe',
+           'payload/host/AzIdentResearchHost.dll','payload/host/AzIdentResearchHost.exe',
+           'payload/tunnel/tunnel-client.exe')
+  foreach($n in $names){
+   $beforeHash=if($n -ceq 'payload/host/AzIdentResearchHost.exe'){$oldExeSha}else{'a'*64}
+   $afterHash=if($n -ceq 'payload/host/AzIdentResearchHost.exe'){$newExeSha}elseif($n -ceq 'payload/tunnel/tunnel-client.exe'){$beforeHash}else{'b'*64}
+   $af.Add($n,[pscustomobject]@{sha256=$beforeHash})
+   $bf.Add($n,[pscustomobject]@{sha256=$afterHash})
+  }
+  Assert-BundleDelta @{files=$af} @{files=$bf}
+  $bf['payload/tunnel/tunnel-client.exe'].sha256='c'*64
+  $rejected=$false
+  try{Assert-BundleDelta @{files=$af} @{files=$bf}}catch{$rejected=$true}
+  if(-not $rejected){Stop-Unsafe 'CI_FOREIGN_PAYLOAD_ACCEPTED'}
+  $bf['payload/tunnel/tunnel-client.exe'].sha256='a'*64
   Assert-HostTree $olddir $oldmap $false
   Assert-HostTree $stagedir $newmap $false
   Move-Exact $olddir $bakdir
@@ -402,6 +419,11 @@ function Invoke-CISynthetic {
   Assert-HostTree $bakdir $oldmap $false
   if((Sha-File $sentinel) -cne $before){Stop-Unsafe 'CI_SECRET_DRIFT'}
   Move-Exact $olddir $stagedir
+  Move-Exact $bakdir $olddir
+  Assert-HostTree $olddir $oldmap $false
+  Move-Exact $olddir $bakdir
+  Assert-HostTree $bakdir $oldmap $false
+  Assert-HostTree $stagedir $newmap $false
   Move-Exact $bakdir $olddir
   Assert-HostTree $olddir $oldmap $false
   $failed=$false
