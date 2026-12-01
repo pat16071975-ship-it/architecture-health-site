@@ -20,10 +20,19 @@ class ExistingAZBazeAuthAdapterTests(unittest.TestCase):
         self.med_path = os.path.join(self.temp.name, "case.sqlite")
         with sqlite3.connect(self.auth_path) as db:
             db.executescript("""
+                CREATE TABLE users (
+                    id INTEGER PRIMARY KEY, full_name TEXT NOT NULL,
+                    active INTEGER NOT NULL, must_change_password INTEGER NOT NULL
+                );
                 CREATE TABLE permissions (
                     user_id INTEGER NOT NULL, section TEXT NOT NULL,
                     PRIMARY KEY (user_id, section)
                 );
+                INSERT INTO users VALUES (7, 'Врач тестовый', 1, 0);
+                INSERT INTO users VALUES (8, 'Сотрудник просмотра', 1, 0);
+                INSERT INTO users VALUES (9, 'Администратор без кейса', 1, 0);
+                INSERT INTO users VALUES (10, 'Выключенный сотрудник', 0, 0);
+                INSERT INTO users VALUES (11, 'Смена пароля', 1, 1);
             """)
         with sqlite3.connect(self.med_path) as db:
             init_schema(db)
@@ -97,6 +106,91 @@ class ExistingAZBazeAuthAdapterTests(unittest.TestCase):
                                     "must_change_password": 0}):
             self.user = principal
             self.assertEqual(self.client.get("/clinical-presentations").status_code, 403)
+
+    def _create_case_for_acl(self):
+        with sqlite3.connect(self.auth_path) as db:
+            db.execute("INSERT OR IGNORE INTO permissions VALUES (?,?)",
+                       (7, GLOBAL_PERMISSION))
+        self.assertEqual(self.client.get("/clinical-presentations").status_code, 200)
+        created = self.client.post("/clinical-presentations/cases", data={
+            "csrf_token": self._token(),
+            "case_code": "CASE_ACL", "doctor_label": "Врач тестовый",
+        })
+        self.assertEqual(created.status_code, 303)
+        with sqlite3.connect(self.med_path) as db:
+            return db.execute("SELECT id FROM cp_cases").fetchone()[0]
+
+    def test_approved_case_card_manager_can_grant_and_revoke(self):
+        case_id = self._create_case_for_acl()
+        route = f"/clinical-presentations/cases/{case_id}/access"
+        page = self.client.get(f"/clinical-presentations?case={case_id}")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("Доступ к кейсу".encode(), page.data)
+        self.assertIn("Сотрудник просмотра".encode(), page.data)
+        self.assertIn("Выдать права".encode(), page.data)
+        self.assertIn("Отозвать права".encode(), page.data)
+        result = self.client.post(route, data={
+            "csrf_token": self._token(), "recipient_id": "8",
+            "capability": ["view", "edit"], "action": "grant",
+        })
+        self.assertEqual(result.status_code, 303)
+        with sqlite3.connect(self.med_path) as db:
+            granted = {row[0] for row in db.execute(
+                "SELECT capability FROM cp_access WHERE case_id=? AND actor_id=8",
+                (case_id,))}
+        self.assertEqual(granted, {"view", "edit"})
+        self.user = {"id": 8, "active": 1, "must_change_password": 0, "is_admin": 1}
+        readonly = self.client.get(f"/clinical-presentations?case={case_id}")
+        self.assertEqual(readonly.status_code, 200)
+        self.assertNotIn("Доступ к кейсу".encode(), readonly.data)
+        self.assertEqual(self.client.post(route, data={
+            "csrf_token": self._token(), "recipient_id": "8",
+            "capability": "manage", "action": "grant",
+        }).status_code, 404)
+        self.user = {"id": 7, "active": 1, "must_change_password": 0, "is_admin": 1}
+        revoked = self.client.post(route, data={
+            "csrf_token": self._token(), "recipient_id": "8",
+            "capability": ["view", "edit"], "action": "revoke",
+        })
+        self.assertEqual(revoked.status_code, 303)
+        with sqlite3.connect(self.med_path) as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM cp_access WHERE case_id=? AND actor_id=8",
+                (case_id,)).fetchone()[0], 0)
+        self.user = {"id": 8, "active": 1, "must_change_password": 0, "is_admin": 1}
+        self.assertEqual(self.client.get(
+            f"/clinical-presentations?case={case_id}").status_code, 404)
+
+    def test_direct_post_csrf_last_manager_and_restricted_recipient(self):
+        case_id = self._create_case_for_acl()
+        route = f"/clinical-presentations/cases/{case_id}/access"
+        before = self.client.get(f"/clinical-presentations?case={case_id}")
+        self.assertEqual(before.status_code, 200)
+        self.assertEqual(self.client.post(route, data={
+            "recipient_id": "8", "capability": "view", "action": "grant",
+        }).status_code, 403)
+        self.assertEqual(self.client.post(route, data={
+            "csrf_token": self._token(), "recipient_id": "7",
+            "capability": "manage", "action": "revoke",
+        }).status_code, 404)
+        for inactive in ("10", "11", "999"):
+            with self.subTest(recipient=inactive):
+                self.assertEqual(self.client.post(route, data={
+                    "csrf_token": self._token(), "recipient_id": inactive,
+                    "capability": "view", "action": "grant",
+                }).status_code, 404)
+        for forged in ("oops", "-1", "0"):
+            with self.subTest(recipient=forged):
+                self.assertIn(self.client.post(route, data={
+                    "csrf_token": self._token(), "recipient_id": forged,
+                    "capability": "view", "action": "grant",
+                }).status_code, (400, 404))
+        with sqlite3.connect(self.med_path) as db:
+            rows = db.execute(
+                "SELECT actor_id,capability FROM cp_access WHERE case_id=?",
+                (case_id,)).fetchall()
+        self.assertEqual(len(rows), 4)
+        self.assertEqual({row[0] for row in rows}, {7})
 
     def test_explicit_permission_is_not_implicit_admin_grant(self):
         with sqlite3.connect(self.auth_path) as db:
