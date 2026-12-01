@@ -363,6 +363,14 @@ class AdministratorsTests(unittest.TestCase):
              ", " + access_check, "case"),
             ("quoted-access", ", " + exam_check,
              ', CHECK("' + access_check + '" <> \'\')', "access"),
+            # These genuinely enforce a CHECK, but reject only the old
+            # sentinel. One behavioral probe alone would be insufficient.
+            ("tailored-case",
+             ", CHECK(exam_type <> '__invalid_exam_type__') /* " + exam_check + " */",
+             ", " + access_check, "case"),
+            ("tailored-access", ", " + exam_check,
+             ", CHECK(capability <> '__invalid_capability__') /* " + access_check + " */",
+             "access"),
         )
         with sqlite3.connect(self.clinical_db_path) as canonical:
             expected_columns = {
