@@ -14,6 +14,54 @@ from . import case_store
 CAPABILITIES = frozenset({"view", "edit", "export", "manage"})
 
 
+def list_case_access(private_case_db: sqlite3.Connection,
+                     auth_db: sqlite3.Connection, *,
+                     case_id: str, scope_key: str, actor_id: int):
+    """Manager-only listing of employees and explicitly granted case rights.
+
+    Personal user records never leave the auth DB; only the case manager
+    receives names and capability labels, with no passwords or credentials.
+    """
+    if private_case_db is auth_db:
+        raise RuntimeError("Case and authorization databases must be separate")
+    if private_case_db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name IN ('users','permissions') LIMIT 1"
+    ).fetchone() is not None:
+        raise RuntimeError("Case and authorization databases must be separate")
+    if auth_db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='cp_cases'"
+    ).fetchone() is not None:
+        raise RuntimeError("Case and authorization databases must be separate")
+    case_store._require(private_case_db, case_id, scope_key, actor_id, "manage")
+    employees = auth_db.execute(
+        "SELECT id,full_name,active,must_change_password FROM users "
+        "ORDER BY full_name COLLATE NOCASE,id LIMIT 1001"
+    ).fetchall()
+    if len(employees) > 1000:
+        raise RuntimeError("Employee directory exceeds managed form limits")
+    granted = private_case_db.execute(
+        "SELECT actor_id,capability FROM cp_access WHERE case_id=? "
+        "ORDER BY actor_id,capability", (case_id,)
+    ).fetchall()
+    by_id = {}
+    for employee_id, permission in granted:
+        by_id.setdefault(employee_id, []).append(permission)
+    name_by_id = {user[0]: user[1] for user in employees}
+    recipients = [
+        {"id": row[0], "name": row[1]}
+        for row in employees if row[2] == 1 and row[3] == 0
+    ]
+    grants = [
+        {"id": employee_id,
+         "name": name_by_id.get(employee_id, "Сотрудник #" + str(employee_id)),
+         "capabilities": tuple(by_id[employee_id])}
+        for employee_id in sorted(by_id)
+    ]
+    return recipients, grants
+
+
 def change_case_access(
     private_case_db: sqlite3.Connection, auth_db: sqlite3.Connection, *,
     case_id: str, scope_key: str, actor_id: int, recipient_id: int,
