@@ -185,6 +185,29 @@ class Case(unittest.TestCase):
         bad=dict(record());bad["net_amount"]="99999999999999999999999999999999999999999999"
         self.rejected("MONEY_PRECISION",lambda:self.seed(payment=replace(self.payment,rows=(bad,))))
 
+    def test_sum_decimal_38_scale_accepts_value_larger_than_source_precision(self):
+        # SQL Server SUM(decimal(6,2)) returns decimal(38,2), while the
+        # packet keeps payment_precision=6 to describe the actual column.
+        for total in ("1234567.89", "9" * 36 + ".99"):
+            with self.subTest(total=total):
+                payment=replace(self.payment,payment_precision=6,payment_scale=2,
+                                rows=(record(amount=total),))
+                raw=self.seed(payment=payment)
+                original=audited_006a_reference.validate(
+                    raw,audited_006a_reference.Identity(SRC,STREAM,"Asia/Novosibirsk"))
+                self.assertEqual(original["schema"],
+                                 {"payment_precision":6,"payment_scale":2})
+                self.assertEqual(original["rows"][0]["net_amount"],total)
+                self.assertEqual(finance._decode_packet(
+                    raw,finance.Scope(ORG,SRC,STREAM,"Asia/Novosibirsk"))["rows"][0]["net_amount"],total)
+
+    def test_sum_decimal_38_scale_rejects_real_aggregate_overflow(self):
+        # 37 integer digits and scale 2 would require decimal(39,2).
+        total="9" * 37 + ".00"
+        payment=replace(self.payment,payment_precision=6,payment_scale=2,
+                        rows=(record(amount=total),))
+        self.rejected("MONEY_PRECISION",lambda:self.seed(payment=payment))
+
     def test_new_source_and_stream_cannot_collide(self):
         other=replace(self.src,stream_id=SRC)
         self.rejected("SOURCE_STREAM_COLLISION",lambda:self.seed(source=other))
