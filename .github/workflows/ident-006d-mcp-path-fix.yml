@@ -1,0 +1,115 @@
+# SOURCE ONLY: verify precise Windows -> Go v0.0.21 MCP argv correction; no physical install or real tunnel.
+name: IDENT-006D Windows bridge-path tunnel-client compatibility source-only
+on:
+  push:
+    branches: ['feat/ident-006d-mcp-path-fix-20261201']
+    paths:
+      - 'integrations/ident-006-research/service-host/Program.cs'
+      - '.github/workflows/ident-006d-mcp-path-fix.yml'
+permissions:
+  contents: read
+jobs:
+  windows-doctor:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Pinned audited baseline and strict two-file delta
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='508ee87720b95ff8cc5a82eb359e6f215f9c5ec9'
+          $hostPath='integrations/ident-006-research/service-host/Program.cs'
+          $ci='.github/workflows/ident-006d-mcp-path-fix.yml'
+          $changed=@(git diff --name-only $base HEAD)
+          if($LASTEXITCODE -ne 0 -or $changed.Count -ne 2){throw 'UNEXPECTED_CHANGE_COUNT'}
+          foreach($file in $changed){if($file -cnotin @($hostPath,$ci)){throw 'UNRELATED_CHANGE'}}
+          if((git rev-parse "$($base):$hostPath").Trim() -cne 'd8bdea57ca0096c1e73ee6966cad90a5823f3edb'){throw 'AUDITED_HOST_BASELINE_CHANGED'}
+          if((git rev-parse 'HEAD:integrations/ident-006-research/service-host/packages.lock.json').Trim() -cne '83dc7a37ca20111bfaf1f7403a33a613b6e8b15f'){throw 'DEPENDENCY_LOCK_CHANGED'}
+          $text=[IO.File]::ReadAllText((Join-Path $env:GITHUB_WORKSPACE $hostPath))
+          if(-not $text.Contains("BridgeStdioCommand(BridgeExe)") -or
+             -not $text.Contains("executable.Replace(") -or
+             $text.Contains('RedirectStandardError') -or
+             $text.Contains('RedirectStandardOutput') -or
+             $text.Contains('EventLog.WriteEntry')){throw 'HOST_SOURCE_SCOPE'}
+          Write-Host 'EXACT_TWO_FILE_DELTA=PASS; AUDITED_BASE=PINNED; BRIDGE_BINARY=UNCHANGED; SQL=NONE; SERVICE=NONE; TUNNEL=NONE'
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.404'
+      - name: Build Windows host and synthetic formatting tests
+        run: |
+          $ErrorActionPreference='Stop'
+          $root=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-research'
+          Set-Location $root
+          if((dotnet --version).Trim() -cne '10.0.404'){throw 'SDK_VERSION'}
+          dotnet restore service-host/AzIdentResearchHost.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'LOCKED_RESTORE'}
+          $out=Join-Path $env:RUNNER_TEMP 'mcp-path-fix-host'
+          dotnet publish service-host/AzIdentResearchHost.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true -o $out
+          if($LASTEXITCODE -ne 0){throw 'HOST_PUBLISH'}
+          $output=@(& (Join-Path $out 'AzIdentResearchHost.exe') --self-test 2>&1)
+          if($LASTEXITCODE -ne 0 -or ($output -join ' ') -cnotmatch 'IDENT_HOST_SELF_TEST=44/44 PASS'){throw 'MCP_PATH_SELF_TEST'}
+          Write-Host ($output -join ' ')
+          Write-Host 'HOST_MCP_PATH_FORMAT=PASS; 44_OF_44=PASS; AUTH_SECRET=NONE; NO_REAL_EXECUTION=YES'
+      - name: Pin official tunnel-client v0.0.21 using the SHA256-pinned official release archive
+        run: |
+          $ErrorActionPreference='Stop'
+          $url='https://github.com/openai/tunnel-client/releases/download/v0.0.21/tunnel-client-v0.0.21-windows-amd64.zip'
+          $sha='2faf80ae62b58485fcef534cd3f78cd8b82e71cb04d14c2a5c73dbb4eb6c575a'
+          $zip=Join-Path $env:RUNNER_TEMP 'official-tunnel-client-v0.0.21.zip'
+          Invoke-WebRequest -Uri $url -OutFile $zip
+          if((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant() -cne $sha){throw 'OFFICIAL_CLIENT_ZIP_SHA'}
+          $out=Join-Path $env:RUNNER_TEMP 'tunnel-client-v0.0.21'
+          Expand-Archive -LiteralPath $zip -DestinationPath $out
+          $files=@(Get-ChildItem -LiteralPath $out -Filter 'tunnel-client.exe' -File -Recurse)
+          if($files.Count -ne 1){throw 'OFFICIAL_CLIENT_COUNT'}
+          $version=(& $files[0].FullName --version) -join ' '
+          if($LASTEXITCODE -ne 0 -or $version -notmatch '^0\.0\.21\+714f2d67844b660af25754f1d19b0360b346b13b'){throw 'OFFICIAL_CLIENT_VERSION'}
+          "IDENT_DOCTOR_EXE=$($files[0].FullName)" >> $env:GITHUB_ENV
+          Write-Host 'OFFICIAL_TUNNEL_CLIENT=PASS; VERSION=0.0.21; ARCHIVE_SHA256=PINNED; RUN=NOT_CALLED'
+      - name: Offline official doctor reproduces old bug and accepts corrected command
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=$env:IDENT_DOCTOR_EXE
+          $bridgeRoot=Join-Path $env:RUNNER_TEMP 'AZ IDENT Synthetic Path With Spaces/bridge'
+          New-Item -ItemType Directory -Force -Path $bridgeRoot | Out-Null
+          $bridge=Join-Path $bridgeRoot 'AzIdentResearch.exe'
+          Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'mcp-path-fix-host/AzIdentResearchHost.exe') -Destination $bridge
+          $legacy='"'+$bridge+'" --stdio'
+          $corrected='"'+$bridge.Replace('\','/')+'" --stdio'
+          if($corrected -notmatch '^"[A-Za-z]:/' -or $corrected.Contains('\') -or $corrected -notmatch ' --stdio$'){throw 'CORRECTED_ARGUMENT'}
+          # Synthetic key ONLY; do not retrieve or print any clinical key or configured tunnel ID.
+          $env:CONTROL_PLANE_API_KEY='sk-SYNTHETIC_DOCTOR_LOCAL_ONLY'
+          $env:OPENAI_API_KEY=''
+          $env:OPENAI_ADMIN_KEY=''
+          $syntheticId='tunnel_0123456789abcdef0123456789abcdef'
+          try {
+            $badText=(& $exe doctor --json --control-plane.tunnel-id $syntheticId --mcp.command $legacy --health.listen-addr '127.0.0.1:0') -join [Environment]::NewLine
+            $badExit=$LASTEXITCODE
+            $bad=$badText | ConvertFrom-Json
+            $badCheck=@($bad.checks | Where-Object { $_.id -ceq 'mcp_command_executable' })
+            if($badExit -ne 2 -or $badCheck.Count -ne 1 -or $badCheck[0].status -cne 'FAIL'){
+              throw 'LEGACY_MCP_COMMAND_NOT_REPRODUCED'
+            }
+            $goodText=(& $exe doctor --json --control-plane.tunnel-id $syntheticId --mcp.command $corrected --health.listen-addr '127.0.0.1:0') -join [Environment]::NewLine
+            $goodExit=$LASTEXITCODE
+            $good=$goodText | ConvertFrom-Json
+            $goodCheck=@($good.checks | Where-Object { $_.id -ceq 'mcp_command_executable' })
+            if($goodExit -ne 0 -or $good.result -cne 'ok' -or
+               $goodCheck.Count -ne 1 -or $goodCheck[0].status -cne 'PASS'){
+              throw 'CORRECTED_MCP_COMMAND_NOT_ACCEPTED'
+            }
+            Write-Host 'OFFICIAL_DOCTOR_V0_0_21=PASS; LEGACY_WINDOWS_BACKSLASH=FAIL_EXPECTED; CORRECTED_FORWARD_SLASH=PASS; MCP_EXECUTABLE_FOUND=YES; SYNTHETIC_KEY_ONLY=YES; REAL_TUNNEL=NONE; SQL=NONE; SERVICE=NONE'
+          } finally {
+            Remove-Item Env:CONTROL_PLANE_API_KEY -ErrorAction SilentlyContinue
+            Remove-Item Env:OPENAI_API_KEY -ErrorAction SilentlyContinue
+            Remove-Item Env:OPENAI_ADMIN_KEY -ErrorAction SilentlyContinue
+          }

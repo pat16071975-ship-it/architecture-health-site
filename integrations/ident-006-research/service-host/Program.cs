@@ -220,13 +220,20 @@ internal static class HostProgram
         }finally{CryptographicOperations.ZeroMemory(plaintext);}
     }
 
+    // tunnel-client v0.0.21 treats '\\' as an escape in --mcp.command,
+    // even within double quotes. Use Windows-accepted forward slashes so
+    // the client preserves the absolute stdio executable path with spaces.
+    // This only changes the MCP command string, not any binary or secret.
+    static string BridgeStdioCommand(string executable) =>
+        "\"" + executable.Replace('\\','/') + "\" --stdio";
+
     static Process StartTunnel(string tunnelId,string key)
     {
         Guard.Require(ValidId(tunnelId)&&ValidKey(key),"TUNNEL_ARGUMENTS");
         var p=new ProcessStartInfo(TunnelExe){UseShellExecute=false,CreateNoWindow=true};
         foreach(string arg in new[]{
             "run","--control-plane.tunnel-id",tunnelId,
-            "--mcp.command","\""+BridgeExe+"\" --stdio",
+            "--mcp.command",BridgeStdioCommand(BridgeExe),
             "--health.listen-addr","127.0.0.1:0","--log.level=warn"
         })p.ArgumentList.Add(arg);
         p.Environment.Remove("OPENAI_API_KEY");
@@ -317,6 +324,13 @@ internal static class HostProgram
         Check(TunnelExitDiagnostic(256)==6499);
         Check(TunnelExitDiagnostic(int.MinValue)==6499);
         Check(TunnelExitDiagnostic(int.MaxValue)==6499);
+
+        // Regression for the exact Windows escaping bug. These checks do
+        // not run the tunnel or access any protected EX-18-4 material.
+        const string sampleBridge=@"C:\Program Files\AZ-IDENT-RESEARCH\app\bridge\AzIdentResearch.exe";
+        Check(BridgeStdioCommand(sampleBridge)=="\"C:/Program Files/AZ-IDENT-RESEARCH/app/bridge/AzIdentResearch.exe\" --stdio");
+        Check(!BridgeStdioCommand(sampleBridge).Contains('\\'));
+        Check(BridgeStdioCommand(sampleBridge).EndsWith("/AzIdentResearch.exe\" --stdio",StringComparison.Ordinal));
 
         const int ad=(int)FileSystemRights.CreateDirectories;
         const int sync=(int)FileSystemRights.Synchronize;
