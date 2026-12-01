@@ -148,6 +148,87 @@ class CaseStoreTests(unittest.TestCase):
                                            version_id=version_id1), snapshot1)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM cp_media").fetchone()[0], 3)
 
+    def test_reversed_or_equal_dates_rejected_without_export_events(self):
+        self.upload(self.old, photo("red"))
+        self.upload(self.new, photo("blue"))
+        initial_versions = self.db.execute(
+            "SELECT COUNT(*) FROM cp_versions").fetchone()[0]
+        initial_events = self.db.execute(
+            "SELECT COUNT(*) FROM cp_audit").fetchone()[0]
+        for date_a, date_b in (
+            ("2026-10-01", "2026-01-01"),
+            ("2026-01-01", "2026-01-01"),
+        ):
+            with self.subTest(date_a=date_a, date_b=date_b):
+                with self.assertRaisesRegex(ValueError, "strictly chronological"):
+                    store.render_version(
+                        self.db, case_id=self.case, scope_key="clinic-a",
+                        actor_id=101, date_a=date_a, date_b=date_b,
+                        regular_font="DejaVuSans.ttf",
+                        bold_font="DejaVuSans-Bold.ttf", test_font=True)
+                with self.assertRaisesRegex(ValueError, "strictly chronological"):
+                    store.latest_photos(
+                        self.db, case_id=self.case, scope_key="clinic-a",
+                        actor_id=101, dates=(date_a, date_b))
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM cp_versions").fetchone()[0], initial_versions)
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM cp_audit").fetchone()[0], initial_events)
+
+    def test_original_sha_mismatch_blocks_render_even_when_image_decodes(self):
+        before = photo("red")
+        after = photo("blue")
+        self.upload(self.old, before)
+        self.upload(self.new, after)
+        opts = dict(
+            case_id=self.case, scope_key="clinic-a", actor_id=101,
+            date_a="2026-01-01", date_b="2026-10-01",
+            regular_font="DejaVuSans.ttf", bold_font="DejaVuSans-Bold.ttf",
+            test_font=True)
+        version_id, version = store.render_version(self.db, **opts)
+        snapshot = store.get_version(
+            self.db, case_id=self.case, scope_key="clinic-a",
+            actor_id=101, version_id=version_id)
+        # Simulate storage bitrot or unauthorized replacement by a valid PNG.
+        # Deliberately keep the original SHA unchanged.
+        self.db.execute(
+            "UPDATE cp_media SET original_bytes=? WHERE stage_id=? AND slot_id=?",
+            (photo("green"), self.new, "face_neutral"))
+        self.db.commit()
+        original_sha = self.db.execute(
+            "SELECT sha256 FROM cp_media WHERE stage_id=? AND slot_id=?",
+            (self.new, "face_neutral")).fetchone()[0]
+        self.assertEqual(original_sha, hashlib.sha256(after).hexdigest())
+        before_db = "\n".join(self.db.iterdump())
+        with self.assertRaisesRegex(RuntimeError, "integrity mismatch"):
+            store.latest_photos(
+                self.db, case_id=self.case, scope_key="clinic-a",
+                actor_id=101, dates=("2026-01-01", "2026-10-01"))
+        with self.assertRaisesRegex(RuntimeError, "integrity mismatch"):
+            store.render_version(self.db, **opts)
+        self.assertEqual("\n".join(self.db.iterdump()), before_db)
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM cp_versions").fetchone()[0], 1)
+        self.assertEqual(store.get_version(
+            self.db, case_id=self.case, scope_key="clinic-a",
+            actor_id=101, version_id=version_id), snapshot)
+
+    def test_stored_sha_mismatch_blocks_earlier_date_and_new_version(self):
+        self.upload(self.old, photo("red"))
+        self.upload(self.new, photo("blue"))
+        self.db.execute(
+            "UPDATE cp_media SET sha256=? WHERE stage_id=? AND slot_id=?",
+            ("0" * 64, self.old, "face_neutral"))
+        self.db.commit()
+        with self.assertRaisesRegex(RuntimeError, "integrity mismatch"):
+            store.render_version(
+                self.db, case_id=self.case, scope_key="clinic-a",
+                actor_id=101, date_a="2026-01-01", date_b="2026-10-01",
+                regular_font="DejaVuSans.ttf",
+                bold_font="DejaVuSans-Bold.ttf", test_font=True)
+        self.assertEqual(self.db.execute(
+            "SELECT COUNT(*) FROM cp_versions").fetchone()[0], 0)
+
     def test_invalid_images_rejected_without_writes(self):
         bad = [b"", b"not an image", b"\x89PNG\r\n\x1a\ncorrupt"]
         for data in bad:
