@@ -135,6 +135,31 @@ class SecureIntegrationTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM cp_cases"
             ).fetchone()[0], 0)
 
+    def test_symlinked_parent_directory_is_rejected_without_writes(self):
+        token = self.csrf()
+        alias = os.path.join(self.temp.name, "alias")
+        try:
+            os.symlink(self.temp.name, alias, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("Directory symlinks are unavailable")
+        via_parent_link = os.path.join(alias, "private.db")
+        self.assertFalse(os.path.islink(via_parent_link))
+        self.assertTrue(os.path.samefile(via_parent_link, self.med))
+        with sqlite3.connect(self.med) as clinical:
+            before = list(clinical.iterdump())
+        with patch.dict(os.environ, {"AZBAZE_CLINICAL_CASE_DB": via_parent_link}):
+            denied = self.client.get("/clinical-presentations")
+            self.assertEqual(denied.status_code, 503)
+            self.assertEqual(denied.headers["Cache-Control"], "no-store, private")
+            rejected = self.client.post("/clinical-presentations/cases", data={
+                "csrf_token": token,
+                "case_code": "UNTRUSTED", "doctor_label": "X",
+            })
+            self.assertEqual(rejected.status_code, 503)
+        with sqlite3.connect(self.med) as clinical:
+            self.assertEqual(list(clinical.iterdump()), before)
+        self.assertEqual(self.client.get("/clinical-presentations").status_code, 200)
+
     def test_no_shared_storage_with_authentication_database(self):
         token = self.csrf()
         with sqlite3.connect(self.auth) as auth:

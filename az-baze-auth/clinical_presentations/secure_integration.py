@@ -8,11 +8,24 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import sqlite3
+import stat
 
 from flask import abort
 
 from .integration import _authenticated_user_id, explicit_create_permission, SCOPE_KEY
 from .secure_web import make_secure_blueprint
+
+
+def _require_unlinked_components(path: Path) -> None:
+    """Reject symlinks and Windows reparse points in the entire supplied path."""
+    if not path.is_absolute():
+        raise ValueError("Invalid trusted clinical database path")
+    for component in (path, *path.parents):
+        details = component.lstat()
+        if (stat.S_ISLNK(details.st_mode)
+                or (getattr(details, "st_file_attributes", 0)
+                    & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))):
+            raise ValueError("Untrusted clinical database path component")
 
 
 def build_secure_source_only_adapter(*, existing_auth_db, open_private_case_db,
@@ -40,8 +53,7 @@ def build_secure_source_only_adapter(*, existing_auth_db, open_private_case_db,
         db = None
         try:
             expected = Path(configured)
-            if not expected.is_absolute() or expected.is_symlink():
-                abort(503)
+            _require_unlinked_components(expected)
             expected = expected.resolve(strict=True)
             if not expected.is_file():
                 abort(503)
@@ -52,7 +64,9 @@ def build_secure_source_only_adapter(*, existing_auth_db, open_private_case_db,
             main = [row[2] for row in dbfiles if row[1] == "main"]
             if len(main) != 1 or not main[0] or len(dbfiles) != 1:
                 abort(503)
-            main_path = Path(main[0]).resolve(strict=True)
+            main_source = Path(main[0])
+            _require_unlinked_components(main_source)
+            main_path = main_source.resolve(strict=True)
             expected_stat = expected.stat()
             actual_stat = main_path.stat()
             if (expected_stat.st_dev, expected_stat.st_ino) != (

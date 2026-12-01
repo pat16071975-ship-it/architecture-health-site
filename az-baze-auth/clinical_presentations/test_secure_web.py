@@ -8,13 +8,17 @@ import re
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 from flask import Flask
 from PIL import Image
 
 from clinical_presentations import case_store, encrypted_store
-from clinical_presentations.secure_web import make_secure_blueprint
+from clinical_presentations.secure_web import (
+    make_secure_blueprint, MAX_MULTIPART_OVERHEAD,
+)
+from clinical_presentations.engine import MAX_IMAGE_BYTES
 
 
 def sample_image(color):
@@ -49,6 +53,8 @@ class SecureHTTPTests(unittest.TestCase):
         self.scope = "az-baze"
         self.creation_allowed = True
         self.av_allowed = True
+        self.key_provider_error = None
+        self.av_provider_error = None
         self.current_ring = encrypted_store.SecretKeyRing(
             write_key_id="synthetic-v1",
             keys={"synthetic-v1": bytes(range(32))},
@@ -62,12 +68,22 @@ class SecureHTTPTests(unittest.TestCase):
             open_private_case_db=lambda: sqlite3.connect(self.med_path),
             existing_auth_db=lambda: self.auth,
             explicit_create_permission=lambda: self.creation_allowed and self.actor == 7,
-            encryption_keyring=lambda: self.current_ring,
-            local_antivirus_scan=lambda original, mime: self.av_allowed,
+            encryption_keyring=self.keyring_provider,
+            local_antivirus_scan=self.antivirus_provider,
             font_paths=lambda: ("DejaVuSans.ttf", "DejaVuSans-Bold.ttf"),
             synthetic_test_font=True,
         ))
         self.client = self.app.test_client()
+
+    def keyring_provider(self):
+        if self.key_provider_error is not None:
+            raise self.key_provider_error
+        return self.current_ring
+
+    def antivirus_provider(self, raw, mime_type):
+        if self.av_provider_error is not None:
+            raise self.av_provider_error
+        return self.av_allowed
 
     def db(self):
         return sqlite3.connect(self.med_path)
@@ -363,6 +379,99 @@ class SecureHTTPTests(unittest.TestCase):
                 "csrf_token": self.existing_token(),
                 "recipient_id": "9", "capability": ["manage"], "action": "grant",
             }).status_code, 404)
+
+    def test_keyring_provider_valueerror_returns_sanitized_503(self):
+        cid, _, second = self.two_photos()
+        vid = self.render(cid)
+        with self.db() as db:
+            before = tuple(db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
+                           for table in ("cp_enc_originals", "cp_enc_versions", "cp_audit"))
+        self.key_provider_error = ValueError("sensitive synthetic key-id")
+        responses = (
+            self.upload(cid, second),
+            self.client.post(f"/clinical-presentations/cases/{cid}/versions", data={
+                "csrf_token": self.existing_token(),
+                "date_a": "2026-01-01", "date_b": "2026-10-01",
+            }),
+            self.client.get(f"/clinical-presentations/cases/{cid}/versions/{vid}"),
+            self.client.get(
+                f"/clinical-presentations/cases/{cid}/versions/{vid}/slides/01-test.jpg"
+            ),
+        )
+        for result in responses:
+            self.assertEqual(result.status_code, 503)
+            self.assertEqual(result.headers["Cache-Control"], "no-store, private")
+            self.assertNotIn(b"sensitive", result.data.lower())
+        with self.db() as db:
+            after = tuple(db.execute("SELECT COUNT(*) FROM " + table).fetchone()[0]
+                          for table in ("cp_enc_originals", "cp_enc_versions", "cp_audit"))
+        self.assertEqual(after, before)
+
+    def test_antivirus_provider_failures_are_503_without_writes(self):
+        cid = self.create_case()
+        sid = self.stage(cid, "2026-01-01")
+        with self.db() as db:
+            before = db.execute("SELECT COUNT(*) FROM cp_audit").fetchone()[0]
+        self.av_provider_error = ValueError("synthetic scanner failure sensitive")
+        failed = self.upload(cid, sid)
+        self.assertEqual(failed.status_code, 503)
+        self.assertNotIn(b"sensitive", failed.data.lower())
+        self.av_provider_error = None
+        self.av_allowed = None
+        invalid = self.upload(cid, sid)
+        self.assertEqual(invalid.status_code, 503)
+        with self.db() as db:
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM cp_enc_originals").fetchone()[0], 0)
+            self.assertEqual(db.execute(
+                "SELECT COUNT(*) FROM cp_audit").fetchone()[0], before)
+        self.av_allowed = True
+        self.assertEqual(self.upload(cid, sid).status_code, 303)
+
+    def test_protected_cache_policy_covers_redirects_and_all_error_statuses(self):
+        token = self.csrf()
+        created = self.client.post("/clinical-presentations/cases", data={
+            "csrf_token": token, "case_code": "CACHE_01", "doctor_label": "Synthetic",
+        })
+        self.assertEqual(created.status_code, 303)
+        with self.db() as db:
+            cid = db.execute(
+                "SELECT id FROM cp_cases WHERE case_code='CACHE_01'"
+            ).fetchone()[0]
+        invalid_form = self.client.post(
+            f"/clinical-presentations/cases/{cid}/access",
+            data={"csrf_token": token, "action": "invalid"},
+        )
+        denied = self.client.post(
+            f"/clinical-presentations/cases/{cid}/stages",
+            data={"stage_date": "2026-01-01"},
+        )
+        missing = self.client.get("/clinical-presentations?case=unknown")
+        oversized = self.client.post(
+            f"/clinical-presentations/cases/{cid}/photos",
+            data={"csrf_token": token},
+            environ_overrides={
+                "CONTENT_LENGTH": str(MAX_IMAGE_BYTES + MAX_MULTIPART_OVERHEAD + 1),
+            },
+        )
+        with patch(
+            "clinical_presentations.secure_web.encrypted_store.read_secure_version",
+            return_value=b"not a zip",
+        ):
+            broken_archive = self.client.get(
+                f"/clinical-presentations/cases/{cid}/versions/test/slides/01-test.jpg"
+            )
+        self.key_provider_error = ValueError("synthetic unavailable key")
+        unavailable = self.client.get(
+            f"/clinical-presentations/cases/{cid}/versions/test"
+        )
+        for expected_status, result in (
+            (303, created), (400, invalid_form), (403, denied),
+            (404, missing), (409, broken_archive), (413, oversized),
+            (503, unavailable),
+        ):
+            self.assertEqual(result.status_code, expected_status)
+            self.assertEqual(result.headers.get("Cache-Control"), "no-store, private")
 
     def test_no_production_registration_no_live_ddl(self):
         from pathlib import Path

@@ -90,16 +90,37 @@ def make_secure_blueprint(*, trusted_principal, open_private_case_db,
         return db
 
     def ring():
-        secret = encryption_keyring()
+        try:
+            secret = encryption_keyring()
+        except Exception:
+            # Trusted provider errors must never be treated as invalid form input.
+            abort(503)
         if not isinstance(secret, encrypted_store.SecretKeyRing):
             abort(503)
         return secret
+
+    def trusted_av_scan(payload, mime_type):
+        if not callable(local_antivirus_scan):
+            raise RuntimeError("Local antivirus provider unavailable")
+        try:
+            verdict = local_antivirus_scan(payload, mime_type)
+        except Exception:
+            raise RuntimeError("Local antivirus provider unavailable") from None
+        if type(verdict) is not bool:
+            raise RuntimeError("Local antivirus provider unavailable")
+        return verdict
 
     def can_create():
         result = explicit_create_permission()
         if type(result) is not bool:
             abort(503)
         return result
+
+    @bp.after_request
+    def protected_cache_policy(response):
+        # Include redirects and all Blueprint-handled 4xx/5xx failures.
+        response.headers["Cache-Control"] = "no-store, private"
+        return response
 
     @bp.teardown_request
     def close_database(_exc):
@@ -271,7 +292,7 @@ def make_secure_blueprint(*, trusted_principal, open_private_case_db,
             actor_id=actor, stage_id=request.form.get("stage_id", ""),
             slot_id=request.form.get("slot_id", ""),
             original=original, mime_type=photo.mimetype,
-            local_antivirus_scan=local_antivirus_scan,
+            local_antivirus_scan=trusted_av_scan,
         )
         return redirect(url_for(".index", case=case_id), code=303)
 
