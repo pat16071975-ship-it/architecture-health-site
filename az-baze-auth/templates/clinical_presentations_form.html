@@ -53,6 +53,14 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Код кейса (без ФИО и телефона)<input name="case_code" maxlength="80" required placeholder="CASE_001"></label>
     <label>Врач<input name="doctor_label" maxlength="120" required></label>
+    <label>Тип обследования
+      <select name="exam_type" required>
+        <option value="functional">Функциональная диагностика</option>
+        <option value="before_after">Сравнение до/после</option>
+        <option value="timeline">Динамика лечения</option>
+      </select>
+    </label>
+    <label>Краткое описание<input name="description" maxlength="1000"></label>
     <button type="submit">Создать кейс</button>
     <p class="info">Права и принадлежность к клинике определяются сервером, а не формой.</p>
   </form>
@@ -66,7 +74,9 @@
   <form method="post" action="{{ url_for('clinical_presentations.stage', case_id=selected[0]) }}">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Дата обследования<input type="date" name="stage_date" required></label>
-    <button type="submit">Добавить дату</button>
+    <label>Название этапа<input name="stage_label" maxlength="120" placeholder="Первичная диагностика"></label>
+    <label class="wide">Комментарий<input name="note" maxlength="1000"></label>
+    <button type="submit">Добавить этап лечения</button>
   </form>
   {% endif %}
 </section>
