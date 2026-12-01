@@ -40,6 +40,31 @@ class CaseStoreTests(unittest.TestCase):
             original=contents, mime_type="image/png",
         )
 
+    def test_case_type_and_stage_notes_from_approved_spec(self):
+        cid = store.create_case(
+            self.db, scope_key="clinic-a", case_code="CASE_300",
+            doctor_label="Врач тестовый", actor_id=101,
+            exam_type="timeline", description="Синтетическое описание",
+        )
+        sid = store.add_stage(
+            self.db, case_id=cid, scope_key="clinic-a", actor_id=101,
+            stage_date="2026-03-01", stage_label="Этап 1",
+            note="Только синтетические данные",
+        )
+        row = self.db.execute(
+            "SELECT exam_type,description FROM cp_cases WHERE id=?", (cid,)
+        ).fetchone()
+        self.assertEqual(row, ("timeline", "Синтетическое описание"))
+        stage = self.db.execute(
+            "SELECT stage_label,note FROM cp_stages WHERE id=?", (sid,)
+        ).fetchone()
+        self.assertEqual(stage, ("Этап 1", "Только синтетические данные"))
+        with self.assertRaises(ValueError):
+            store.create_case(
+                self.db, scope_key="clinic-a", case_code="CASE_301",
+                doctor_label="Врач", actor_id=101, exam_type="unknown",
+            )
+
     def test_create_case_grants_creator_not_unrelated_user(self):
         self.assertEqual(len(store.list_cases(self.db, scope_key="clinic-a", actor_id=101)), 1)
         self.assertEqual(store.list_cases(self.db, scope_key="clinic-a", actor_id=202), [])
