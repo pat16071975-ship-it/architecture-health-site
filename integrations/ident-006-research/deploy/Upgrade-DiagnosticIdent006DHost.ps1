@@ -326,6 +326,96 @@ function Assert-SyntheticPath([string]$path){
   Stop-Unsafe 'CI_PATH_SCOPE'
  }
 }
+# IDENT-283-01-R1: rollback.pending must have its protected DACL at
+# CreateNew itself. SECURITY_ATTRIBUTES passes a preverified self-relative
+# security descriptor to Windows CreateFileW; there is NO CreateNew -> Set-Acl
+# interval. This also protects other journal receipts using Write-Record.
+function Assert-SyntheticSecurePending([string]$path){
+ Assert-SyntheticPath $path
+ Assert-PlainPath $path $false
+ $a=Get-Acl -LiteralPath $path -ErrorAction Stop
+ $identity=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+ if(-not $a.AreAccessRulesProtected -or
+    $a.GetOwner([Security.Principal.SecurityIdentifier]).Value -cne $identity){
+  Stop-Unsafe 'CI_ATOMIC_PENDING_OWNER_OR_INHERITANCE'
+ }
+ $rules=@($a.GetAccessRules($true,$false,[Security.Principal.SecurityIdentifier]))
+ if($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -cne $identity -or
+    $rules[0].IsInherited -or
+    $rules[0].AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+    $rules[0].InheritanceFlags -ne [Security.AccessControl.InheritanceFlags]::None -or
+    $rules[0].PropagationFlags -ne [Security.AccessControl.PropagationFlags]::None -or
+    [int]$rules[0].FileSystemRights -ne [int][Security.AccessControl.FileSystemRights]::FullControl){
+  Stop-Unsafe 'CI_ATOMIC_PENDING_ACL'
+ }
+}
+function Atomic-CreatePending([string]$path,[bool]$checkAcl){
+ if(-not $checkAcl){Assert-SyntheticPath $path}
+ if(Test-Path -LiteralPath $path){Stop-Unsafe 'JOURNAL_PENDING_EXISTS'}
+ if(-not ('AzIdent283AtomicPendingR1' -as [type])){
+  Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
+public static class AzIdent283AtomicPendingR1
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SecurityAttributes
+    {
+        public int nLength;
+        public IntPtr lpSecurityDescriptor;
+        [MarshalAs(UnmanagedType.Bool)] public bool bInheritHandle;
+    }
+    [DllImport("kernel32.dll", CharSet=CharSet.Unicode, EntryPoint="CreateFileW", SetLastError=true)]
+    private static extern SafeFileHandle CreateFile(
+        [MarshalAs(UnmanagedType.LPWStr)] string path,
+        uint access, uint share, ref SecurityAttributes security,
+        uint disposition, uint flags, IntPtr template);
+    public static void CreateNew(string path, byte[] descriptor)
+    {
+        if (descriptor==null || descriptor.Length<20 || descriptor.Length>8192)
+            throw new InvalidOperationException("BAD_SECURITY_DESCRIPTOR");
+        IntPtr raw=Marshal.AllocHGlobal(descriptor.Length);
+        try
+        {
+            Marshal.Copy(descriptor,0,raw,descriptor.Length);
+            var attributes=new SecurityAttributes{
+                nLength=Marshal.SizeOf(typeof(SecurityAttributes)),
+                lpSecurityDescriptor=raw, bInheritHandle=false
+            };
+            using(var h=CreateFile(path,0x40000000U,0,ref attributes,1U,0x80U,IntPtr.Zero))
+            {
+                if(h.IsInvalid)
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+                using(var file=new FileStream(h,FileAccess.Write))
+                    file.Flush(true);
+            }
+        }
+        finally{Marshal.FreeHGlobal(raw);}
+    }
+}
+'@
+ }
+ $acl=$null
+ if($checkAcl){
+  $template=Join-Path $root 'source-only-installation.json'
+  Assert-PlainPath $template $false
+  Assert-Acl $template $false
+  $acl=Get-Acl -LiteralPath $template -ErrorAction Stop
+ }else{
+  $acl=[Security.AccessControl.FileSecurity]::new()
+  $self=[Security.Principal.WindowsIdentity]::GetCurrent().User
+  $acl.SetOwner($self)
+  $acl.SetAccessRuleProtection($true,$false)
+  $allow=[Security.AccessControl.FileSystemAccessRule]::new(
+   $self,[Security.AccessControl.FileSystemRights]::FullControl,
+   [Security.AccessControl.AccessControlType]::Allow)
+  $acl.AddAccessRule($allow)
+ }
+ try{[AzIdent283AtomicPendingR1]::CreateNew($path,$acl.GetSecurityDescriptorBinaryForm())}
+ catch{Stop-Unsafe 'ATOMIC_PENDING_CREATE_FAILED'}
+}
 function Write-Record([string]$path,$data,[bool]$checkAcl=$true,[string]$ciFault=''){
  if(Test-Path -LiteralPath $path){Stop-Unsafe 'JOURNAL_EXISTS'}
  $raw=Receipt-Text $data.secrets
@@ -347,15 +437,12 @@ function Write-Record([string]$path,$data,[bool]$checkAcl=$true,[string]$ciFault
   if($existing -cne $raw){Stop-Unsafe 'PENDING_RECEIPT_MISMATCH'}
  }else{
   $bytes=[Text.UTF8Encoding]::new($false).GetBytes($raw)
-  # Close the CreateNew handle before applying the protected ACL, so
-  # Set-Acl cannot be blocked by an exclusive FileStream sharing lock.
-  $created=[IO.FileStream]::new($pending,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-  $created.Dispose()
-  if($checkAcl){
-   Set-Acl -LiteralPath $pending -AclObject (Get-Acl -LiteralPath (Join-Path $root 'source-only-installation.json'))
-   Assert-Acl $pending $false
-  }
+  # Protected ACL is provided DURING CreateNew, with no later Set-Acl.
+  # Inject the zero-byte fault immediately upon return from secure creation.
+  Atomic-CreatePending $pending $checkAcl
   if($ciFault -ceq 'after-create'){throw 'CI_SYNTHETIC_CRASH'}
+  if($checkAcl){Assert-Acl $pending $false}
+  else{Assert-SyntheticSecurePending $pending}
   $out=[IO.FileStream]::new($pending,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::None)
   try{
    if($ciFault -ceq 'after-partial-write'){
