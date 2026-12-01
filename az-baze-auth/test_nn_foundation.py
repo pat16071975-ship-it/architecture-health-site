@@ -34,7 +34,18 @@ class NNFoundationTests(unittest.TestCase):
         with sqlite3.connect(clinical_path) as clinical:
             clinical.executescript("""
                 PRAGMA foreign_keys=ON;
-                CREATE TABLE cp_cases(id TEXT PRIMARY KEY,scope_key TEXT NOT NULL);
+                CREATE TABLE cp_cases (
+                    id TEXT PRIMARY KEY,
+                    scope_key TEXT NOT NULL,
+                    case_code TEXT NOT NULL,
+                    doctor_label TEXT NOT NULL,
+                    exam_type TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_by INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    UNIQUE(scope_key, case_code),
+                    CHECK(exam_type IN ('functional','before_after','timeline'))
+                );
                 CREATE TABLE cp_access(
                     case_id TEXT NOT NULL REFERENCES cp_cases(id),
                     actor_id INTEGER NOT NULL,
