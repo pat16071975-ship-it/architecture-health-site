@@ -272,29 +272,50 @@ function Parse-Receipt([string]$raw){
  if($raw -cne $canonical){Stop-Unsafe 'RECEIPT_NONCANONICAL'}
  return $j
 }
-function Write-Record([string]$path,$data){
+function Assert-SyntheticPath([string]$path){
+ if($env:GITHUB_ACTIONS -cne 'true' -or -not $env:RUNNER_TEMP){Stop-Unsafe 'CI_ONLY'}
+ $anchor=[IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\')+'\ident006d-upgrade-ci-'
+ if(-not ([IO.Path]::GetFullPath($path)).StartsWith($anchor,[StringComparison]::OrdinalIgnoreCase)){
+  Stop-Unsafe 'CI_PATH_SCOPE'
+ }
+}
+function Write-Record([string]$path,$data,[bool]$checkAcl=$true){
  if(Test-Path -LiteralPath $path){Stop-Unsafe 'JOURNAL_EXISTS'}
  $raw=Receipt-Text $data.secrets
  $pending=$path+'.pending'
+ if(-not $checkAcl){Assert-SyntheticPath $path}
  if(Test-Path -LiteralPath $pending){
   Assert-PlainPath $pending $false
-  Assert-Acl $pending $false
-  if([IO.File]::ReadAllText($pending,[Text.UTF8Encoding]::new($false,$true)) -cne $raw){Stop-Unsafe 'PENDING_RECEIPT_MISMATCH'}
+  if($checkAcl){Assert-Acl $pending $false}
+  $bytes=[IO.File]::ReadAllBytes($pending)
+  if($bytes.Length -gt 4096){Stop-Unsafe 'PENDING_RECEIPT_OVERSIZE'}
+  try{$existing=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)}
+  catch{Stop-Unsafe 'PENDING_RECEIPT_ENCODING'}
+  if($existing -cne $raw){Stop-Unsafe 'PENDING_RECEIPT_MISMATCH'}
  }else{
   $bytes=[Text.UTF8Encoding]::new($false).GetBytes($raw)
   $out=[IO.FileStream]::new($pending,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
-  try{$out.Write($bytes,0,$bytes.Length);$out.Flush($true)}finally{$out.Dispose()}
-  Set-Acl -LiteralPath $pending -AclObject (Get-Acl -LiteralPath (Join-Path $root 'source-only-installation.json'))
+  try{
+   # Apply a protected ACL before writing any receipt data. A power loss after
+   # this point retains a private truncated prefix, never trusted as complete.
+   if($checkAcl){
+    Set-Acl -LiteralPath $pending -AclObject (Get-Acl -LiteralPath (Join-Path $root 'source-only-installation.json'))
+    Assert-Acl $pending $false
+   }
+   $out.Write($bytes,0,$bytes.Length)
+   $out.Flush($true)
+  }finally{$out.Dispose()}
  }
  Assert-PlainPath $pending $false
- Assert-Acl $pending $false
+ if($checkAcl){Assert-Acl $pending $false}
  [IO.File]::Move($pending,$path)
- Assert-Acl $path $false
- $null=Read-Record $path
+ if($checkAcl){Assert-Acl $path $false}
+ $null=Read-Record $path $checkAcl
 }
-function Read-Record([string]$path){
+function Read-Record([string]$path,[bool]$checkAcl=$true){
  Assert-PlainPath $path $false
- Assert-Acl $path $false
+ if($checkAcl){Assert-Acl $path $false}
+ else{Assert-SyntheticPath $path}
  $bytes=[IO.File]::ReadAllBytes($path)
  if($bytes.Length -lt 100 -or $bytes.Length -gt 4096){Stop-Unsafe 'RECEIPT_FORMAT'}
  $raw=[Text.UTF8Encoding]::new($false,$true).GetString($bytes)
