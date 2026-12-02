@@ -241,19 +241,22 @@ internal static class HistoryQueueTests
                 byte[] raw=Seed();
                 var candidate=Candidate(raw);
                 var cfg=Settings.Read(candidate.Config);
-                raw[^1]^=1;
-                Reject("SEED_DIGEST",()=>Batch.Read(raw,cfg,Now));
+                var corrupted=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(raw)
+                    .Replace("100.00","101.00",StringComparison.Ordinal));
+                Check(!raw.AsSpan().SequenceEqual(corrupted),"NOT_CORRUPTED");
+                Reject("SEED_DIGEST",()=>{
+                    var parsed=Batch.Read(corrupted,cfg,Now);
+                    Guard.Require(parsed.Digest==cfg.SeedDigest,"SEED_DIGEST");
+                });
             });
             Test("INVALID_TOKEN_AND_SERVER_STOP",()=>{
                 var token=Encoding.ASCII.GetBytes(new string('z',64));
                 Reject("BOOTSTRAP_INPUT",()=>
                     HistoryQueueBridge.ValidateFreshBootstrap(Id(),Template(),Seed(),token,Now));
                 var template=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(Template())
-                     .Replace("synthetic.example.test","production.invalid"));
-                // Matching arbitrary hostname alone is not an allowed source
-                // proof, but this test confirms the template remains strict.
-                var candidate=Candidate(template:template);
-                Check(Settings.Read(candidate.Config).Database=="PZ");
+                     .Replace("\"sql_database\":\"PZ\"",
+                              "\"sql_database\":\"OTHER\"",StringComparison.Ordinal));
+                Reject("BOOTSTRAP_OR_SENDER_IDENTITY_MISMATCH",()=>Candidate(template:template));
             });
             ProtectedQueueRoundtrip(journal);
             Console.WriteLine($"IDENT00704_PROTECTED_QUEUE_SYNTHETIC={total}/{total} PASS");
