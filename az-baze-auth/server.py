@@ -23,6 +23,7 @@ import surveys
 import terminology
 import upload_integrity
 import upload_reconcile
+from clinical_presentations.site_mount import configure_clinical_site
 
 # «Раздел 3» был старым местом для рабочих контактов и больше не используется.
 # Убираем его из действующей модели прав, не затрагивая новый раздел «Доступы и контакты».
@@ -83,6 +84,11 @@ credentials_store.register_credentials(app)
 access_contacts_ext.register(app)
 clinic_structure_settings.register(app)
 administrators.register(app)
+
+# SOURCE-ONLY integration point. With unset/disabled mode this is a strict
+# no-op; protected mode requires the separately deployed, approved private
+# runtime provider. No offline/IndexedDB workbench is mounted.
+configure_clinical_site(app, app_core.db)
 
 
 @app.context_processor
