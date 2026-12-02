@@ -145,11 +145,11 @@ class SiteMountTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertIn("Клинические презентации".encode(), r.data)
         self.assertIn("no-store", r.headers["Cache-Control"])
-        self.actor = 8
-        self.assertEqual(client.get("/clinical-presentations").status_code, 200)
         import re
         token = re.search(rb'name="csrf_token" value="([^"]+)"',
-                          client.get("/clinical-presentations").data).group(1).decode()
+                          r.data).group(1).decode()
+        self.actor = 8
+        self.assertEqual(client.get("/clinical-presentations").status_code, 200)
         # A system administrator without the explicit clinical right cannot
         # forge it through request params or the global admin bit.
         r = client.post("/clinical-presentations/cases", data={
