@@ -46,7 +46,7 @@ try {
             [Security.AccessControl.AccessControlType]::Allow)
         $acl.AddAccessRule($rule)
     }
-    [IO.Directory]::SetAccessControl($queue,$acl)
+    Set-Acl -LiteralPath $queue -AclObject $acl
     $env:IDENT00704_CI_JOURNAL=$queue
     & $TestExe $queue
     if($LASTEXITCODE -ne 0){throw 'HISTORY_QUEUE_SYNTHETIC_FAILED'}
