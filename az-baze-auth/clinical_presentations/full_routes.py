@@ -234,6 +234,56 @@ def attach_full_routes(bp, *, principal, database, ring, csrf_token,
         )
         return redirect(editor_url(case_id, source[1]), code=303)
 
+    def examination_assets(case_id, value, *, only_slide=None):
+        actor, scope = principal()
+        connection = database()
+        case_store._require(connection, case_id, scope, actor, "view")
+        case_store._require(connection, case_id, scope, actor, "export")
+        stage_date = case_store._day(value)
+        if not connection.execute(
+            "SELECT 1 FROM cp_stages WHERE case_id=? AND stage_date=?",
+            (case_id, stage_date),
+        ).fetchone():
+            raise PermissionError("Case examination date unavailable")
+        photos = protected_30slide._read_latest(
+            connection, ring(), case_id, scope, (stage_date,),
+            only_slide=only_slide,
+        )
+        return stage_date, photos
+
+    @bp.get("/cases/<case_id>/editor/stage-preview")
+    def full_stage_preview(case_id):
+        try:
+            number = int(request.args.get("slide", "1"))
+        except (ValueError, TypeError):
+            abort(400)
+        protected_30slide.cell_layout(number)
+        stage_date, photos = examination_assets(
+            case_id, request.args.get("date", ""), only_slide=number)
+        regular, bold = font_paths()
+        payload = protected_30slide.render_stage_jpeg(
+            slide=number, stage_date=stage_date, photos=photos,
+            regular_font=regular, bold_font=bold, test_font=synthetic_test_font)
+        return _secure_image(payload, "image/jpeg")
+
+    @bp.post("/cases/<case_id>/editor/stage-export")
+    def full_stage_export(case_id):
+        # The existing blueprint CSRF guard applies to this POST. No new
+        # storage/DDL: a single-date ZIP is generated from retained originals.
+        stage_date, photos = examination_assets(
+            case_id, request.form.get("stage_date", ""))
+        regular, bold = font_paths()
+        presentation = protected_30slide.build_single_date_slides(
+            stage_date=stage_date, photos=photos, regular_font=regular,
+            bold_font=bold, test_font=synthetic_test_font)
+        response = send_file(io.BytesIO(presentation.zip_bytes),
+                             mimetype="application/zip", as_attachment=True,
+                             download_name=f"clinical-stage-{stage_date}.zip")
+        response.headers["Cache-Control"] = "no-store, private"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+        return response
+
     @bp.post("/cases/<case_id>/editor/render")
     def full_render(case_id):
         actor, scope = principal()

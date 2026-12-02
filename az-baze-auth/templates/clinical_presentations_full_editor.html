@@ -67,11 +67,29 @@ button:disabled{background:#9eabb3;cursor:default}.ghost{background:#edf4f8;colo
 <h2>Слайды оригинального шаблона</h2>
 <div class="slide-nav">{% for s in slides %}<a class="{% if s == slide %}current{% endif %}" href="{{ url_for('clinical_presentations.full_editor', case_id=case_id, slide=s, before=date_a, after=date_b) }}" {% if s == slide %}aria-current="page"{% endif %}>{{ '%02d'|format(s) }}</a>{% endfor %}</div>
 </section>
+{% if date_a and 'export' in capabilities %}
+<section>
+<h2>Презентация обследования · {{ date_a }}</h2>
+<p class="muted mini">Первое обследование можно собрать сразу: 30 JPEG в геометрии исходного шаблона, без вымышленной второй даты. Выбранный слайд показан в масштабе исходного листа.</p>
+<details {% if dates|length == 1 %}open{% endif %}>
+<summary>Предпросмотр слайда {{ '%02d'|format(slide) }}</summary>
+<a href="{{ url_for('clinical_presentations.full_stage_preview', case_id=case_id, date=date_a, slide=slide) }}" target="_blank" rel="noopener noreferrer">
+<img style="display:block;width:100%;height:auto;margin:10px 0;border:1px solid var(--line)" loading="lazy" alt="JPEG выбранного обследования" src="{{ url_for('clinical_presentations.full_stage_preview', case_id=case_id, date=date_a, slide=slide) }}">
+</a>
+</details>
+<form method="post" action="{{ url_for('clinical_presentations.full_stage_export', case_id=case_id) }}" class="controls">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label>Дата презентации<select name="stage_date">{% for d in dates %}<option value="{{ d }}" {% if d == date_a %}selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>
+<button type="submit">Скачать 30 JPEG за одну дату</button>
+</form>
+<p class="muted mini">Материалы остаются в кейсе. ZIP за одну дату формируется при скачивании и не добавляется в историю сохранённых сравнений. После дозагрузки новой даты можно сохранить сравнение, не изменяя прежние версии.</p>
+</section>
+{% endif %}
 <section>
 <h2>Слайд {{ '%02d'|format(slide) }} · {{ cells|length }} исходных ячеек</h2>
 <div class="date-columns">
 {% for s in stages %}{% if s.date == date_a or s.date == date_b %}
-<div class="date-pane"><h3>{{ 'ДО' if s.date == date_a else 'ПОСЛЕ' }} · {{ s.date }}</h3>
+<div class="date-pane"><h3>{{ 'ОБСЛЕДОВАНИЕ' if date_a == date_b else ('ДО' if s.date == date_a else 'ПОСЛЕ') }} · {{ s.date }}</h3>
 <div class="cell-list">
 {% for cell in cells %}
 {% set prev = s.assets.get(cell.slot) %}

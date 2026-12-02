@@ -186,6 +186,58 @@ class Protected30EditorTests(unittest.TestCase):
                                      confirmed=True).status_code, 303)
         self.assertEqual(self.last_original(late, "cp30_m_08_01")[1], 1)
 
+    def test_first_examination_has_full_30_jpeg_export_without_fake_date(self):
+        day = "2026-03-15"
+        stage = self.stage(day)
+        self.assertEqual(self.upload(stage).status_code, 303)
+        page = f"/clinical-presentations/cases/{self.case}/editor"
+        self.assertIn("Скачать 30 JPEG за одну дату".encode(),
+                      self.client.get(page + "?slide=2").data)
+        old = self.private_snapshot()
+        preview = self.client.get(page + "/stage-preview",
+                                  query_string={"date": day, "slide": "2"})
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn("no-store", preview.headers["Cache-Control"])
+        with Image.open(io.BytesIO(preview.data)) as img:
+            self.assertEqual(img.size, (1920, 1080))
+        data = {"csrf_token": self.csrf, "stage_date": day}
+        export = self.client.post(page + "/stage-export", data=data)
+        self.assertEqual(export.status_code, 200)
+        self.assertIn("attachment", export.headers["Content-Disposition"])
+        self.assertIn("no-store", export.headers["Cache-Control"])
+        with zipfile.ZipFile(io.BytesIO(export.data)) as archive:
+            manifest = json.loads(archive.read("manifest.json"))
+            self.assertEqual(manifest["dates"], [day])
+            self.assertEqual(manifest["spec"], "AZ-CP-SINGLE-DATE-V1")
+            self.assertFalse(manifest["publication_approved"])
+            self.assertEqual(len(archive.namelist()), 31)
+            self.assertEqual(len(manifest["slides"]), 30)
+            self.assertEqual(sum(r["source_shape_count"] for r in manifest["slides"]), 64)
+            for row in manifest["slides"]:
+                raw = archive.read(row["jpeg"])
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), row["jpeg_sha256"])
+                with Image.open(io.BytesIO(raw)) as img:
+                    self.assertEqual(img.size, (1920, 1080))
+            self.assertEqual(manifest["slides"][1]["sources"][0]["slot"],
+                             "cp30_p_02_01")
+        self.assertEqual(self.private_snapshot(), old)
+        self.assertEqual(self.client.get(page + "/stage-preview",
+                        query_string={"date": day, "slide": "31"}).status_code, 400)
+        self.assertEqual(self.client.get(page + "/stage-preview",
+                        query_string={"date": "2026-03-16", "slide": "2"}).status_code, 404)
+        self.assertEqual(self.client.post(page + "/stage-export",
+                        data={"stage_date": day}).status_code, 403)
+        self.fixture.actor = 8
+        self.assertEqual(self.client.get(page + "/stage-preview",
+                        query_string={"date": day, "slide": "2"}).status_code, 404)
+        self.assertEqual(self.client.post(page + "/stage-export", data=data).status_code, 404)
+        self.fixture.actor = 7
+        self.assertEqual(self.private_snapshot(), old)
+        self.stage("2026-11-15")
+        self.assertEqual(self.client.post(page + "/render", data={
+            "csrf_token": self.csrf, "before": day, "after": "2026-11-15",
+        }).status_code, 303)
+
     def test_manual_alignment_keeps_original_and_requires_confirmation(self):
         date_stage = self.stage("2026-02-01")
         self.assertEqual(self.upload(date_stage).status_code, 303)
