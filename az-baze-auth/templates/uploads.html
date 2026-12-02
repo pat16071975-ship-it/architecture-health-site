@@ -24,7 +24,7 @@
   </div>
 
   <div class="next-upload">
-    {% if next_required_date %}НУЖНО ЗАГРУЗИТЬ ДАННЫЕ С <strong>{{ next_required_date }}</strong>{% else %}ДАТА СЛЕДУЮЩЕЙ ЗАГРУЗКИ ПОКА НЕ ОПРЕДЕЛЕНА{% endif %}
+    {% if next_required_date %}ОРИЕНТИР ДЛЯ ОБНОВЛЕНИЯ: <strong>{{ next_required_date }}</strong>{% else %}ДАТА СЛЕДУЮЩЕЙ ЗАГРУЗКИ ПОКА НЕ ОПРЕДЕЛЕНА{% endif %}
   </div>
 
   <div class="status-line">
@@ -35,12 +35,12 @@
     <form method="post" enctype="multipart/form-data" class="upload-box" data-az-upload-form data-az-completed-upload-form>
       <input type="hidden" name="csrf" value="{{ csrf }}">
       <h3>1. Завершённые приёмы</h3>
-      <p>Выгрузка из МИС за один календарный месяц или его часть. Загружается независимо от «Выручки по направлениям».</p>
+      <p>Выгрузка из МИС за любой период: день, часть месяца, несколько месяцев или год. Даты определяются автоматически по файлу. Загружается независимо от «Выручки по направлениям».</p>
       {% if 'upload_completed' in perms %}
         <input type="file" name="completed" accept=".xlsx,.txt,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/plain" required>
         <button class="btn primary" type="submit" style="margin-top:12px">Проверить и загрузить завершённые приёмы</button>
       {% else %}<div class="lock">Нет права на загрузку этого файла.</div>{% endif %}
-      <div class="hint">Повторная загрузка идентичного периода не задваивает данные. При отличиях сайт сначала покажет проверку.</div>
+      <div class="hint">Повторная загрузка совпадающих дат не задваивает данные. При отличиях сайт сначала покажет проверку. Данные вне периода файла сохраняются.</div>
       <div id="completedClientResult" class="result hidden"></div>
     </form>
 

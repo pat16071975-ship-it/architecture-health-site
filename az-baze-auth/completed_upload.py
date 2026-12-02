@@ -12,6 +12,10 @@ from app import audit, db, iso_now, permission_required, require_csrf
 
 user_permissions = core.user_permissions
 
+# Bounded multipart allowance for this importer only; the application-wide
+# 2 MiB limit remains unchanged for all unrelated endpoints.
+MAX_COMPLETED_HTTP_BYTES = 28 * 1024 * 1024
+
 
 def _file_from_request():
     file_storage = request.files.get("completed")
@@ -31,10 +35,9 @@ def _parse(raw, filename):
     dates = sorted(str(value) for value in overall)
     if not dates:
         raise ValueError("Файл «Завершённые приёмы» не содержит дат.")
-    months = {value[:7] for value in dates}
-    if len(months) != 1:
-        raise ValueError("Файл «Завершённые приёмы» должен содержать один календарный месяц.")
-    month = next(iter(months))
+    # A single MIS file may cover any number of months or calendar years.
+    # Its actual source dates (not the filename) define the import scope.
+    months = sorted({value[:7] for value in dates})
 
     by_date = {}
     for data_date in dates:
@@ -60,23 +63,31 @@ def _parse(raw, filename):
     return {
         "filename": filename,
         "sheet": sheet,
-        "month": month,
+        "months": months,
         "dates": dates,
         "days": by_date,
         "source_sha256": hashlib.sha256(raw).hexdigest(),
     }
 
 
-def _existing_completed_dates(conn, month):
+def _existing_completed_dates(conn, months):
+    # Include only calendar months that really occur in the uploaded source.
+    # Do NOT infer that months absent from a partial file should be deleted.
+    if isinstance(months, str):
+        months = (months,)
+    months = tuple(sorted(set(months)))
+    if not months:
+        return {}
+    placeholders = ",".join("?" for _ in months)
     result = {}
     rows = conn.execute(
-        """
+        f"""
         SELECT data_date,completed_sha256 AS completed_hash,normalized_json
         FROM daily_uploads
-        WHERE substr(data_date,1,7)=?
+        WHERE substr(data_date,1,7) IN ({placeholders})
         ORDER BY data_date
         """,
-        (month,),
+        months,
     ).fetchall()
     for row in rows:
         data_date = str(row["data_date"])
@@ -109,7 +120,9 @@ def compare_completed(existing, prepared):
     result = {"new": [], "identical": [], "conflict": [], "removed": []}
     for data_date, day in incoming.items():
         old = existing.get(data_date)
-        if not old:
+        # A services-only stored day does not contain completed-visit evidence.
+        # Adding completed visits must not demand replacement of independent services.
+        if not old or not old.get("has_completed"):
             result["new"].append(data_date)
         elif str(old.get("completed_hash") or "") == str(day["completed_hash"]):
             result["identical"].append(data_date)
@@ -135,7 +148,7 @@ def compare_completed(existing, prepared):
 
 def _comparison(conn, prepared):
     return compare_completed(
-        _existing_completed_dates(conn, prepared["month"]),
+        _existing_completed_dates(conn, prepared["months"]),
         prepared,
     )
 
@@ -381,33 +394,37 @@ def _commit(decision=None):
             _clear_removed_day(conn, prepared, data_date, g.user["id"], now)
 
         source = f"AZ-BAZE completed visits: {prepared['filename']}"
-        management = core._rebuild_management(prepared["month"], source)
-        cash_payments.overlay_record_map(conn, prepared["month"], management)
+        changed_months = sorted({day[:7] for day in apply_dates | removed_dates})
+        # Process all touched months in the SAME transaction. If a later
+        # month's report or cash overlay fails, earlier writes must roll back.
+        for month in changed_months:
+            management = core._rebuild_management(month, source)
+            cash_payments.overlay_record_map(conn, month, management)
 
-        for data_date, record in management.items():
-            conn.execute(
-                """
-                INSERT INTO report_data(date,payload,updated_by,updated_at)
-                VALUES(?,?,?,?)
-                ON CONFLICT(date) DO UPDATE SET
-                    payload=excluded.payload,
-                    updated_by=excluded.updated_by,
-                    updated_at=excluded.updated_at
-                """,
-                (
-                    data_date,
-                    json.dumps(record, ensure_ascii=False, separators=(",", ":")),
-                    g.user["id"],
-                    now,
-                ),
+            for data_date, record in management.items():
+                conn.execute(
+                    """
+                    INSERT INTO report_data(date,payload,updated_by,updated_at)
+                    VALUES(?,?,?,?)
+                    ON CONFLICT(date) DO UPDATE SET
+                        payload=excluded.payload,
+                        updated_by=excluded.updated_by,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        data_date,
+                        json.dumps(record, ensure_ascii=False, separators=(",", ":")),
+                        g.user["id"],
+                        now,
+                    ),
+                )
+
+            cash_payments.overlay_stored_month(
+                conn,
+                month,
+                g.user["id"],
+                now,
             )
-
-        cash_payments.overlay_stored_month(
-            conn,
-            prepared["month"],
-            g.user["id"],
-            now,
-        )
         mis_source_archive.record(conn, *archive_source[0], **archive_source[1])
         conn.commit()
     except Exception:
@@ -419,7 +436,8 @@ def _commit(decision=None):
         target_user_id=g.user["id"],
         details=(
             f"file={prepared['filename']}; sheet={prepared['sheet']}; "
-            f"month={prepared['month']}; decision={decision or 'append'}; "
+            f"range={prepared['dates'][0]}..{prepared['dates'][-1]}; "
+            f"months={','.join(prepared['months'])}; decision={decision or 'append'}; "
             f"new={len(comparison['new'])}; identical={len(comparison['identical'])}; "
             f"conflict={len(comparison['conflict'])}; removed={len(comparison['removed'])}; "
             f"backup={backup or ''}; split_completed=1"
@@ -459,6 +477,7 @@ def register_completed_upload(app):
     @app.post("/api/uploads/completed/preview")
     @permission_required("section5")
     def completed_upload_preview():
+        request.max_content_length = MAX_COMPLETED_HTTP_BYTES
         require_csrf()
         try:
             return jsonify(_preview())
@@ -468,6 +487,7 @@ def register_completed_upload(app):
     @app.post("/api/uploads/completed/commit")
     @permission_required("section5")
     def completed_upload_commit():
+        request.max_content_length = MAX_COMPLETED_HTTP_BYTES
         require_csrf()
         try:
             result = _commit(request.form.get("decision") or None)

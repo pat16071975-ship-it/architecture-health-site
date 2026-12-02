@@ -221,4 +221,35 @@ class UploadHistoryTests(unittest.TestCase):
         self.assertIn('history=core._history() if "upload_history" in perms else []',source)
 
 
+
+    def test_completed_multi_month_observed_span_is_visible_in_journal(self):
+        self.event(
+            "completed_reports_reconciled",
+            "file=synthetic-period.xlsx; sheet=Sheet; "
+            "range=2026-11-30..2027-01-02; months=2026-11,2026-12,2027-01; "
+            "decision=append; new=4; identical=0; conflict=0; removed=0; "
+            "backup=; split_completed=1",
+        )
+        result = self.read()[0]
+        self.assertEqual(result["source_label"], "Завершённые приёмы")
+        self.assertEqual(result["completed_filename"], "synthetic-period.xlsx")
+        self.assertEqual(result["data_date"], "2026-11-30 — 2027-01-02")
+        self.assertEqual(result["period_label"], "Период файла")
+        self.assertEqual(result["status"], "imported")
+        self.assertNotIn("2026-12-01", json.dumps(result))
+
+    def test_existing_month_audit_with_split_completed_stays_readable(self):
+        self.event(
+            "completed_reports_reconciled",
+            "file=synthetic-month.xlsx; sheet=Sheet; month=2026-09; "
+            "decision=append; new=1; identical=2; conflict=0; removed=0; "
+            "backup=; split_completed=1",
+        )
+        result = self.read()[0]
+        self.assertEqual(result["data_date"], "2026-09")
+        self.assertEqual(result["period_label"],
+                         "Месяц файла; даты применения не записаны")
+        self.assertEqual(result["status"], "imported")
+
+
 if __name__=='__main__':unittest.main(verbosity=2)

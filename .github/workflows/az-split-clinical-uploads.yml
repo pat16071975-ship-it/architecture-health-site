@@ -38,7 +38,7 @@ jobs:
       - name: Split upload tests
         working-directory: az-baze-auth
         run: |
-          python -m unittest -v             test_completed_upload.py             test_services_upload.py             test_upload_reconcile.py             test_pr71_approved_restoration.py
+          python -m unittest -v             test_completed_upload.py             test_services_upload.py             test_upload_reconcile.py             test_upload_history.py             test_pr71_approved_restoration.py
 
       - name: Upload page JavaScript syntax
         run: |
