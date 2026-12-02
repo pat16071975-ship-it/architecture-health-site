@@ -359,7 +359,7 @@ class SyntheticInstallerTests(unittest.TestCase):
         changed = json.loads(original)
         changed['plan_sha256'] = '0' * 64
         changed['receipt_sha256'] = install.sha256(install.encoded({
-            k: v for k, v in changed.items() if k != 'receipt_sha256',
+            k: v for k, v in changed.items() if k != 'receipt_sha256'
         }))
         pending.write_bytes(install.encoded(changed))
         with self.assertRaisesRegex(install.Stop, 'PENDING_RECEIPT_TAMPERED'):
@@ -381,7 +381,7 @@ class SyntheticInstallerTests(unittest.TestCase):
         changed = json.loads(original)
         changed['restored'] = 1
         changed['receipt_sha256'] = install.sha256(install.encoded({
-            k: v for k, v in changed.items() if k != 'receipt_sha256',
+            k: v for k, v in changed.items() if k != 'receipt_sha256'
         }))
         path.write_bytes(install.encoded(changed))
         with self.assertRaisesRegex(install.Stop, 'ROLLBACK_RECEIPT_TAMPERED'):
@@ -410,7 +410,7 @@ class SyntheticInstallerTests(unittest.TestCase):
                 else:
                     changed[field] = value
                 changed['plan_sha256'] = install.sha256(install.encoded({
-                    k: v for k, v in changed.items() if k != 'plan_sha256',
+                    k: v for k, v in changed.items() if k != 'plan_sha256'
                 }))
                 path.write_bytes(install.encoded(changed))
                 with self.assertRaisesRegex(install.Stop, 'PLAN_TAMPERED'):
