@@ -1,0 +1,86 @@
+name: IDENT-007 autonomous collector package
+on:
+  push:
+    branches: ['feat/ident-007-autonomous-package-20261202']
+    paths:
+      - 'integrations/ident-007-autonomous-host/**'
+      - '.github/workflows/ident-007-autonomous-package-sourceonly.yml'
+      - 'integrations/ident-006-sender/**'
+      - 'integrations/ident-007-05-handoff/**'
+permissions:
+  contents: read
+jobs:
+  package-and-functional-test:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.404'
+      - name: Build production package and separate synthetic test binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-autonomous-host'
+          $sender=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-sender'
+          Set-Location $source
+          $prod=Join-Path $env:RUNNER_TEMP 'ident007-production'
+          $lab=Join-Path $env:RUNNER_TEMP 'ident007-lab'
+          foreach($item in @(@('AutonomousHost.csproj',$prod),@('tests/AutonomousHost.Lab.csproj',$lab))){
+            $project=$item[0];$folder=$item[1]
+            $runtime=Join-Path $folder 'runtime'
+            dotnet restore $project --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true
+            if($LASTEXITCODE -ne 0){throw 'RESTORE_FAILED'}
+            dotnet publish $project -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true -o $runtime
+            if($LASTEXITCODE -ne 0){throw 'PUBLISH_FAILED'}
+            $manifest=[ordered]@{}
+            foreach($file in @(Get-ChildItem -LiteralPath $runtime -Recurse -File | Sort-Object FullName)){
+              $rel=[IO.Path]::GetRelativePath($runtime,$file.FullName).Replace('\','/')
+              $manifest[$rel]=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+            $manifestPath=Join-Path $runtime 'package-manifest.json'
+            [IO.File]::WriteAllText($manifestPath,($manifest|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+            Copy-Item -LiteralPath (Join-Path $source 'Install-Ident007.ps1') -Destination $folder
+            Copy-Item -LiteralPath (Join-Path $sender 'deploy/install.ps1') -Destination (Join-Path $folder 'sender-install.ps1')
+            Copy-Item -LiteralPath (Join-Path $source 'README.md') -Destination $folder
+            Copy-Item -LiteralPath (Join-Path $source 'template.example.json') -Destination $folder
+            $expected=if($folder -eq $prod){'IDENT007_BUILD=PRODUCTION'}else{'IDENT007_BUILD=LAB_ONLY'}
+            $actual=& (Join-Path $runtime 'AzIdentSender.exe') --version
+            if($LASTEXITCODE -ne 0 -or $actual -cne $expected){throw 'WRONG_BINARY'}
+            Write-Host "$expected; BUILD=PASS; FILES=$($manifest.Count)"
+          }
+      - name: Exercise automatic installation and collection on disposable synthetic runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $lab=Join-Path $env:RUNNER_TEMP 'ident007-lab'
+          & (Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-autonomous-host/tests/test-autonomous.ps1') -LabPackage $lab
+          if($LASTEXITCODE -ne 0){throw 'AUTONOMOUS_LAB_FAILED'}
+      - name: Create installation ZIP and build receipt
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $prod=Join-Path $env:RUNNER_TEMP 'ident007-production'
+          $manifest=(Get-FileHash -LiteralPath (Join-Path $prod 'runtime/package-manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $installer=(Get-FileHash -LiteralPath (Join-Path $prod 'Install-Ident007.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sender=(Get-FileHash -LiteralPath (Join-Path $prod 'sender-install.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
+          $info=[ordered]@{source_commit=$env:GITHUB_SHA; manifest_sha256=$manifest; installer_sha256=$installer; sender_installer_sha256=$sender; build='PRODUCTION'; target='Windows x64'; live_ident_tested=$false}
+          [IO.File]::WriteAllText((Join-Path $prod 'PACKAGE-INFO.json'),($info|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+          $out=Join-Path $env:RUNNER_TEMP 'ident007-artifact'
+          [void][IO.Directory]::CreateDirectory($out)
+          $zip=Join-Path $out "IDENT-007-autonomous-$($env:GITHUB_SHA.Substring(0,8)).zip"
+          [IO.Compression.ZipFile]::CreateFromDirectory($prod,$zip,[IO.Compression.CompressionLevel]::Optimal,$false)
+          $sha=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $out 'SHA256.txt'),("$sha  "+[IO.Path]::GetFileName($zip)+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
+          $receipt=[ordered]@{source_commit=$env:GITHUB_SHA; zip_sha256=$sha; manifest_sha256=$manifest; installer_sha256=$installer; sender_installer_sha256=$sender; synthetic_autonomous='PASS'; live_ident_tested=$false; physical_installation=$false}
+          [IO.File]::WriteAllText((Join-Path $out 'BUILD-RECEIPT.json'),($receipt|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
+          Write-Host "INSTALL_PACKAGE=PASS; ZIP_SHA256=$sha; MANIFEST_SHA256=$manifest; INSTALLER_SHA256=$installer; SENDER_INSTALLER_SHA256=$sender; EXACT_HEAD=$env:GITHUB_SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: IDENT-007-autonomous-package
+          path: ${{ runner.temp }}/ident007-artifact/*
+          if-no-files-found: error
+          retention-days: 30

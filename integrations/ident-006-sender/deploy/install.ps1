@@ -3,7 +3,7 @@
 # enable the service without the separate explicit Enable action.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('Plan','Stage','Provision','Enable','Disable')][string]$Mode,
+    [Parameter(Mandatory=$true)][ValidateSet('Plan','Stage','Verify','Provision','Enable','Disable')][string]$Mode,
     [Parameter(Mandatory=$true)][string]$ExpectedComputerName,
     [Parameter(Mandatory=$true)][string]$ExpectedMachineGuidSha256,
     [Parameter(Mandatory=$true)][string]$ManifestSha256,
@@ -333,6 +333,13 @@ try {
     }
     $svc=Assert-ServiceBinding
     $serviceSid=([Security.Principal.NTAccount]::new($serviceAccount)).Translate([Security.Principal.SecurityIdentifier])
+    if($Mode -eq 'Verify') {
+        Require ([string]::IsNullOrEmpty($Confirm)) 'VERIFY_NO_CONFIRMATION'
+        Assert-InstalledDirectoryLayout
+        $null=Read-Manifest $app $true
+        Write-Output 'INSTALL_VERIFY=PASS; CHANGES=NONE; SQL=NONE; HTTP=NONE'
+        exit 0
+    }
     if($Mode -eq 'Provision') {
         Require ($Confirm -ceq 'IDENT-006C-PROVISION' -and $svc.State -eq 'Stopped' -and $svc.StartMode -eq 'Disabled') 'EXPLICIT_PROVISION_APPROVAL_REQUIRED'
         Assert-InstalledDirectoryLayout
