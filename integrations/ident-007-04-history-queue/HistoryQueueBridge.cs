@@ -62,10 +62,10 @@ internal static class HistoryQueueBridge
         DateTimeOffset now)
     {
         PrivateStore.AssertAdmin();
-        Guard.Require(candidate is not null, "BOOTSTRAP_CANDIDATE_REQUIRED");
-        var cfg = Settings.Read(candidate.Config);
+        var checkedCandidate = candidate ?? throw new Blocked("BOOTSTRAP_CANDIDATE_REQUIRED");
+        var cfg = Settings.Read(checkedCandidate.Config);
         RequireIdentity(identity, cfg);
-        var packet = Batch.Read(candidate.Seed, cfg, now);
+        var packet = Batch.Read(checkedCandidate.Seed, cfg, now);
         Guard.Require(packet.Sequence == 1 && packet.Digest == cfg.SeedDigest,
                       "BOOTSTRAP_FIRST_PACKET");
         Guard.Require(token is {Length: 64} &&
@@ -75,7 +75,7 @@ internal static class HistoryQueueBridge
                       "BOOTSTRAP_TOKEN_BINDING");
         // ORIGINAL implementation refuses a preexisting config, DPAPI secret,
         // journal or partial install; never overwrite/reseed an active sender.
-        return Provision.Write(candidate.Config, candidate.Seed,
+        return Provision.Write(checkedCandidate.Config, checkedCandidate.Seed,
                                derCertificate, password, token);
     }
 
@@ -101,12 +101,14 @@ internal static class HistoryQueueBridge
         Func<DateTimeOffset> clock)
     {
         RequireIdentity(expected, cfg);
-        Guard.Require(journal is not null && remote is not null &&
-                      collect is not null && clock is not null &&
-                      journal.LastSequence >= 1 &&
-                      journal.Start <= journal.CoveredEnd,
+        var safeJournal = journal ?? throw new Blocked("HISTORY_JOURNAL_NOT_PROVISIONED");
+        var safeRemote = remote ?? throw new Blocked("HISTORY_REMOTE_REQUIRED");
+        var safeCollect = collect ?? throw new Blocked("HISTORY_COLLECTOR_REQUIRED");
+        var safeClock = clock ?? throw new Blocked("HISTORY_CLOCK_REQUIRED");
+        Guard.Require(safeJournal.LastSequence >= 1 &&
+                      safeJournal.Start <= safeJournal.CoveredEnd,
                       "HISTORY_JOURNAL_NOT_PROVISIONED");
-        return new Cycle(cfg, journal, remote, collect, clock);
+        return new Cycle(cfg, safeJournal, safeRemote, safeCollect, safeClock);
     }
 
     // Source-only component for eventual protected SCM service wiring.
