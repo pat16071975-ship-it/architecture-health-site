@@ -24,6 +24,7 @@ from flask import (
     session, url_for,
 )
 from . import case_access, case_store, encrypted_store
+from .full_routes import attach_full_routes
 from .engine import MAX_IMAGE_BYTES, _load_protocol
 
 MAX_MULTIPART_OVERHEAD = 65536
@@ -361,5 +362,14 @@ def make_secure_blueprint(*, trusted_principal, open_private_case_db,
         if hashlib.sha256(jpeg).hexdigest() != expected_sha:
             abort(409)
         return sensitive_payload(jpeg, "image/jpeg", filename)
+
+    # AZ-CP-007: private in-site 30-slide workflow using the very same
+    # trusted principal, case-ACL, CSRF, AES-GCM ring, local AV and font paths.
+    # No standalone HTML/IndexedDB or bypassing the protected site mount.
+    attach_full_routes(
+        bp, principal=principal, database=database, ring=ring,
+        csrf_token=csrf_token, trusted_av_scan=trusted_av_scan,
+        font_paths=font_paths, synthetic_test_font=synthetic_test_font,
+    )
 
     return bp

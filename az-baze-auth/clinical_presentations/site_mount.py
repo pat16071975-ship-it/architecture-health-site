@@ -80,7 +80,7 @@ def configure_clinical_site(app, existing_auth_db, *,
         # secure_web.protect() independently checks CSRF and actual bytes.
         if request.method == "POST" and request.path.startswith("/clinical-presentations/"):
             if (request.path.startswith("/clinical-presentations/cases/")
-                    and request.path.endswith("/photos")):
+                    and request.path.endswith(("/photos", "/editor/assets"))):
                 request.max_content_length = PHOTO_REQUEST_LIMIT
             else:
                 request.max_content_length = 128 * 1024
