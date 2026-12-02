@@ -50,3 +50,15 @@ jobs:
           name: az-cp005-offline-workbench-source-only
           path: az-baze-auth/clinical_presentations/_workbench_dist/**
           if-no-files-found: error
+      - name: Verify the file-backed clinical editor and compression
+        working-directory: az-baze-auth
+        run: |
+          curl -fsSL 'https://raw.githubusercontent.com/google/fonts/76fca9fd0bb4ea46583f92e978660f3984ab9442/ofl/montserrat/Montserrat%5Bwght%5D.ttf' -o clinical_presentations/assets/Montserrat.ttf
+          python -B - <<'PY'
+          import hashlib
+          from pathlib import Path
+          raw=Path('clinical_presentations/assets/Montserrat.ttf').read_bytes()
+          assert len(raw)==744936
+          assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()=='c97aca18592834d8706549c279cb8d5ad5d85f69'
+          PY
+          python -B -m clinical_presentations.test_file_presentations
