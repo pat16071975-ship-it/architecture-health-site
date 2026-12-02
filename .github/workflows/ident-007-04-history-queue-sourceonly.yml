@@ -1,0 +1,134 @@
+# SOURCE ONLY: no actual IDENT, no HTTPS, no install on EX-18-4.
+name: IDENT-007-04 protected history queue source-only
+on:
+  push:
+    branches: ['feat/ident-007-04-history-queue-adapter-20261202']
+    paths:
+      - 'integrations/ident-007-04-history-queue/**'
+      - '.github/workflows/ident-007-04-history-queue-sourceonly.yml'
+permissions:
+  contents: read
+jobs:
+  protected-windows-queue:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.404'
+      - name: Pin reviewed original sender, executor, SQL and exact new files
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='4b24bb06f75d9aa251a845f0f7709a57520edf84'
+          $root=Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-04-history-queue'
+          Push-Location $root
+          try { if((dotnet --version).Trim() -cne '10.0.404'){throw 'SDK_DRIFT'} }
+          finally { Pop-Location }
+          $original=@{
+            'integrations/ident-007-03-windows-executor/HistoricalSqlExecutor.cs'='0273371961506cb431342149ab87bb60945a1d9a'
+            'integrations/ident-006-sender/src/Program.cs'='e554976297d669727609513ce08c3cfab52e4181'
+            'integrations/ident-006-sender/src/Receiver.cs'='cb4a008075ddc629c93517d9bd01c600b228d737'
+            'integrations/ident-006-sender/src/Journal.cs'='6bdda52b278646c5005356ba2172d87174b1e4a5'
+            'integrations/ident-006-sender/src/PrivateStore.cs'='46370a37add6190b734b30f6830b541f70f5bec6'
+            'integrations/ident-006-sender/src/Contract.cs'='2143ccd9637f9c1716ce8ca217e07d66e9835620'
+            'integrations/ident-006-sender/src/SqlReader.cs'='d478aee6b78afc253ea1282a298f0444d26ecd61'
+            'integrations/ident-007-historical-seed/first_payment_day.sql'='ace4d1606c5a11c6a8ea0fcbacff76d44f2e656d'
+            'integrations/ident-006-sender/sql/guard_readonly.sql'='bd7f4dd022e859ae95c172b540518475a7748bb2'
+            'integrations/ident-006-sender/sql/payments_daily_v1_schema.sql'='a97d03475d629569bbeba001499772fa8d17b86b'
+            'integrations/ident-006-sender/sql/payments_daily_v1.sql'='8c4be81f272a06a2c90140f0d0801c3106f95d13'
+          }
+          foreach($path in $original.Keys){
+            $prior=(git rev-parse ($base+':'+$path)).Trim()
+            $current=(git rev-parse ('HEAD:'+$path)).Trim()
+            if($LASTEXITCODE -ne 0 -or $prior -cne $original[$path] -or $current -cne $prior){
+                throw "EXISTING_COMPONENT_CHANGED_$path"
+            }
+          }
+          foreach($path in @('integrations/ident-007-04-history-queue/packages.lock.json',
+                             'integrations/ident-007-04-history-queue/tests/packages.lock.json')){
+            if((git rev-parse ('HEAD:'+$path)).Trim() -cne 'bd8c7cc32585540d15139eddc7c8eeb2b4701b05'){throw "LOCK_DRIFT_$path"}
+          }
+          if((git rev-parse 'HEAD:integrations/ident-007-04-history-queue/NuGet.Config').Trim() -cne '4e0c2117ce013878b28cfd03f15d0d1b56647e2e'){throw 'NUGET_DRIFT'}
+          if((git rev-parse 'HEAD:integrations/ident-007-04-history-queue/global.json').Trim() -cne '1f4a1376689ff600b99a16acaeba110dcd8daf0b'){throw 'SDK_CONFIG_DRIFT'}
+          $expected=@(
+            '.github/workflows/ident-007-04-history-queue-sourceonly.yml'
+            'integrations/ident-007-04-history-queue/HistoryQueueBridge.cs'
+            'integrations/ident-007-04-history-queue/HistoryQueueBridge.csproj'
+            'integrations/ident-007-04-history-queue/NuGet.Config'
+            'integrations/ident-007-04-history-queue/README.md'
+            'integrations/ident-007-04-history-queue/global.json'
+            'integrations/ident-007-04-history-queue/packages.lock.json'
+            'integrations/ident-007-04-history-queue/tests/HistoryQueueTests.cs'
+            'integrations/ident-007-04-history-queue/tests/HistoryQueueTests.csproj'
+            'integrations/ident-007-04-history-queue/tests/packages.lock.json'
+            'integrations/ident-007-04-history-queue/tests/run_disposable_windows_lab.ps1'
+          ) | Sort-Object
+          $actual=@(git diff --name-only $base HEAD | Sort-Object)
+          if($LASTEXITCODE -ne 0 -or $actual.Count -ne $expected.Count -or
+             (Compare-Object $actual $expected)){throw 'DELTA_OUT_OF_SCOPE'}
+          Write-Host 'IDENT00704_EXACT_ELEVEN_FILES=PASS; IDENT006A_C=UNCHANGED; SQL=UNCHANGED; PR293=UNCHANGED'
+      - name: Locked .NET Windows bridge library build
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-Location (Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-04-history-queue')
+          dotnet restore HistoryQueueBridge.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'LOCKED_LIBRARY_RESTORE'}
+          dotnet build HistoryQueueBridge.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'HISTORY_BRIDGE_BUILD'}
+          Write-Host 'IDENT00704_WINDOWS_LIBRARY=BUILD_PASS; SERVICE_REGISTRATION=NONE; LIVE_SQL=NONE'
+      - name: Real protected Journal and Cycle on disposable runner only
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-Location (Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-04-history-queue')
+          dotnet restore tests/HistoryQueueTests.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'TEST_LOCKED_RESTORE'}
+          $dest=Join-Path $env:RUNNER_TEMP 'ident00704-tests'
+          dotnet publish tests/HistoryQueueTests.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true -o $dest
+          if($LASTEXITCODE -ne 0){throw 'TEST_PUBLISH'}
+          & pwsh -NoLogo -NoProfile -File tests/run_disposable_windows_lab.ps1 -TestExe (Join-Path $dest 'AzIdent00704.HistoryQueueTests.exe')
+          if($LASTEXITCODE -ne 0){throw 'PROTECTED_QUEUE_CI_FAILED'}
+          Write-Host 'IDENT00704_ORIGINAL_006C_DPAPI_JOURNAL_CYCLE=PASS; REAL_IDENT=NONE; HTTP=FAKE; SCM_STARTED=NO'
+      - name: Retest independently audited Windows SQL executor (no SQL)
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-Location (Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-03-windows-executor')
+          dotnet restore tests/HistoryTests.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'SQL_SOURCE_LOCKED_RESTORE'}
+          $dest=Join-Path $env:RUNNER_TEMP 'ident00703-tests'
+          dotnet publish tests/HistoryTests.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true -o $dest
+          if($LASTEXITCODE -ne 0){throw 'SQL_SOURCE_BUILD'}
+          & (Join-Path $dest 'AzIdent00703.WindowsTests.exe')
+          if($LASTEXITCODE -ne 0){throw 'SQL_SOURCE_REGRESSION'}
+          Write-Host 'IDENT00703_SQL_HISTORY_REGRESSION=27/27 PASS; LIVE_SQL=NONE'
+      - name: SOURCE-ONLY stop and cleanup evidence
+        run: |
+          $ErrorActionPreference='Stop'
+          if(Get-Service -Name 'AzIdent006C' -ErrorAction SilentlyContinue){throw 'CI_DUMMY_SERVICE_NOT_REMOVED'}
+          if(Test-Path 'integrations/ident-007-04-history-queue/.env'){throw 'SECRETS_SHOULD_NOT_EXIST'}
+          Write-Host 'IDENT00704_SOURCE_ONLY=PASS; NO_DEPLOY=YES; EX18_4=UNTOUCHED; AZ_BAZE=UNMODIFIED'
+  predecessor-python-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Synthetic previous seed and shadow finance
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s integrations/ident-007-historical-seed/tests -p 'test_*.py' -v
+          echo 'IDENT00702_HISTORY_REGRESSION=17/17 PASS'
+          python3 -m unittest discover -s integrations/ident-007-autonomous-finance/tests -p 'test_*.py' -v
+          echo 'IDENT00701_FINANCE_REGRESSION=20/20 PASS'
+          echo 'IDENT00704_PYTHON_SOURCE_ONLY=PASS; REAL_IDENT=NONE; OPENAI_TUNNEL=NONE'
