@@ -19,9 +19,21 @@ _COUNT_FIELDS = (
     r"identical=(?P<identical>\d{1,9}); conflict=(?P<conflict>\d{1,9}); removed=(?P<removed>\d{1,9})"
 )
 _PATTERNS = {
-    "completed_reports_reconciled": (re.compile(
-        r"\Afile=(?P<filename>[^;\r\n]+); sheet=[^;\r\n]*; month=(?P<month>\d{4}-\d{2}); "
-        + _COUNT_FIELDS + r"; backup=.*; paid_source_separate=1\Z", re.S),),
+    "completed_reports_reconciled": (
+        # New exact observed-date span; never fabricate the actual applied dates.
+        re.compile(
+            r"\Afile=(?P<filename>[^;\r\n]+); sheet=[^;\r\n]*; "
+            r"range=(?P<start>\d{4}-\d{2}-\d{2})\.\.(?P<end>\d{4}-\d{2}-\d{2}); "
+            r"months=[\d,\-]+; " + _COUNT_FIELDS
+            + r"; backup=.*; split_completed=1\Z", re.S,
+        ),
+        # Historical one-month audit strings remain readable as before.
+        re.compile(
+            r"\Afile=(?P<filename>[^;\r\n]+); sheet=[^;\r\n]*; "
+            r"month=(?P<month>\d{4}-\d{2}); " + _COUNT_FIELDS
+            + r"; backup=.*; (?:paid_source_separate|split_completed)=1\Z", re.S,
+        ),
+    ),
     "cash_receipts_reconciled": (re.compile(
         r"\Afile=(?P<filename>[^;\r\n]+); sheet=[^;\r\n]*; range=(?P<start>\d{4}-\d{2}-\d{2})"
         r"\.\.(?P<end>\d{4}-\d{2}-\d{2}); " + _COUNT_FIELDS
