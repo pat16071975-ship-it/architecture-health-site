@@ -49,6 +49,10 @@ def valid_relative(relative):
             any(part in ('', '.', '..') for part in relative.split('/')) or
             relative.startswith('.') or any(part.startswith('.') for part in p.parts)):
         raise Stop('STOP_MANIFEST_PATH')
+    # The single pinned dependency file belongs to this release overlay.
+    # No other .txt, configuration or package-install action is allowed.
+    if relative == 'requirements.txt':
+        return p
     if relative not in ('app.py', 'server.py') and not relative.startswith(
             ('clinical_presentations/', 'templates/')):
         raise Stop('STOP_MANIFEST_SCOPE')
