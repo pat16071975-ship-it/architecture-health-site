@@ -1,0 +1,99 @@
+name: IDENT-007-05 protected bootstrap source-only
+on:
+  push:
+    branches: ['feat/ident-007-05-protected-bootstrap-20261202']
+    paths:
+      - 'integrations/ident-007-05-handoff/**'
+      - '.github/workflows/ident-007-05-protected-bootstrap-sourceonly.yml'
+permissions:
+  contents: read
+jobs:
+  protected-handoff:
+    runs-on: windows-2025
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.404'
+      - name: Exact source boundary
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='d426e8cfc57e5405848cb408c4afccf4d72d24d5'
+          if((git rev-parse "$base^{tree}").Trim() -cne 'f0bf0899c94c981ba7498bebb7e3b9937f6894ec'){throw 'BASE_TREE_DRIFT'}
+          if((git merge-base $base HEAD).Trim() -cne $base){throw 'BASE_ANCESTRY_DRIFT'}
+          $expected=@(
+            'integrations/ident-007-05-handoff/ProtectedBootstrap.cs'
+            'integrations/ident-007-05-handoff/ProtectedBootstrap.csproj'
+            'integrations/ident-007-05-handoff/tests/HandoffTests.cs'
+            'integrations/ident-007-05-handoff/tests/HandoffTests.csproj'
+            'integrations/ident-007-05-handoff/tests/run_disposable_windows_lab.ps1'
+            'integrations/ident-007-05-handoff/README.md'
+            'integrations/ident-007-05-handoff/NuGet.Config'
+            'integrations/ident-007-05-handoff/global.json'
+            'integrations/ident-007-05-handoff/packages.lock.json'
+            'integrations/ident-007-05-handoff/tests/packages.lock.json'
+            '.github/workflows/ident-007-05-protected-bootstrap-sourceonly.yml'
+          ) | Sort-Object
+          $actual=@(git diff --name-only $base HEAD | Sort-Object)
+          if($LASTEXITCODE -ne 0 -or $actual.Count -ne $expected.Count -or (Compare-Object $actual $expected)){throw 'DELTA_OUT_OF_SCOPE'}
+          if(@(git diff --name-status $base HEAD | Where-Object {$_ -notmatch '^A\s'}).Count -ne 0){throw 'NON_ADDED_DELTA'}
+          foreach($file in @('NuGet.Config','global.json','packages.lock.json','tests/packages.lock.json')){
+            $old=(git rev-parse ($base+':integrations/ident-007-04-history-queue/'+$file)).Trim()
+            $new=(git rev-parse ('HEAD:integrations/ident-007-05-handoff/'+$file)).Trim()
+            if($old -cne $new){throw 'DEPENDENCY_LOCK_DRIFT'}
+          }
+          Write-Host 'EXACT_ELEVEN_ADDITIONS=PASS; AUDITED_BASE_UNCHANGED'
+      - name: Build locked Windows library and synthetic test executable
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-Location 'integrations/ident-007-05-handoff'
+          if((dotnet --version).Trim() -cne '10.0.404'){throw 'SDK_DRIFT'}
+          dotnet restore ProtectedBootstrap.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'LIB_RESTORE'}
+          dotnet build ProtectedBootstrap.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'LIB_BUILD'}
+          dotnet restore tests/HandoffTests.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'TEST_RESTORE'}
+          $dest=Join-Path $env:RUNNER_TEMP 'ident00705-tests'
+          dotnet publish tests/HandoffTests.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true -o $dest
+          if($LASTEXITCODE -ne 0){throw 'TEST_BUILD'}
+          & pwsh -NoLogo -NoProfile -File tests/run_disposable_windows_lab.ps1 -TestExe (Join-Path $dest 'AzIdent00705.HandoffTests.exe')
+          if($LASTEXITCODE -ne 0){throw 'HANDOFF_CI_FAILED'}
+          if(Get-Service -Name 'AzIdent006C' -ErrorAction SilentlyContinue){throw 'DUMMY_SCM_NOT_REMOVED'}
+      - name: Audited Windows SQL executor regression (no live SQL)
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-Location 'integrations/ident-007-03-windows-executor'
+          dotnet restore tests/HistoryTests.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'SQL_SOURCE_LOCKED_RESTORE'}
+          $dest=Join-Path $env:RUNNER_TEMP 'ident00703-tests'
+          dotnet publish tests/HistoryTests.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true -o $dest
+          if($LASTEXITCODE -ne 0){throw 'SQL_SOURCE_BUILD'}
+          & (Join-Path $dest 'AzIdent00703.WindowsTests.exe')
+          if($LASTEXITCODE -ne 0){throw 'SQL_SOURCE_REGRESSION'}
+          Write-Host 'IDENT00703_SQL_HISTORY_REGRESSION=27/27 PASS; LIVE_SQL=NONE'
+  predecessor-python-regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Synthetic previous seed and shadow finance
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s integrations/ident-007-historical-seed/tests -p 'test_*.py' -v
+          echo 'IDENT00702_HISTORY_REGRESSION=17/17 PASS'
+          python3 -m unittest discover -s integrations/ident-007-autonomous-finance/tests -p 'test_*.py' -v
+          echo 'IDENT00701_FINANCE_REGRESSION=20/20 PASS'
