@@ -52,11 +52,20 @@ function Assert-NoReparse([string]$Path) {
         if($item -is [IO.FileInfo]){$item=$item.Directory}else{$item=$item.Parent}
     }
 }
+# Same narrowly scoped owner-approved exception as PrivateStore.ForbiddenAncestorRights.
+# Do not change any Windows ACL. Every descendant retains its original checks.
+function Get-ForbiddenAncestorRights([string]$Path,[string]$Sid,[int]$AccessMask) {
+    # CreateFiles/WriteData and CreateDirectories/AppendData are the same NTFS bits.
+    $danger=[int]([Security.AccessControl.FileSystemRights]::CreateFiles -bor [Security.AccessControl.FileSystemRights]::CreateDirectories -bor [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [Security.AccessControl.FileSystemRights]::Delete -bor [Security.AccessControl.FileSystemRights]::ChangePermissions -bor [Security.AccessControl.FileSystemRights]::TakeOwnership -bor [Security.AccessControl.FileSystemRights]::WriteAttributes -bor [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes) -bor 0x50000000
+    $forbidden=$AccessMask -band $danger
+    if($Path -ieq 'C:\' -and $Sid -ceq 'S-1-5-11') {
+        $forbidden=$forbidden -band (-bnot [int][Security.AccessControl.FileSystemRights]::CreateDirectories)
+    }
+    return [int]$forbidden
+}
 function Assert-Ancestors([string]$Path) {
     Assert-NoReparse $Path
     $allowed=@($adminSid.Value,$systemSid.Value,$trustedInstaller)
-    # CreateFiles/WriteData and CreateDirectories/AppendData are the same NTFS bits.
-    $danger=[int]([Security.AccessControl.FileSystemRights]::CreateFiles -bor [Security.AccessControl.FileSystemRights]::CreateDirectories -bor [Security.AccessControl.FileSystemRights]::DeleteSubdirectoriesAndFiles -bor [Security.AccessControl.FileSystemRights]::Delete -bor [Security.AccessControl.FileSystemRights]::ChangePermissions -bor [Security.AccessControl.FileSystemRights]::TakeOwnership -bor [Security.AccessControl.FileSystemRights]::WriteAttributes -bor [Security.AccessControl.FileSystemRights]::WriteExtendedAttributes) -bor 0x50000000
     $dir=[IO.DirectoryInfo]::new($Path)
     while($null -ne $dir) {
         $acl=$dir.GetAccessControl()
@@ -68,7 +77,7 @@ function Assert-Ancestors([string]$Path) {
         foreach($rule in $descriptor.DiscretionaryAcl) {
             Require ($rule -is [Security.AccessControl.CommonAce] -and -not $rule.IsCallback -and $rule.AceQualifier -in @('AccessAllowed','AccessDenied')) 'ANCESTOR_ACL'
             if($rule.AceQualifier -eq 'AccessAllowed' -and $rule.SecurityIdentifier.Value -notin $allowed -and ([int]$rule.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) -eq 0) {
-                Require (($rule.AccessMask -band $danger) -eq 0) 'ANCESTOR_ACL'
+                Require ((Get-ForbiddenAncestorRights $dir.FullName $rule.SecurityIdentifier.Value $rule.AccessMask) -eq 0) 'ANCESTOR_ACL'
             }
         }
         $dir=$dir.Parent

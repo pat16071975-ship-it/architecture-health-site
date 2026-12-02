@@ -180,6 +180,28 @@ internal static class Tests
     {
         try
         {
+            // No filesystem/SCM/SQL/HTTP operations in this targeted compatibility test.
+            if(args.Length==1&&args[0]=="root-create-directory-policy")
+            {
+                Check(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true"&&
+                      Environment.GetEnvironmentVariable("RUNNER_OS")=="Windows"&&
+                      Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT")=="github-hosted"&&
+                      Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/feat/ident-007-root-create-compat-20261202");
+                Test("C_ROOT_CREATE_DIRECTORY",()=>Check(PrivateStore.ForbiddenAncestorRights(@"C:\","S-1-5-11",0x4)==0x0));
+                Test("C_ROOT_CREATE_DIRECTORY_WITH_READ",()=>Check(PrivateStore.ForbiddenAncestorRights(@"C:\","S-1-5-11",0x1200a4)==0x0));
+                Test("C_ROOT_CREATE_DIRECTORY_AND_FILE",()=>Check(PrivateStore.ForbiddenAncestorRights(@"C:\","S-1-5-11",0x6)==0x2));
+                Test("C_ROOT_DELETE_CHILDREN",()=>Check(PrivateStore.ForbiddenAncestorRights(@"C:\","S-1-5-11",0x44)==0x40));
+                Test("C_ROOT_CHANGE_DACL",()=>Check(PrivateStore.ForbiddenAncestorRights(@"C:\","S-1-5-11",0x40004)==0x40000));
+                Test("C_ROOT_GENERIC_WRITE",()=>Check(PrivateStore.ForbiddenAncestorRights(@"C:\","S-1-5-11",0x40000004)==0x40000000));
+                Test("C_ROOT_GENERIC_ALL",()=>Check(PrivateStore.ForbiddenAncestorRights(@"C:\","S-1-5-11",0x10000004)==0x10000000));
+                Test("C_ROOT_OTHER_PRINCIPAL",()=>Check(PrivateStore.ForbiddenAncestorRights(@"C:\","S-1-5-32-545",0x4)==0x4));
+                Test("PROGRAM_FILES_CREATE_DIRECTORY",()=>Check(PrivateStore.ForbiddenAncestorRights(@"C:\Program Files","S-1-5-11",0x4)==0x4));
+                Test("COLLECTOR_CREATE_DIRECTORY",()=>Check(PrivateStore.ForbiddenAncestorRights(@"C:\Program Files\AZ-IDENT006C","S-1-5-11",0x4)==0x4));
+                Test("OTHER_VOLUME_CREATE_DIRECTORY",()=>Check(PrivateStore.ForbiddenAncestorRights(@"D:\","S-1-5-11",0x4)==0x4));
+                Test("ROOT_CASE_INSENSITIVE",()=>Check(PrivateStore.ForbiddenAncestorRights(@"c:\","S-1-5-11",0x4)==0x0));
+                Console.WriteLine("C_ROOT_POLICY="+count+"/"+count+" PASS; WINDOWS_ACL_WRITES=NONE");
+                return 0;
+            }
             Check(Environment.GetEnvironmentVariable("GITHUB_ACTIONS")=="true"&&Environment.GetEnvironmentVariable("RUNNER_OS")=="Windows"&&Environment.GetEnvironmentVariable("GITHUB_REF")=="refs/heads/test/ident-006c-sender-20261126");
             // Test assembly only: exercise the production NTFS guard against
             // actual fixture ACLs, never add a bypass to the service executable.

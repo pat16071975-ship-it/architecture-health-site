@@ -9,7 +9,7 @@ $tokens=$null;$errors=$null
 $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $source 'deploy/install.ps1'),[ref]$tokens,[ref]$errors)
 if($errors.Count -ne 0){throw 'INSTALLER_SYNTAX'}
 # Load definitions from the candidate, not a duplicated implementation.
-$functions=@('Require','Canonical-Path','Assert-NoReparse','Assert-Ancestors','New-DirectorySecurity','Assert-CreatedDirectory','Assert-DirectoryParents','New-PrivateDirectory','Assert-InstalledDirectoryLayout')
+$functions=@('Require','Canonical-Path','Assert-NoReparse','Get-ForbiddenAncestorRights','Assert-Ancestors','New-DirectorySecurity','Assert-CreatedDirectory','Assert-DirectoryParents','New-PrivateDirectory','Assert-InstalledDirectoryLayout')
 foreach($name in $functions){
     $found=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name},$false))
     if($found.Count -ne 1){throw ('MISSING_EXACT_FUNCTION_'+$name)}

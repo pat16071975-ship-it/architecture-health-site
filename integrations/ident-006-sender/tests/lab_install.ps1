@@ -24,10 +24,10 @@ function Await([scriptblock]$Condition,[int]$Seconds,[string]$Reason) {
     do { if(& $Condition){return};Start-Sleep -Milliseconds 500 }while((Get-Date) -lt $until)
     throw $Reason
 }
-# The tightened production guard also rejects a direct FILE_ADD_FILE or
-# FILE_ADD_SUBDIRECTORY ACE on a drive root. Hosted runner defaults may contain
-# such a rule. First prove that the real installer Plan refuses it. Only for
-# the positive lab, temporarily remove those two bits from explicit,
+# The production guard rejects remaining forbidden create bits; the owner-approved
+# Authenticated Users FILE_ADD_SUBDIRECTORY exception at C:\ is not a failure.
+# First prove Plan refuses only the remaining forbidden create grants. Only for
+# the positive disposable lab, temporarily remove those remaining bits from explicit,
 # non-inheritable ACEs, and restore the original DACLs in the outer finally.
 # No recursive ACL changes and no production/installer ACL repair.
 if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'GITHUB_HOSTED_RUNNER_REQUIRED'}
@@ -36,15 +36,21 @@ $labAllowed=@('S-1-5-32-544','S-1-5-18','S-1-5-80-956008885-3418522649-183103804
 $createMask=[int]([Security.AccessControl.FileSystemRights]::CreateFiles -bor [Security.AccessControl.FileSystemRights]::CreateDirectories)
 $labParents=[Collections.Generic.List[string]]::new()
 for($d=[IO.DirectoryInfo]::new((Split-Path -Parent $root));$null -ne $d;$d=$d.Parent){$labParents.Add($d.FullName)}
-function Lab-CreateGrants($Acl){
+function Lab-ForbiddenCreateMask([string]$Path,[string]$Sid){
+    if($Path -ieq 'C:\' -and $Sid -ceq 'S-1-5-11'){
+        return ($createMask -band (-bnot [int][Security.AccessControl.FileSystemRights]::CreateDirectories))
+    }
+    return $createMask
+}
+function Lab-CreateGrants($Acl,[string]$Path){
     @($Acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|Where-Object {
         $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -notin $labAllowed -and
         ($_.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -eq 0 -and
-        ([int]$_.FileSystemRights -band $createMask) -ne 0
+        ([int]$_.FileSystemRights -band (Lab-ForbiddenCreateMask $Path $_.IdentityReference.Value)) -ne 0
     })
 }
 try {
-    $unsafeParents=@($labParents|Where-Object {@(Lab-CreateGrants (Get-Acl -LiteralPath $_)).Count -gt 0})
+    $unsafeParents=@($labParents|Where-Object {@(Lab-CreateGrants (Get-Acl -LiteralPath $_) $_).Count -gt 0})
     if($unsafeParents.Count -gt 0){
         $negativeArgs=@('-Mode','Plan','-PackageDirectory',$package)
         $negative=@(& powershell.exe @common @negativeArgs)
@@ -56,20 +62,20 @@ try {
     }
     foreach($path in $unsafeParents){
         $acl=Get-Acl -LiteralPath $path
-        $grants=@(Lab-CreateGrants $acl)
+        $grants=@(Lab-CreateGrants $acl $path)
         foreach($r in $grants){
             if($r.IsInherited -or $r.InheritanceFlags -ne 'None' -or $r.PropagationFlags -ne 'None'){throw 'LAB_PARENT_UNSUPPORTED_INHERITANCE'}
         }
         $labAclBackups.Add([pscustomobject]@{Path=$path;Bytes=$acl.GetSecurityDescriptorBinaryForm()})
         foreach($r in $grants){
             $acl.RemoveAccessRuleSpecific($r)
-            $left=[int]$r.FileSystemRights -band (-bnot $createMask)
+            $left=[int]$r.FileSystemRights -band (-bnot (Lab-ForbiddenCreateMask $path $r.IdentityReference.Value))
             if(($left -band (-bnot [int][Security.AccessControl.FileSystemRights]::Synchronize)) -ne 0){
                 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($r.IdentityReference,([Security.AccessControl.FileSystemRights]$left),$r.InheritanceFlags,$r.PropagationFlags,$r.AccessControlType))
             }
         }
         Set-Acl -LiteralPath $path -AclObject $acl
-        if(@(Lab-CreateGrants (Get-Acl -LiteralPath $path)).Count -ne 0){throw 'LAB_PARENT_PREPARATION_FAILED'}
+        if(@(Lab-CreateGrants (Get-Acl -LiteralPath $path) $path).Count -ne 0){throw 'LAB_PARENT_PREPARATION_FAILED'}
         Write-Output ('LAB_ONLY_PARENT_CREATE_BITS_REMOVED='+$path)
     }
 Step @('-Mode','Plan','-PackageDirectory',$package)
