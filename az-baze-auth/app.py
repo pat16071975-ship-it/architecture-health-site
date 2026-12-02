@@ -16,6 +16,7 @@ from pathlib import Path
 
 from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_from_directory, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.exceptions import HTTPException
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = Path(os.environ.get("AZBAZE_DB", "/var/lib/az-baze/auth.db"))
@@ -1067,6 +1068,23 @@ def render_home_for_user():
     html = html.replace('href="#knowledge"', 'href="/knowledge/"')
     html = html.replace('src="../assets/', 'src="/assets/')
     perms = user_permissions(g.user)
+
+    # Protected clinical site navigation is available only after the actual
+    # secure server Blueprint has been mounted. No owner/admin bypass.
+    if app.extensions.get("az_cp_protected_mounted"):
+        from clinical_presentations.site_mount import inject_home_clinical_link
+        creator = (clinical_rights.CLINICAL_CREATE_PERMISSION
+                   in explicit_permissions(g.user["id"]))
+        case_grant = False
+        if not creator:
+            try:
+                case_grant = has_protected_clinical_case_access(g.user["id"])
+            except HTTPException:
+                # A missing/invalid protected case DB may never grant access.
+                case_grant = False
+        html = inject_home_clinical_link(
+            html, mounted=True, can_access=creator or case_grant,
+        )
 
     mapping = {
         "reports": r'<a class="menu-btn active" href="/reports/">Отчёты</a>',
