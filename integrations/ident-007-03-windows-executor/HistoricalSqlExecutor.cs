@@ -34,8 +34,25 @@ internal static class HistoricalSqlExecutor
         }
     }
     internal sealed record Observation(DateOnly Day,long Records,DateTimeOffset At);
+    // The source-local calendar boundary is fixed BEFORE the SQL SELECT. The
+    // same object binds @end_date_exclusive and the batch coverage even if
+    // Asia/Novosibirsk crosses midnight while SQL or ACK checks are running.
+    internal sealed record ReadWindow(DateOnly From,DateOnly ToExclusive,DateTimeOffset PlannedAt);
     internal sealed record PaymentSnapshot(int Precision,int Scale,DateTimeOffset Started,
-        DateTimeOffset Finished,List<SqlReader.Row> Rows);
+        DateTimeOffset Finished,List<SqlReader.Row> Rows,ReadWindow Window);
+
+    internal static ReadWindow PlanFirstWindow(Identity identity,Observation before,
+        DateTimeOffset plannedAt)
+    {
+        identity.Validate();
+        Guard.Require(before.At<=plannedAt,"WINDOW_PLANNING_ORDER");
+        DateOnly today=Guard.LocalDay(plannedAt,Guard.Zone(identity.ZoneName));
+        Guard.Require(before.Day<=today,"FIRST_DATE_IN_FUTURE");
+        DateOnly end=DateOnly.FromDayNumber(Math.Min(before.Day.DayNumber+31,today.DayNumber+1));
+        Guard.Require(end>before.Day && end.DayNumber-before.Day.DayNumber<=31,
+            "SEED_WINDOW");
+        return new ReadWindow(before.Day,end,plannedAt);
+    }
 
     private static byte[] EmbeddedBytes(string name)
     {
@@ -183,11 +200,13 @@ internal static class HistoricalSqlExecutor
         return new Observation(parsed.Day,parsed.Records,at);
     }
 
-    private static PaymentSnapshot QueryWindow(SqlCommand cmd,DateOnly start,DateOnly stop,
+    private static PaymentSnapshot QueryWindow(SqlCommand cmd,ReadWindow window,
         int precision,int scale,CancellationToken cancel)
     {
         cancel.ThrowIfCancellationRequested();
-        Guard.Require((stop.DayNumber-start.DayNumber) is >=1 and <=31,"WINDOW_INVALID");
+        DateOnly start=window.From,stop=window.ToExclusive;
+        Guard.Require((stop.DayNumber-start.DayNumber) is >=1 and <=31 &&
+            window.PlannedAt<=DateTimeOffset.UtcNow.AddMinutes(5),"WINDOW_INVALID");
         cmd.Parameters.Clear();
         cmd.CommandText=ReadPaymentsQuery();
         cmd.Parameters.Add("@start_date",SqlDbType.Date).Value=start.ToDateTime(TimeOnly.MinValue);
@@ -210,7 +229,7 @@ internal static class HistoricalSqlExecutor
         }
         var finished=DateTimeOffset.UtcNow;
         cancel.ThrowIfCancellationRequested();
-        return new PaymentSnapshot(precision,scale,started,finished,rows);
+        return new PaymentSnapshot(precision,scale,started,finished,rows,window);
     }
 
     internal static byte[] BuildSeed(Identity identity,Observation before,
@@ -223,10 +242,18 @@ internal static class HistoricalSqlExecutor
         Guard.Require(before.At<=result.Started && result.Started<=result.Finished &&
             result.Finished<=after.At && after.At<=now.AddMinutes(5),
             "SEED_OBSERVATION_ORDER");
-        DateOnly today=Guard.LocalDay(now,Guard.Zone(identity.ZoneName));
-        Guard.Require(before.Day<=today,"FIRST_DATE_IN_FUTURE");
-        DateOnly end=DateOnly.FromDayNumber(Math.Min(before.Day.DayNumber+31,today.DayNumber+1));
-        Guard.Require(end>before.Day,"SEED_WINDOW");
+        // Do NOT recompute source-local 'today' at seed serialization time.
+        // Recomputing after midnight would silently append an SQL-unread day
+        // as a fabricated zero. Recheck the frozen query window instead.
+        var window=result.Window;
+        Guard.Require(window is not null,"SEED_QUERY_WINDOW_MISMATCH");
+        var expected=PlanFirstWindow(identity,before,window.PlannedAt);
+        Guard.Require(window.From==expected.From &&
+            window.ToExclusive==expected.ToExclusive &&
+            window.PlannedAt<=result.Started && window.PlannedAt<=now &&
+            window.ToExclusive<=Guard.LocalDay(result.Finished,Guard.Zone(identity.ZoneName)).AddDays(1),
+            "SEED_QUERY_WINDOW_MISMATCH");
+        DateOnly end=window.ToExclusive;
         Guard.Require(result.Precision is >=1 and <=38 &&
             result.Scale>=0 && result.Scale<=result.Precision,"SEED_SCHEMA");
         var sourceRows=new Dictionary<string,SqlReader.Row>(StringComparer.Ordinal);
@@ -313,11 +340,10 @@ internal static class HistoricalSqlExecutor
         // Same restricted SQL session for both first-date reads and the
         // payments query; NOT a transactional snapshot or blocking transaction.
         var before=QueryFirst(cmd,cancel);
-        var now=DateTimeOffset.UtcNow;
-        DateOnly today=Guard.LocalDay(now,Guard.Zone(identity.ZoneName));
-        Guard.Require(before.Day<=today,"FIRST_DATE_IN_FUTURE");
-        DateOnly stop=DateOnly.FromDayNumber(Math.Min(before.Day.DayNumber+31,today.DayNumber+1));
-        var result=QueryWindow(cmd,before.Day,stop,p,s,cancel);
+        // Freeze once, immediately after the first-date query and before
+        // binding SQL parameters. The batch MUST reuse this exact window.
+        var window=PlanFirstWindow(identity,before,DateTimeOffset.UtcNow);
+        var result=QueryWindow(cmd,window,p,s,cancel);
         var after=QueryFirst(cmd,cancel);
         return BuildSeed(identity,before,result,after,Guid.NewGuid(),DateTimeOffset.UtcNow);
     }
