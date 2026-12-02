@@ -31,6 +31,21 @@ class CompletedUploadTests(unittest.TestCase):
         self.assertEqual(compared["new"], ["2026-09-04"])
         self.assertEqual(compared["removed"], [])
 
+    def test_completed_file_adds_missing_layer_over_services_only_day(self):
+        existing = {
+            "2026-11-30": {"completed_hash": "services-only", "has_completed": False},
+            "2026-12-01": {"completed_hash": "true-original", "has_completed": True},
+        }
+        prepared = {"days": {
+            "2026-11-30": {"completed_hash": "new-visit-source"},
+            "2026-12-01": {"completed_hash": "true-original"},
+        }}
+        comparison = completed_upload.compare_completed(existing, prepared)
+        self.assertEqual(comparison["new"], ["2026-11-30"])
+        self.assertEqual(comparison["identical"], ["2026-12-01"])
+        self.assertEqual(comparison["conflict"], [])
+        self.assertEqual(comparison["removed"], [])
+
     def test_removed_completed_date_is_scoped_to_uploaded_range(self):
         existing = {
             "2026-09-01": {"completed_hash": "a", "has_completed": True},

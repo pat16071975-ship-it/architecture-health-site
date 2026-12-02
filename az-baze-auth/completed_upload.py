@@ -116,7 +116,9 @@ def compare_completed(existing, prepared):
     result = {"new": [], "identical": [], "conflict": [], "removed": []}
     for data_date, day in incoming.items():
         old = existing.get(data_date)
-        if not old:
+        # A services-only stored day does not contain completed-visit evidence.
+        # Adding completed visits must not demand replacement of independent services.
+        if not old or not old.get("has_completed"):
             result["new"].append(data_date)
         elif str(old.get("completed_hash") or "") == str(day["completed_hash"]):
             result["identical"].append(data_date)
