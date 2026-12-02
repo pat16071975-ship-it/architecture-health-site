@@ -428,6 +428,43 @@ internal static class ProtectedBootstrap
         PrivateStore.AssertAdmin();Provision.LayoutBefore();
         Prepare(ProductionStage(),identity,auditedTemplate,derPin,readOnlyPassword);
     }
+    // Re-enter a clean prepared handoff without asking for the SQL password again.
+    // The existing request, PIN, token and optional durable seed are verified;
+    // a partial/foreign stage is never adopted or overwritten.
+    internal static bool ResumePrepared(HistoricalSqlExecutor.Identity identity,byte[] template,byte[] pin)
+    {
+        PrivateStore.AssertAdmin();Provision.LayoutBefore();
+        var stage=ProductionStage();
+        if(!Exists(stage.Root))return false;
+        using var gate=stage.Lock();stage.Check(true);
+        using var request=ReadRequest(stage,identity);
+        byte[] storedPin=stage.Read(stage.Pin,Area.SharedRead,65536),token=Array.Empty<byte>();
+        try
+        {
+            Guard.Require(Equal(template,request.Template)&&Equal(pin,storedPin),"HANDOFF_INPUT_CHANGED");
+            _=ValidateTemplate(identity,request.Template,storedPin);
+            token=stage.OpenAdmin(stage.Token,request,TokenPurpose);
+            Guard.Require(token.Length==64&&token.All(c=>c is >=(byte)'0' and <=(byte)'9' or >=(byte)'a' and <=(byte)'f'),"HANDOFF_TOKEN_FORMAT");
+            Guard.Require(!Exists(stage.Receipt),"HANDOFF_RECEIPT_WITHOUT_MARKER");
+            if(Exists(stage.Seed))
+            {
+                byte[] seed=stage.OpenSeed(request);
+                try{ValidateSeed(identity,request,seed);}
+                finally{Wipe(seed);}
+            }
+            return true;
+        }
+        finally{Wipe(storedPin,token);}
+    }
+#if IDENT007_AUTONOMOUS_LAB
+    // Compiled only into the separate disposable test executable. The actual
+    // service SID, fixed production-path ACL and original DPAPI handoff still run.
+    internal static string CollectSynthetic(HistoricalSqlExecutor.Identity identity,CancellationToken ct)
+    {
+        PrivateStore.AssertService();Fresh();
+        return CollectCore(ProductionStage(),identity,AutonomousLab.Seed,Fresh,ct);
+    }
+#endif
     internal static string Collect(HistoricalSqlExecutor.Identity identity,CancellationToken ct)
     {
         PrivateStore.AssertService();Fresh();

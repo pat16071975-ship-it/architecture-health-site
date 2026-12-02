@@ -236,6 +236,7 @@ internal static class Scm
     private static readonly ServiceMain MainCallback=Service;
     private static readonly Handler HandlerCallback=Control;
     private static int stopRequested,exitCode=1;
+    private static Func<CancellationToken,Task<int>> workload=Runner.Run;
     private static IntPtr handle;
     private static uint Control(uint control,uint type,IntPtr data,IntPtr context)
     {
@@ -257,7 +258,7 @@ internal static class Scm
         {
             Report(2,1,30000);
             using var cts=new CancellationTokenSource();
-            var task=Task.Run(()=>Runner.Run(cts.Token));
+            var task=Task.Run(()=>workload(cts.Token));
             Report(4);
             uint checkpoint=0;
             Task? cancel=null;
@@ -276,8 +277,9 @@ internal static class Scm
         catch(Exception){exitCode=1;}
         finally{Report(1,error:(uint)exitCode);}
     }
-    internal static int Dispatch()
+    internal static int Dispatch(Func<CancellationToken,Task<int>>? run=null)
     {
+        workload=run??Runner.Run;
         IntPtr name=Marshal.StringToHGlobalUni(PrivateStore.ServiceName);
         try
         {
