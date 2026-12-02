@@ -4,7 +4,8 @@
     "clinical_presentations/offline_workbench.html",
     "clinical_presentations/build_offline_workbench.py",
     "clinical_presentations/draft_30slide_renderer.py",
-    "clinical_presentations/test_protected_30slide.py"
+    "clinical_presentations/test_protected_30slide.py",
+    "clinical_presentations/integration.py"
   ],
   "runtime": [
     {
@@ -21,6 +22,11 @@
       "blob": "456466a8869ad5ee9251d3dfdb3868f063b009b6",
       "bytes": 18271,
       "path": "clinical_presentations/assets/logo-black-original.png"
+    },
+    {
+      "path": "clinical_presentations/auth_contract.py",
+      "blob": "aa8418707c2de7572d38880ecd4c655f0b5fd38e",
+      "bytes": 1229
     },
     {
       "blob": "cad5546f53d9cd372d9bae0fdac2ea95de6f32b7",
@@ -48,11 +54,6 @@
       "path": "clinical_presentations/full_routes.py"
     },
     {
-      "blob": "2661bb0fdb58d1e073b77f949fd917663650bd48",
-      "bytes": 2559,
-      "path": "clinical_presentations/integration.py"
-    },
-    {
       "blob": "737aef4f63460eb956f3d7c2c94ffafc8239db2c",
       "bytes": 14590,
       "path": "clinical_presentations/protected_30slide.py"
@@ -63,9 +64,9 @@
       "path": "clinical_presentations/rights_management.py"
     },
     {
-      "blob": "1f7c3f9d2c5ac101319d6a345adfda4c4f661710",
-      "bytes": 3679,
-      "path": "clinical_presentations/secure_integration.py"
+      "path": "clinical_presentations/secure_integration.py",
+      "blob": "09e0ed783a5ce384a3f9e9036e566655eb9bb5b3",
+      "bytes": 3681
     },
     {
       "blob": "d5d1bcefd3174ce8c3fe9b5221bdd805a40ddace",
@@ -86,6 +87,11 @@
       "blob": "745c3d62fa6b2b5e2ff06be16cd0296d0e236e0b",
       "bytes": 3943,
       "path": "clinical_presentations/template_geometry.py"
+    },
+    {
+      "path": "requirements.txt",
+      "blob": "e1a4a9d8fe18a2aa3b59632a2b0d428e500493a3",
+      "bytes": 154
     },
     {
       "blob": "08ad43b65f5f155a142cf27a5ebdc87ae53030e5",
@@ -114,7 +120,7 @@
     }
   ],
   "schema": "AZCP008_SOURCE_MANIFEST_V1",
-  "source_head": "2311787a6d99b25ca9e7ddd9f773f5b66ceded17",
-  "source_tree": "20c1abba8e1594d06d6ad5b372be5e7ef11390c3",
+  "source_head": "d628f2db36f33bb21814219501896aea1621546b",
+  "source_tree": "def0c82d70168b3c0e096adc7d5cc5fdcbc11113",
   "status": "SOURCE_ONLY_NOT_DEPLOY_AUTHORIZED"
 }

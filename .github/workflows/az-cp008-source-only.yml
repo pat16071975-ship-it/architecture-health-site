@@ -5,6 +5,9 @@ on:
     paths:
       - "az-baze-auth/deploy/az_cp008_installer.py"
       - "az-baze-auth/deploy/test_az_cp008_installer.py"
+      - "az-baze-auth/deploy/test_az_cp009_clean_runtime.py"
+      - "az-baze-auth/requirements.txt"
+      - "az-baze-auth/clinical_presentations/**"
       - "az-baze-auth/deploy/az_cp008_release_manifest.json"
       - "az-baze-auth/deploy/README_AZ_CP008_GUARDED_INSTALL.md"
       - ".github/workflows/az-cp008-source-only.yml"
@@ -18,6 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -29,6 +34,12 @@ jobs:
             --source-root az-baze-auth
       - name: Synthetic installer acceptance (never Production)
         run: python -B az-baze-auth/deploy/test_az_cp008_installer.py
+      - name: AZ-CP-009 clean runtime overlay and exact dependencies (SOURCE-ONLY)
+        run: |
+          python -m venv "$RUNNER_TEMP/azcp009-venv"
+          "$RUNNER_TEMP/azcp009-venv/bin/python" -m pip install --only-binary=:all: -r az-baze-auth/requirements.txt
+          "$RUNNER_TEMP/azcp009-venv/bin/python" -m pip check
+          "$RUNNER_TEMP/azcp009-venv/bin/python" -B az-baze-auth/deploy/test_az_cp009_clean_runtime.py
       - name: No CLI or source file mutates live AZ BAZE
         run: |
           python - <<'PY'

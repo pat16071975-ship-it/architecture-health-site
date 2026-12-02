@@ -210,6 +210,14 @@ class SyntheticInstallerTests(unittest.TestCase):
             with self.subTest(path=bad):
                 self.assertRaises(install.Stop, install.valid_relative, bad)
 
+    def test_only_exact_requirements_file_is_allowed(self):
+        self.assertEqual(str(install.valid_relative('requirements.txt')), 'requirements.txt')
+        for bad in ('other.txt', 'requirements-dev.txt',
+                    'clinical_presentations/requirements.txt',
+                    'templates/requirements.txt', 'requirements.txt/child.py'):
+            with self.subTest(path=bad):
+                self.assertRaises(install.Stop, install.valid_relative, bad)
+
     def test_plan_digest_and_manifest_change_are_detected(self):
         self.call('plan')
         plan_file = self.state / 'plan.json'

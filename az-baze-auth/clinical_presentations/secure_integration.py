@@ -12,7 +12,7 @@ import stat
 
 from flask import abort
 
-from .integration import _authenticated_user_id, explicit_create_permission, SCOPE_KEY
+from .auth_contract import _authenticated_user_id, explicit_create_permission, SCOPE_KEY
 from .secure_web import make_secure_blueprint
 
 
