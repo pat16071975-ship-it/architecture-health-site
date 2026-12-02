@@ -1,0 +1,73 @@
+name: IDENT-007 owner-approved C root compatibility
+on:
+  push:
+    branches: ['feat/ident-007-root-create-compat-20261202']
+    paths:
+      - 'integrations/ident-006-sender/**'
+      - '.github/workflows/ident-007-root-create-compat-sourceonly.yml'
+permissions:
+  contents: read
+jobs:
+  focused-windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.404'
+      - name: Test actual installer policy in Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $tokens=$null; $errors=$null
+          $ast=[Management.Automation.Language.Parser]::ParseFile((Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-006-sender/deploy/install.ps1'),[ref]$tokens,[ref]$errors)
+          if($errors.Count -ne 0){throw 'INSTALLER_SYNTAX'}
+          $f=@($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Get-ForbiddenAncestorRights'},$false))
+          if($f.Count -ne 1){throw 'POLICY_NOT_FOUND'}
+          . ([scriptblock]::Create($f[0].Extent.Text))
+          $cases=@(
+            @('C_ROOT_CREATE_DIRECTORY','C:\','S-1-5-11',0x4,0x0),
+            @('C_ROOT_CREATE_DIRECTORY_WITH_READ','C:\','S-1-5-11',0x1200a4,0x0),
+            @('C_ROOT_CREATE_DIRECTORY_AND_FILE','C:\','S-1-5-11',0x6,0x2),
+            @('C_ROOT_DELETE_CHILDREN','C:\','S-1-5-11',0x44,0x40),
+            @('C_ROOT_CHANGE_DACL','C:\','S-1-5-11',0x40004,0x40000),
+            @('C_ROOT_GENERIC_WRITE','C:\','S-1-5-11',0x40000004,0x40000000),
+            @('C_ROOT_GENERIC_ALL','C:\','S-1-5-11',0x10000004,0x10000000),
+            @('C_ROOT_OTHER_PRINCIPAL','C:\','S-1-5-32-545',0x4,0x4),
+            @('PROGRAM_FILES_CREATE_DIRECTORY','C:\Program Files','S-1-5-11',0x4,0x4),
+            @('COLLECTOR_CREATE_DIRECTORY','C:\Program Files\AZ-IDENT006C','S-1-5-11',0x4,0x4),
+            @('OTHER_VOLUME_CREATE_DIRECTORY','D:\','S-1-5-11',0x4,0x4),
+            @('ROOT_CASE_INSENSITIVE','c:\','S-1-5-11',0x4,0x0)
+          )
+          $count=0
+          foreach($case in $cases){
+            $actual=Get-ForbiddenAncestorRights $case[1] $case[2] $case[3]
+            if($actual -ne $case[4]){throw ('FAIL '+$case[0])}
+            $count++
+            Write-Output ('PS_TEST='+$case[0]+'; PASS')
+          }
+          Write-Output ('PS_C_ROOT_POLICY='+$count+'/'+$cases.Count+' PASS; WINDOWS_ACL_WRITES=NONE')
+      - name: Build and test original compiled sender policy
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-Location 'integrations/ident-006-sender'
+          dotnet restore tests/AzIdentSender.Tests.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true
+          if($LASTEXITCODE -ne 0){throw 'RESTORE'}
+          $dest=Join-Path $env:RUNNER_TEMP 'ident007-root-policy'
+          dotnet publish tests/AzIdentSender.Tests.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true -o $dest
+          if($LASTEXITCODE -ne 0){throw 'BUILD'}
+          & (Join-Path $dest 'AzIdentSender.Tests.exe') root-create-directory-policy
+          if($LASTEXITCODE -ne 0){throw 'POLICY_TEST'}
+      - name: Build IDENT-007-05 with the updated original sender
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          Set-Location 'integrations/ident-007-05-handoff'
+          dotnet restore ProtectedBootstrap.csproj --runtime win-x64 --locked-mode --configfile NuGet.Config -p:Configuration=Release -p:SelfContained=true
+          if($LASTEXITCODE -ne 0){throw 'HANDOFF_RESTORE'}
+          dotnet build ProtectedBootstrap.csproj -c Release -r win-x64 --self-contained true --no-restore -p:TreatWarningsAsErrors=true
+          if($LASTEXITCODE -ne 0){throw 'HANDOFF_BUILD'}

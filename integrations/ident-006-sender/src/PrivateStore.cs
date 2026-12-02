@@ -37,6 +37,22 @@ internal static class PrivateStore
     // The service is not a trusted writer of installation ancestors.
     private static bool OwnerTrusted(string sid) => sid==Admin.Value || sid==SystemSid.Value || sid==TrustedInstaller;
 
+    // Owner decision 2026-12-02: the existing Authenticated Users
+    // FILE_ADD_SUBDIRECTORY grant at C:\ is not an installation blocker.
+    // This is a read-only policy decision, not a change to any Windows ACL.
+    // All other dangerous bits, all other principals and all other directories
+    // keep the previous checks; effective inherited ACEs are checked there.
+    internal static int ForbiddenAncestorRights(string directory,string sid,int accessMask)
+    {
+        const FileSystemRights danger=FileSystemRights.CreateFiles|FileSystemRights.CreateDirectories|
+            FileSystemRights.DeleteSubdirectoriesAndFiles|FileSystemRights.Delete|FileSystemRights.ChangePermissions|
+            FileSystemRights.TakeOwnership|FileSystemRights.WriteAttributes|FileSystemRights.WriteExtendedAttributes;
+        int forbidden=accessMask&((int)danger|0x50000000);
+        if(string.Equals(directory,@"C:\",StringComparison.OrdinalIgnoreCase) && sid=="S-1-5-11")
+            forbidden&=~(int)FileSystemRights.CreateDirectories;
+        return forbidden;
+    }
+
     internal static void AssertAncestors(string path)
     {
         Guard.Require(Path.IsPathFullyQualified(path) && Path.GetFullPath(path)==path,"LOCAL_PATH_REQUIRED");
@@ -47,11 +63,6 @@ internal static class PrivateStore
             Guard.Require(dir.Exists && (dir.Attributes & FileAttributes.ReparsePoint)==0,"DIRECTORY_REPARSE_OR_MISSING");
             var acl=dir.GetAccessControl(AccessControlSections.Access|AccessControlSections.Owner);
             Guard.Require(acl.AreAccessRulesCanonical && acl.GetOwner(typeof(SecurityIdentifier)) is SecurityIdentifier owner && OwnerTrusted(owner.Value),"UNSAFE_ANCESTOR_OWNER");
-            // NTFS aliases: CreateFiles == WriteData, CreateDirectories == AppendData.
-            // Both bits apply to directory ACEs, not just regular file ACEs.
-            const FileSystemRights danger=FileSystemRights.CreateFiles|FileSystemRights.CreateDirectories|
-                FileSystemRights.DeleteSubdirectoriesAndFiles|FileSystemRights.Delete|FileSystemRights.ChangePermissions|
-                FileSystemRights.TakeOwnership|FileSystemRights.WriteAttributes|FileSystemRights.WriteExtendedAttributes;
             var descriptor=new RawSecurityDescriptor(acl.GetSecurityDescriptorBinaryForm(),0);
             Guard.Require(descriptor.DiscretionaryAcl is not null &&
                 (descriptor.ControlFlags&ControlFlags.DiscretionaryAclPresent)!=0,"UNSAFE_ANCESTOR_ACL");
@@ -65,7 +76,7 @@ internal static class PrivateStore
                     rule.AceQualifier==AceQualifier.AccessDenied),"UNSAFE_ANCESTOR_ACL");
                 if(rule.AceQualifier==AceQualifier.AccessAllowed && !OwnerTrusted(rule.SecurityIdentifier.Value) &&
                     (rule.AceFlags&AceFlags.InheritOnly)==0)
-                    Guard.Require((rule.AccessMask&((int)danger|0x50000000))==0,"UNSAFE_ANCESTOR_ACL");
+                    Guard.Require(ForbiddenAncestorRights(dir.FullName,rule.SecurityIdentifier.Value,rule.AccessMask)==0,"UNSAFE_ANCESTOR_ACL");
             }
         }
     }
