@@ -140,7 +140,111 @@ def _render_page(slide, before, after, photos, regular, bold, tiny, logo):
     return output.getvalue()
 
 
-def _read_latest(conn, ring, case_id, scope, dates):
+def _render_stage_page(slide, stage_date, photos, regular, bold, tiny, logo):
+    """First examination: one full-size reference layout, not a fake comparison."""
+    canvas = Image.new("RGB", CANVAS, "#ffffff")
+    draw = ImageDraw.Draw(canvas)
+    draw.rectangle((0, 0, CANVAS[0] - 1, 13), fill=BLUE)
+    draw.text((80, 23), f"{slide:02d} · Обследование", font=bold, fill="#172a38")
+    draw.text((82, 77), f"Дата обследования: {stage_date}", font=regular, fill=BLUE)
+    trimmed = logo.crop(logo.getchannel("A").getbbox())
+    trimmed.thumbnail((125, 86), Image.Resampling.LANCZOS)
+    canvas.paste(trimmed, (CANVAS[0] - trimmed.width - 80, 20), trimmed)
+    # The source canvas is exactly 16:9. Use a much larger 16:9 frame than
+    # either panel of the two-date layout, preserving all relative positions.
+    origin_x, origin_y, frame_w, frame_h = 160, 130, 1600, 900
+    for shape, rect in enumerate(load_reference_geometry()[slide - 1], 1):
+        x = origin_x + round(rect.x * frame_w / CANVAS_EMU[0])
+        y = origin_y + round(rect.y * frame_h / CANVAS_EMU[1])
+        right = origin_x + round((rect.x + rect.width) * frame_w / CANVAS_EMU[0])
+        bottom = origin_y + round((rect.y + rect.height) * frame_h / CANVAS_EMU[1])
+        # Tolerance in the source EMU geometry must not escape the frame.
+        w, h = max(1, min(origin_x + frame_w, right) - x), max(1, min(origin_y + frame_h, bottom) - y)
+        item = photos.get((stage_date, slide, shape))
+        if item is None:
+            draw.rectangle((x, y, x + w - 1, y + h - 1),
+                           fill="#edf1f4", outline="#d5dfe6")
+            label = {"p": "НЕТ ИЗОБРАЖЕНИЯ", "m": "НЕТ СТОП-КАДРА",
+                     "t": "НЕТ ПОДПИСИ"}[rect.kind]
+            label = _draw_fit(draw, label, tiny, max(0, w - 12))
+            if label and h > 23:
+                draw.text((x + 5, y + (h - 18) // 2), label,
+                          fill="#647482", font=tiny)
+        else:
+            photo = _read_photo(Asset(stage_date, shape_slot(slide, shape),
+                                      item["bytes"], item["mime"]))
+            _paste_contained(canvas, photo, (x, y, w, h))
+    draw.text((80, 1040), "ВНУТРЕННИЙ КЛИНИЧЕСКИЙ ЧЕРНОВИК · ТРЕБУЕТ ПРОВЕРКИ ВРАЧА",
+              font=tiny, fill="#626d75")
+    draw.rectangle((83, 1065, 1837, 1069), fill=GOLD)
+    output = io.BytesIO()
+    canvas.save(output, "JPEG", quality=94, subsampling=0, dpi=(96, 96))
+    return output.getvalue()
+
+
+def render_stage_jpeg(*, slide, stage_date, photos, regular_font, bold_font,
+                      test_font=False):
+    stage_date = case_store._day(stage_date)
+    cell_layout(slide)  # Reject invalid/noncanonical slide values.
+    regular = _font(regular_font, 24, test_font=test_font)
+    bold = _font(bold_font, 42, test_font=test_font)
+    tiny = _font(regular_font, 16, test_font=test_font)
+    return _render_stage_page(slide, stage_date, photos, regular, bold, tiny,
+                              _read_logo())
+
+
+def build_single_date_slides(*, stage_date, photos, regular_font, bold_font,
+                             test_font=False):
+    """Produce a genuine 30-JPEG examination without inventing a second date.
+
+    A single-date ZIP is downloadable on demand; the existing immutable
+    comparison-version storage (strict earlier/later dates) is not modified.
+    The case and its input revisions remain stored in the existing case DB.
+    """
+    stage_date = case_store._day(stage_date)
+    regular = _font(regular_font, 24, test_font=test_font)
+    bold = _font(bold_font, 42, test_font=test_font)
+    tiny = _font(regular_font, 16, test_font=test_font)
+    logo = _read_logo()
+    slides, rows = [], []
+    for slide, geometry in enumerate(load_reference_geometry(), 1):
+        name = f"{slide:02d}-stage.jpg"
+        payload = _render_stage_page(slide, stage_date, photos, regular, bold,
+                                     tiny, logo)
+        sources, missing = [], []
+        for shape in range(1, len(geometry) + 1):
+            record = photos.get((stage_date, slide, shape))
+            if record is None:
+                missing.append(shape)
+            else:
+                sources.append({"date": stage_date, "slot": shape_slot(slide, shape),
+                                "sha256": record["sha256"],
+                                "revision": record["revision"]})
+        rows.append({"slide_number": slide, "jpeg": name,
+                     "jpeg_sha256": hashlib.sha256(payload).hexdigest(),
+                     "sources": sources, "missing_by_date": {stage_date: missing},
+                     "source_shape_count": len(geometry)})
+        slides.append((name, payload))
+    manifest = {
+        "spec": "AZ-CP-SINGLE-DATE-V1", "status": "INTERNAL_CLINICAL_REVIEW_REQUIRED",
+        "publication_approved": False, "clinical_binding_auto_inferred": False,
+        "video_originals_managed": False, "dates": [stage_date],
+        "slides": rows, "canvas": list(CANVAS), "logo_sha256": LOGO_SHA256,
+    }
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        for name, payload in slides:
+            archive.writestr(_zip_file(name, payload), payload)
+        encoded = json.dumps(manifest, ensure_ascii=False, sort_keys=True,
+                             separators=(",", ":")).encode("utf-8")
+        archive.writestr(_zip_file("manifest.json", encoded), encoded)
+    bundle = output.getvalue()
+    if len(bundle) > encrypted_store.MAX_ZIP_BYTES:
+        raise ValueError("30-slide ZIP exceeds private export limit")
+    return Presentation(tuple(slides), manifest, bundle)
+
+
+def _read_latest(conn, ring, case_id, scope, dates, *, only_slide=None):
     assets = {}
     total = 0
     rows = encrypted_store._latest_rows(
@@ -150,6 +254,8 @@ def _read_latest(conn, ring, case_id, scope, dates):
         if decoded is None:
             continue  # Unrelated historical seed slots do not get guessed.
         kind, slide, index = decoded
+        if only_slide is not None and slide != only_slide:
+            continue
         metadata = encrypted_store._original_metadata(row[:12])
         clear = ring.decrypt(key_id=row[7], nonce=row[8], ciphertext=row[9],
                              metadata=metadata)
