@@ -1,0 +1,169 @@
+"""Mount the file-backed editor in the existing authenticated AZ BAZE app."""
+from __future__ import annotations
+
+import io
+from pathlib import Path
+import re
+
+from flask import Blueprint,abort,flash,g,redirect,render_template,request,send_file,url_for
+from .file_project import ProjectStore,MAX_UPLOAD,GEOMETRY,TITLES,cell,day
+
+ROOT=Path("/var/lib/az-baze/clinical-presentations")
+FONT=Path(__file__).parent/"assets"/"Montserrat.ttf"
+
+
+def register(app,core,*,root=ROOT,font=FONT):
+    if app.extensions.get("az_cp_file_site"):raise RuntimeError("Clinical menu already registered")
+    store=ProjectStore(root)
+    font=Path(font)
+    if not font.is_file():raise RuntimeError("Clinical presentation font missing")
+    bp=Blueprint("clinical_files",__name__,url_prefix="/clinical-presentations")
+
+    def allowed():
+        u=getattr(g,"user",None)
+        return bool(u and core.is_owner(u) and u["active"]==1 and u["must_change_password"]==0)
+
+    def actor():
+        if not allowed():abort(403)
+        value=g.user["id"]
+        if type(value) is not int or value<=0:abort(403)
+        return value
+
+    def integer(name):
+        value=request.form.get(name,"")
+        if not re.fullmatch(r"[1-9][0-9]?",value):raise ValueError("Неверная позиция.")
+        return int(value)
+
+    def editor(pid,**kw):
+        return redirect(url_for(".edit",pid=pid,**kw),code=303)
+
+    @bp.before_request
+    def check():
+        actor()
+        if request.method=="POST":
+            request.max_content_length=MAX_UPLOAD+65536 if request.endpoint=="clinical_files.upload" else 128*1024
+            core.require_csrf()
+
+    @bp.after_request
+    def headers(response):
+        response.headers["Cache-Control"]="private, no-store"
+        response.headers["X-Content-Type-Options"]="nosniff"
+        response.headers["X-Frame-Options"]="DENY"
+        return response
+
+    @bp.errorhandler(FileNotFoundError)
+    def not_found(_):return "Презентация или фотография недоступна.",404
+
+    @bp.errorhandler(ValueError)
+    def invalid(exc):return "Некорректные данные. "+str(exc),400
+
+    @bp.errorhandler(RuntimeError)
+    @bp.errorhandler(OSError)
+    def unavailable(_):return "Хранилище презентаций недоступно.",503
+
+    @bp.get("")
+    @bp.get("/")
+    def index():
+        return render_template("clinical_presentations_files.html",projects=store.list(actor()),project=None,
+                               csrf=core.csrf_token())
+
+    @bp.post("/create")
+    def create():
+        pid=store.create(actor(),request.form.get("title",""))
+        return editor(pid)
+
+    @bp.get("/<pid>")
+    def edit(pid):
+        with store.locked(pid,actor()) as (_p,obj):
+            dates=sorted(obj["stages"])
+            d=request.args.get("date","")
+            if d not in dates:d=dates[-1] if dates else ""
+            other=request.args.get("compare","")
+            if other not in dates or other==d:other=""
+            try:slide=int(request.args.get("slide","1"))
+            except ValueError:abort(400)
+            if not 1<=slide<=len(GEOMETRY):abort(400)
+            cells=[]
+            for i,shape in enumerate(GEOMETRY[slide-1],1):
+                key,_=cell(slide,i)
+                cells.append({"index":i,"kind":shape.kind,"record":obj["stages"].get(d,{}).get("cells",{}).get(key)})
+            return render_template("clinical_presentations_files.html",projects=None,project=obj,pid=pid,
+                                   dates=dates,date=d,compare=other,slide=slide,cells=cells,titles=TITLES,
+                                   slides=range(1,len(GEOMETRY)+1),csrf=core.csrf_token())
+
+    @bp.post("/<pid>/date")
+    def add_date(pid):
+        d=store.add_date(pid,actor(),request.form.get("date",""),request.form.get("label",""))
+        return editor(pid,date=d)
+
+    @bp.post("/<pid>/photo")
+    def upload(pid):
+        d=day(request.form.get("date",""));s=integer("slide");i=integer("index")
+        photo=request.files.get("photo")
+        if photo is None:raise ValueError("Выберите фотографию.")
+        raw=photo.stream.read(MAX_UPLOAD+1)
+        record=store.put_photo(pid,actor(),d,s,i,raw,request.form.get("confirm_still")=="yes")
+        del raw
+        flash("Фото обработано: %.2f МБ → %.2f МБ."%(record["input_bytes"]/1048576,record["stored_bytes"]/1048576))
+        return editor(pid,date=d,slide=s,compare=request.form.get("compare",""))
+
+    @bp.post("/<pid>/text")
+    def caption(pid):
+        d=day(request.form.get("date",""));s=integer("slide");i=integer("index")
+        store.put_text(pid,actor(),d,s,i,request.form.get("text",""))
+        return editor(pid,date=d,slide=s,compare=request.form.get("compare",""))
+
+    @bp.post("/<pid>/align")
+    def align(pid):
+        d=day(request.form.get("date",""));s=integer("slide");i=integer("index")
+        if request.form.get("confirm")!="yes":raise ValueError("Подтвердите выравнивание.")
+        values=[float(request.form.get(k,"")) for k in ("scale","dx","dy","rotation")]
+        store.align(pid,actor(),d,s,i,*values)
+        return editor(pid,date=d,slide=s,compare=request.form.get("compare",""))
+
+    def selected():
+        d=request.values.get("date","");other=request.values.get("compare","")
+        return [d,other] if other else [d]
+
+    def payload(raw,mime,attachment=False,name=None):
+        r=send_file(io.BytesIO(raw),mimetype=mime,as_attachment=attachment,download_name=name,
+                    conditional=False,max_age=0)
+        r.headers["Content-Security-Policy"]="default-src 'none'; sandbox"
+        return r
+
+    @bp.get("/<pid>/photo/<date>/<int:slide>/<int:index>")
+    def photo(pid,date,slide,index):
+        raw,mime=store.get_photo(pid,actor(),date,slide,index)
+        return payload(raw,mime)
+
+    @bp.get("/<pid>/preview/<int:slide>")
+    def preview(pid,slide):
+        return payload(store.preview(pid,actor(),selected(),slide,font),"image/jpeg")
+
+    @bp.post("/<pid>/save")
+    def save(pid):
+        record=store.save_version(pid,actor(),selected(),font)
+        flash("Презентация сохранена: %d слайдов."%len(record["slides"]))
+        return editor(pid,date=request.form.get("date",""),compare=request.form.get("compare",""))
+
+    @bp.get("/<pid>/version/<vid>")
+    def version(pid,vid):
+        raw,mime=store.version(pid,actor(),vid)
+        return payload(raw,mime,True,"clinical-presentation.zip")
+
+    @bp.get("/<pid>/version/<vid>/<int:slide>")
+    def version_slide(pid,vid,slide):
+        raw,mime=store.version(pid,actor(),vid,slide)
+        return payload(raw,mime)
+
+    app.register_blueprint(bp)
+    app.extensions["az_cp_file_site"]=True
+
+    @app.after_request
+    def menu(response):
+        if request.path=="/" and response.status_code==200 and response.mimetype=="text/html" and allowed():
+            html=response.get_data(as_text=True)
+            if 'id="az-clinical-menu"' not in html and "</nav>" in html:
+                link='<a class="menu-btn active" href="/clinical-presentations/" id="az-clinical-menu">Клинические презентации</a>\n'
+                response.set_data(html.replace("</nav>",link+"</nav>",1))
+        return response

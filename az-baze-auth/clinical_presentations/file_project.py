@@ -1,0 +1,417 @@
+"""AZ BAZE editable clinical presentation files on the existing VPS.
+
+Only normalized presentation assets and completed JPEG versions are retained.
+No separate SQL database, application key store, external image service or raw
+upload archive. The private root is not served by nginx or Flask static files.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import date, datetime, timezone
+import fcntl
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+import uuid
+import zipfile
+
+from PIL import Image, ImageCms, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
+
+from .engine import BLUE, GOLD, CANVAS, _read_logo, _paste_contained, _zip_file
+from .template_geometry import CANVAS_EMU, load_reference_geometry
+
+MAX_UPLOAD = 12 * 1024 * 1024
+MAX_PIXELS = 32_000_000
+MAX_EDGE = 2560
+MAX_PROJECT_JSON = 16 * 1024 * 1024
+MAX_VERSION = 100 * 1024 * 1024
+ID = re.compile(r"[0-9a-f]{32}\Z")
+MEDIA = re.compile(r"asset-[0-9a-f]{64}\.(?:jpg|png)\Z")
+GEOMETRY = load_reference_geometry()
+TITLES = {1:"Паспорт исследования", 2:"Осанка", 3:"Лицо",
+          4:"Лицо · улыбка", 5:"Ретракторы", 6:"Окклюзия",
+          7:"Зубные дуги", 8:"Движения челюсти",
+          9:"Функциональные видеопробы", 10:"Движение и функция"}
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def day(value):
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        raise ValueError("Укажите дату обследования.")
+    return date.fromisoformat(value).isoformat()
+
+
+def label(value, limit=120):
+    if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
+        raise ValueError("Заполните название или подпись.")
+    if any(ord(c)<32 or ord(c)==127 for c in value):
+        raise ValueError("Недопустимый символ.")
+    return value.strip()
+
+
+def cell(slide, index):
+    if type(slide) is not int or type(index) is not int or not 1<=slide<=len(GEOMETRY):
+        raise ValueError("Неизвестный слайд.")
+    if not 1<=index<=len(GEOMETRY[slide-1]):
+        raise ValueError("Неизвестная позиция.")
+    return f"{slide:02d}-{index:02d}", GEOMETRY[slide-1][index-1]
+
+
+def optimize_photo(raw):
+    """Normalize once, keep no original upload and never retouch or mirror.
+
+    A 2560px long edge is ample for 1920x1080 presentation output. JPEG is
+    visually high-quality, not mathematically lossless; line art/low-colour
+    PNGs use lossless encoding of the normalized pixels. Small optimized
+    inputs need not shrink further. This is not a diagnostic-original archive.
+    """
+    if not isinstance(raw, bytes) or not 0 < len(raw) <= MAX_UPLOAD:
+        raise ValueError("Допустимый размер фотографии — до 12 МБ.")
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.format not in ("JPEG","PNG") or getattr(im,"n_frames",1)!=1:
+                raise ValueError("Загрузите одиночное фото JPEG или PNG.")
+            if im.width*im.height > MAX_PIXELS or min(im.size)<1:
+                raise ValueError("Слишком большое разрешение фотографии.")
+            orientation=im.getexif().get(274,1)
+            if orientation in (2,4,5,7):
+                raise ValueError("Фото требует зеркального отражения EXIF; исправьте ориентацию исходника.")
+            if im.mode in ("I","I;16","F","I;16B","I;16L"):
+                raise ValueError("Для презентации нужен обычный 8-битный JPEG/PNG, не диагностический оригинал.")
+            source_format=im.format
+            icc=im.info.get("icc_profile")
+            im.load()
+            image=ImageOps.exif_transpose(im)
+            alpha=image.convert("RGBA").getchannel("A") if "A" in image.getbands() or "transparency" in image.info else None
+            if icc:
+                src=ImageCms.ImageCmsProfile(io.BytesIO(icc))
+                color=image if image.mode in ("RGB","CMYK","L","LAB") else image.convert("RGB")
+                image=ImageCms.profileToProfile(color,src,ImageCms.createProfile("sRGB"),outputMode="RGB")
+            else:
+                image=image.convert("RGB")
+            if alpha is not None:
+                background=Image.new("RGB",image.size,"white")
+                background.paste(image,(0,0),alpha)
+                image=background
+            # A fresh image drops EXIF, XMP, GPS, text and original ICC bytes.
+            clean=Image.new("RGB",image.size)
+            clean.paste(image)
+            clean.thumbnail((MAX_EDGE,MAX_EDGE),Image.Resampling.LANCZOS)
+            jpeg=io.BytesIO()
+            clean.save(jpeg,"JPEG",quality=95,subsampling=0,optimize=True,progressive=True)
+            result=jpeg.getvalue(); ext="jpg"; mime="image/jpeg"
+            if source_format=="PNG":
+                png=io.BytesIO()
+                clean.save(png,"PNG",optimize=True)
+                if len(png.getvalue())<len(result) or clean.getcolors(512) is not None:
+                    result=png.getvalue();ext="png";mime="image/png"
+            if not 0<len(result)<=MAX_UPLOAD:
+                raise ValueError("Оптимизированное изображение слишком велико.")
+            return result,{"mime":mime,"ext":ext,"width":clean.width,
+                           "height":clean.height,"input_bytes":len(raw),
+                           "stored_bytes":len(result),"sha256":sha(result)}
+    except (UnidentifiedImageError,OSError,Image.DecompressionBombError,ImageCms.PyCMSError) as exc:
+        raise ValueError("Не удалось безопасно обработать фотографию.") from exc
+
+
+def _private(path, *, directory=False):
+    st=path.lstat()
+    correct=stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)
+    if not correct or st.st_uid!=os.geteuid() or stat.S_IMODE(st.st_mode)&0o077:
+        raise RuntimeError("Небезопасные права клинического файла.")
+    if not directory and st.st_nlink!=1:
+        raise RuntimeError("Небезопасная ссылка клинического файла.")
+    return st
+
+
+def _read(path, limit):
+    _private(path)
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as f:
+        st=os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.geteuid() or st.st_nlink!=1 or st.st_mode&0o077 or st.st_size>limit:
+            raise RuntimeError("Недопустимый клинический файл.")
+        raw=f.read(limit+1)
+    if len(raw)>limit: raise RuntimeError("Слишком большой файл.")
+    return raw
+
+
+def _write(path, raw):
+    if path.exists() or path.is_symlink(): _private(path)
+    fd,name=tempfile.mkstemp(prefix=".write-",dir=path.parent)
+    try:
+        with os.fdopen(fd,"wb") as f:
+            os.fchmod(f.fileno(),0o600);f.write(raw);f.flush();os.fsync(f.fileno())
+        os.replace(name,path)
+        d=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try: os.fsync(d)
+        finally: os.close(d)
+    finally:
+        if os.path.exists(name): os.unlink(name)
+
+
+class ProjectStore:
+    def __init__(self,root):
+        self.root=Path(root)
+        if not self.root.is_absolute(): raise RuntimeError("Invalid private root")
+        for p in (self.root,*self.root.parents):
+            if p.is_symlink(): raise RuntimeError("Symlink in private root")
+        _private(self.root,directory=True)
+
+    def path(self,pid):
+        if not isinstance(pid,str) or not ID.fullmatch(pid): raise FileNotFoundError
+        p=self.root/pid
+        _private(p,directory=True)
+        return p
+
+    def load(self,p,actor):
+        obj=json.loads(_read(p/"presentation.json",MAX_PROJECT_JSON))
+        if obj.get("id")!=p.name or obj.get("schema")!=1:
+            raise RuntimeError("Повреждён файл презентации.")
+        if type(actor) is not int or obj.get("owner_id")!=actor:
+            raise FileNotFoundError
+        return obj
+
+    def save(self,p,obj):
+        obj["updated"]=now()
+        raw=json.dumps(obj,ensure_ascii=False,sort_keys=True,separators=(",",":")).encode()
+        if len(raw)>MAX_PROJECT_JSON: raise ValueError("Слишком большой файл презентации.")
+        _write(p/"presentation.json",raw)
+
+    @contextmanager
+    def locked(self,pid,actor):
+        p=self.path(pid)
+        fd=os.open(p/".lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
+        try:
+            st=os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.geteuid() or st.st_nlink!=1 or st.st_mode&0o077:
+                raise RuntimeError("Небезопасный файл блокировки.")
+            fcntl.flock(fd,fcntl.LOCK_EX)
+            yield p,self.load(p,actor)
+        finally:
+            os.close(fd)
+
+    def create(self,actor,title):
+        if type(actor) is not int or actor<=0: raise PermissionError
+        title=label(title)
+        pid=uuid.uuid4().hex
+        p=self.root/pid
+        p.mkdir(mode=0o700)
+        obj={"schema":1,"id":pid,"owner_id":actor,"title":title,
+             "created":now(),"updated":now(),"stages":{},"versions":[]}
+        try:self.save(p,obj)
+        except BaseException:
+            if not (p/"presentation.json").exists():p.rmdir()
+            raise
+        return pid
+
+    def list(self,actor):
+        out=[]
+        for p in self.root.iterdir():
+            if not ID.fullmatch(p.name):continue
+            try:
+                with self.locked(p.name,actor) as (_p,obj):
+                    out.append({k:obj[k] for k in ("id","title","updated")})
+            except FileNotFoundError:continue
+        return sorted(out,key=lambda a:a["updated"],reverse=True)
+
+    def add_date(self,pid,actor,value,title=""):
+        d=day(value)
+        title=label(title) if title.strip() else ""
+        with self.locked(pid,actor) as (p,obj):
+            if d not in obj["stages"]:
+                obj["stages"][d]={"label":title,"cells":{}}
+                self.save(p,obj)
+        return d
+
+    def put_photo(self,pid,actor,value,slide,index,raw,confirmed=False):
+        d=day(value);key,shape=cell(slide,index)
+        if shape.kind=="t":raise ValueError("Эта позиция предназначена для текста.")
+        if shape.kind=="m" and confirmed is not True:
+            raise ValueError("Подтвердите выбранный стоп-кадр видеопробы.")
+        with self.locked(pid,actor) as (p,obj):
+            if d not in obj["stages"]:raise ValueError("Сначала добавьте дату обследования.")
+            data,record=optimize_photo(raw)
+            filename="asset-"+record["sha256"]+"."+record.pop("ext")
+            record.update(file=filename,kind=shape.kind,alignment={"scale":1,"dx":0,"dy":0,"rotation":0})
+            dest=p/filename
+            if dest.exists() or dest.is_symlink():
+                if sha(_read(dest,MAX_UPLOAD))!=record["sha256"]:raise RuntimeError("Повреждён файл фотографии.")
+            else:_write(dest,data)
+            current=obj["stages"][d]["cells"]
+            previous=current.get(key)
+            current[key]=record
+            self.save(p,obj)
+            # Old rendered versions are immutable. Retain the prior optimized
+            # asset only if it is still used by another editable date/slot.
+            if isinstance(previous,dict) and previous.get("file") and previous["file"]!=filename:
+                old=previous["file"]
+                if MEDIA.fullmatch(old) and not any(
+                        c.get("file")==old for s in obj["stages"].values() for c in s["cells"].values()):
+                    _private(p/old);(p/old).unlink()
+        return record
+
+    def put_text(self,pid,actor,value,slide,index,text):
+        d=day(value);key,shape=cell(slide,index)
+        if shape.kind!="t":raise ValueError("Эта позиция предназначена для фото.")
+        text=label(text,180)
+        with self.locked(pid,actor) as (p,obj):
+            if d not in obj["stages"]:raise ValueError("Сначала добавьте дату.")
+            obj["stages"][d]["cells"][key]={"kind":"t","text":text}
+            self.save(p,obj)
+
+    def align(self,pid,actor,value,slide,index,scale,dx,dy,rotation):
+        d=day(value);key,shape=cell(slide,index)
+        for v,lo,hi in ((scale,.6,1.5),(dx,-.2,.2),(dy,-.2,.2),(rotation,-12,12)):
+            if type(v) not in (int,float) or not lo<=v<=hi:raise ValueError("Недопустимое выравнивание.")
+        with self.locked(pid,actor) as (p,obj):
+            entry=obj["stages"].get(d,{}).get("cells",{}).get(key)
+            if not entry or shape.kind=="t" or "file" not in entry:raise FileNotFoundError
+            entry["alignment"]={"scale":scale,"dx":dx,"dy":dy,"rotation":rotation}
+            self.save(p,obj)
+
+    @staticmethod
+    def photo(p,record):
+        filename=record.get("file","")
+        if not MEDIA.fullmatch(filename):raise RuntimeError("Неверная ссылка фотографии.")
+        raw=_read(p/filename,MAX_UPLOAD)
+        if sha(raw)!=record["sha256"]:raise RuntimeError("Повреждён файл фотографии.")
+        return raw
+
+    def get_photo(self,pid,actor,d,slide,index):
+        d=day(d);key,_=cell(slide,index)
+        with self.locked(pid,actor) as (p,obj):
+            entry=obj["stages"].get(d,{}).get("cells",{}).get(key)
+            if not entry or "file" not in entry:raise FileNotFoundError
+            return self.photo(p,entry),entry["mime"]
+
+    def preview(self,pid,actor,dates,slide,font):
+        with self.locked(pid,actor) as (p,obj):
+            dates=validate_dates(obj,dates)
+            return render_page(p,obj,dates,slide,font)
+
+    def save_version(self,pid,actor,dates,font):
+        with self.locked(pid,actor) as (p,obj):
+            dates=validate_dates(obj,dates)
+            used=sorted({int(k.split("-")[0]) for d in dates for k in obj["stages"][d]["cells"]})
+            if not used:raise ValueError("Добавьте хотя бы одну фотографию или подпись.")
+            vid=uuid.uuid4().hex;out=io.BytesIO();rows=[]
+            with zipfile.ZipFile(out,"w") as z:
+                for slide in used:
+                    data=render_page(p,obj,dates,slide,font)
+                    name=f"{slide:02d}.jpg"
+                    z.writestr(_zip_file(name,data),data)
+                    rows.append({"slide":slide,"name":name,"sha256":sha(data)})
+                    if out.tell()>MAX_VERSION:raise ValueError("Презентация слишком велика.")
+                manifest={"dates":dates,"slides":rows,"canvas":[1920,1080]}
+                raw=json.dumps(manifest,ensure_ascii=False).encode()
+                z.writestr(_zip_file("manifest.json",raw),raw)
+            bundle=out.getvalue()
+            if len(bundle)>MAX_VERSION:raise ValueError("Презентация слишком велика.")
+            record={"id":vid,"dates":dates,"created":now(),"slides":rows,
+                    "sha256":sha(bundle),"size":len(bundle)}
+            _write(p/("version-"+vid+".zip"),bundle)
+            obj["versions"].append(record)
+            self.save(p,obj)
+            return record
+
+    def version(self,pid,actor,vid,slide=None):
+        if not isinstance(vid,str) or not ID.fullmatch(vid):raise FileNotFoundError
+        with self.locked(pid,actor) as (p,obj):
+            v=next((x for x in obj["versions"] if x["id"]==vid),None)
+            if v is None:raise FileNotFoundError
+            data=_read(p/("version-"+vid+".zip"),MAX_VERSION)
+            if sha(data)!=v["sha256"]:raise RuntimeError("Повреждена сохранённая презентация.")
+            if slide is None:return data,"application/zip"
+            item=next((x for x in v["slides"] if x["slide"]==slide),None)
+            if item is None:raise FileNotFoundError
+            with zipfile.ZipFile(io.BytesIO(data)) as z:
+                info=z.getinfo(item["name"])
+                if info.file_size>MAX_UPLOAD:raise RuntimeError("Недопустимый JPEG.")
+                raw=z.read(info)
+            if sha(raw)!=item["sha256"]:raise RuntimeError("Повреждён JPEG.")
+            return raw,"image/jpeg"
+
+
+def validate_dates(obj,dates):
+    if len(dates) not in (1,2):raise ValueError("Выберите дату или две даты сравнения.")
+    dates=[day(d) for d in dates]
+    if len(set(dates))!=len(dates) or any(d not in obj["stages"] for d in dates):
+        raise ValueError("Выберите существующие разные даты.")
+    return sorted(dates)
+
+
+def _font(path,size,weight=400):
+    f=ImageFont.truetype(str(path),size)
+    # Official Montserrat variable font supports an independent weight axis.
+    try:f.set_variation_by_axes([weight])
+    except OSError:pass
+    return f
+
+
+def _fit(draw,text,font,width):
+    text=str(text)
+    if draw.textlength(text,font=font)<=width:return text
+    while text and draw.textlength(text+"…",font=font)>width:text=text[:-1]
+    return text+"…"
+
+
+def _place(canvas,photo,box,alignment):
+    x,y,w,h=box
+    a=alignment or {}
+    scale=float(a.get("scale",1));dx=float(a.get("dx",0));dy=float(a.get("dy",0));rot=float(a.get("rotation",0))
+    content=ImageOps.contain(photo,(max(1,round(w*scale)),max(1,round(h*scale))),Image.Resampling.LANCZOS)
+    if rot:content=content.rotate(rot,Image.Resampling.BICUBIC,expand=True,fillcolor="white")
+    panel=Image.new("RGB",(w,h),"white")
+    panel.paste(content,(round((w-content.width)/2+dx*w),round((h-content.height)/2+dy*h)))
+    canvas.paste(panel,(x,y))
+
+
+def render_page(p,obj,dates,slide,font):
+    if type(slide) is not int or not 1<=slide<=len(GEOMETRY):raise ValueError("Неизвестный слайд.")
+    canvas=Image.new("RGB",CANVAS,"white");draw=ImageDraw.Draw(canvas)
+    bold=_font(font,38,700);regular=_font(font,24);tiny=_font(font,17)
+    logo=_read_logo();logo=logo.crop(logo.getchannel("A").getbbox())
+    logo.thumbnail((130,100),Image.Resampling.LANCZOS)
+    canvas.paste(logo,(1920-logo.width-65,17),logo)
+    draw.rectangle((0,0,1919,12),fill=BLUE)
+    draw.text((64,28),_fit(draw,f"{slide:02d} · {TITLES.get(slide,'Клиническое исследование')}",bold,1530),font=bold,fill="#172a38")
+    draw.text((66,78),_fit(draw,obj["title"],regular,1510),font=regular,fill="#405261")
+    # Same reference geometry and uniform scale for every slot and every date.
+    # A single date uses one full layout; comparison uses the same layout twice.
+    panels=[(160,160,1600,900)] if len(dates)==1 else [(50,294,880,495),(990,294,880,495)]
+    for d,(px,py,pw,ph) in zip(dates,panels):
+        draw.text((px,py-40),d,font=regular,fill=BLUE)
+        entries=obj["stages"][d]["cells"]
+        for index,rect in enumerate(GEOMETRY[slide-1],1):
+            key,_=cell(slide,index)
+            x=px+round(rect.x*pw/CANVAS_EMU[0]);y=py+round(rect.y*ph/CANVAS_EMU[1])
+            right=min(px+pw,px+round((rect.x+rect.width)*pw/CANVAS_EMU[0]))
+            bottom=min(py+ph,py+round((rect.y+rect.height)*ph/CANVAS_EMU[1]))
+            w=max(1,right-x);h=max(1,bottom-y)
+            item=entries.get(key)
+            if item is None:
+                draw.rectangle((x,y,x+w-1,y+h-1),fill="#f3f6f7",outline="#d5dfe6")
+                if h>=20 and w>=30:draw.text((x+5,y+3),str(index),font=tiny,fill="#647482")
+            elif rect.kind=="t":
+                text=_fit(draw,item["text"],tiny,max(1,w-4))
+                draw.text((x+2,y+2),text,font=tiny,fill="#172a38")
+            else:
+                raw=ProjectStore.photo(p,item)
+                with Image.open(io.BytesIO(raw)) as im:
+                    im.load();_place(canvas,im.convert("RGB"),(x,y,w,h),item.get("alignment"))
+    draw.rectangle((65,1068,1855,1071),fill=GOLD)
+    out=io.BytesIO();canvas.save(out,"JPEG",quality=95,subsampling=0,optimize=True)
+    return out.getvalue()
