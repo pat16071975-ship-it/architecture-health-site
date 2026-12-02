@@ -216,13 +216,16 @@ def main():
                  "from PIL import ImageFont; ProjectStore(ROOT); "
                  "assert 'montserrat' in ImageFont.truetype(str(FONT),24).getname()[0].casefold()"],
                 cwd=ROOT,env={**os.environ,"PYTHONPATH":str(ROOT)})
-            replace(ROOT/"requirements.txt",new_requirements);changed_requirements=True
-            replace(ROOT/"server.py",new_server);changed_server=True
+            changed_requirements=True
+            replace(ROOT/"requirements.txt",new_requirements)
+            changed_server=True
+            replace(ROOT/"server.py",new_server)
             run(["systemctl","restart",UNIT])
             require(wait_health(clinical=True),"CLINICAL_STARTUP_OR_AUTH")
             require(digest((ROOT/"app.py").read_bytes())==BASELINE["app.py"],"APP_CHANGED")
             require(digest((ROOT/"templates/user_form.html").read_bytes())==BASELINE["templates/user_form.html"],"USER_FORM_CHANGED")
             require((ROOT/"server.py").read_bytes()==new_server,"SERVER_VERIFY")
+            require(readcmd(["systemctl","is-active",UNIT])=="active","SERVICE_STATUS")
             print("CLINICAL_INSTALL=PASS; SERVICE=ACTIVE; ANONYMOUS_CLINICAL=403",flush=True)
             print("OWNER_MENU_READY; URL=https://az-baze.ru/clinical-presentations/",flush=True)
             print("EXISTING_APP=UNCHANGED; SQL_MIGRATION=NO; NGINX=NO; NEW_KEYS=NO; AV_INSTALL=NO; ORIGINAL_UPLOAD_STORAGE=NO",flush=True)
@@ -232,11 +235,13 @@ def main():
             rollback=True
             try:
                 if changed_server:
-                    require((ROOT/"server.py").read_bytes()==new_server,"ROLLBACK_SERVER_DRIFT")
-                    replace(ROOT/"server.py",server)
+                    observed=(ROOT/"server.py").read_bytes()
+                    require(observed in (server,new_server),"ROLLBACK_SERVER_DRIFT")
+                    if observed==new_server:replace(ROOT/"server.py",server)
                 if changed_requirements:
-                    require((ROOT/"requirements.txt").read_bytes()==new_requirements,"ROLLBACK_REQUIREMENTS_DRIFT")
-                    replace(ROOT/"requirements.txt",original_requirements)
+                    observed=(ROOT/"requirements.txt").read_bytes()
+                    require(observed in (original_requirements,new_requirements),"ROLLBACK_REQUIREMENTS_DRIFT")
+                    if observed==new_requirements:replace(ROOT/"requirements.txt",original_requirements)
                 # Retain any clinical data created by an actual user; no
                 # rollback deletion of patient material.
                 if installed_template:template.unlink()
