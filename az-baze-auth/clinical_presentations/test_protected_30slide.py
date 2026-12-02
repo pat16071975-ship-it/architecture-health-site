@@ -79,6 +79,65 @@ class Protected30EditorTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def private_snapshot(self):
+        """Read-only byte and logical snapshots: rejection must write NOTHING."""
+        conn = sqlite3.connect(self.fixture.med_path)
+        try:
+            rows = (
+                conn.execute("SELECT * FROM cp_enc_originals ORDER BY id").fetchall(),
+                conn.execute("SELECT * FROM cp_enc_versions ORDER BY id").fetchall(),
+                conn.execute("SELECT * FROM cp_audit ORDER BY rowid").fetchall(),
+            )
+        finally:
+            conn.close()
+        return Path(self.fixture.med_path).read_bytes(), rows
+
+    def _assert_legacy_slots_denied_without_write(self, slot_ids):
+        stage_id = self.stage("2026-04-04")
+        before = self.private_snapshot()
+        # If any rejected request reaches AV, the response would change to 503.
+        self.fixture.av_provider_error = RuntimeError("synthetic: AV must not run")
+        for slot in slot_ids:
+            with self.subTest(slot=slot):
+                response = self.client.post(
+                    f"/clinical-presentations/cases/{self.case}/photos",
+                    data={
+                        "csrf_token": self.csrf, "stage_id": stage_id,
+                        "slot_id": slot, "confirm_still": "yes",
+                        "photo": (io.BytesIO(fake_png()), "synthetic.png", "image/png"),
+                    },
+                    content_type="multipart/form-data",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("no-store", response.headers["Cache-Control"])
+                self.assertEqual(self.private_snapshot(), before)
+        self.fixture.av_provider_error = None
+        # The dedicated protected editor continues to accept the correct types.
+        return stage_id
+
+    def test_legacy_photos_cannot_write_cp30_text_or_invalid_cells(self):
+        stage_id = self._assert_legacy_slots_denied_without_write(
+            ("cp30_t_01_01", "cp30_t_01_99", "cp30_unsupported")
+        )
+        result = self.client.post(
+            f"/clinical-presentations/cases/{self.case}/editor/text",
+            data={"csrf_token": self.csrf, "stage_id": stage_id,
+                  "slide": "1", "shape": "1", "label": "Synthetic caption"},
+        )
+        self.assertEqual(result.status_code, 303)
+        self.assertEqual(self.last_original(stage_id, "cp30_t_01_01")[1], 1)
+
+    def test_legacy_photos_cannot_write_cp30_picture_or_video_still(self):
+        stage_id = self._assert_legacy_slots_denied_without_write(
+            ("cp30_p_02_01", "cp30_m_08_01", "cp30_m_08_99")
+        )
+        self.assertEqual(self.upload(stage_id).status_code, 303)
+        self.assertEqual(self.last_original(stage_id, "cp30_p_02_01")[1], 1)
+        self.assertEqual(self.upload(stage_id, slide=8, shape=1).status_code, 404)
+        self.assertEqual(self.upload(stage_id, slide=8, shape=1,
+                                     confirmed=True).status_code, 303)
+        self.assertEqual(self.last_original(stage_id, "cp30_m_08_01")[1], 1)
+
     def test_exact_64_source_positions_and_typed_slot_validation(self):
         counts = {"p": 0, "m": 0, "t": 0}
         for number, slide in enumerate(load_reference_geometry(), 1):

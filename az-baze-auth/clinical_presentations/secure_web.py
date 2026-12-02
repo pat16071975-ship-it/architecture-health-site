@@ -282,6 +282,15 @@ def make_secure_blueprint(*, trusted_principal, open_private_case_db,
         actor, scope = principal()
         # Verify case edit permission before consuming the untrusted upload.
         case_store._require(database(), case_id, scope, actor, "edit")
+        slot_id = request.form.get("slot_id", "")
+        # This legacy endpoint is ONLY for the original photographic protocol.
+        # All 30-slide source shapes, including text and confirmed video stills,
+        # must enter via the typed /editor/text or /editor/assets routes.
+        legacy_photo_slots = {
+            slot["id"] for slot in _load_protocol() if not slot["allow_video"]
+        }
+        if slot_id.startswith("cp30_") or slot_id not in legacy_photo_slots:
+            abort(400)
         photo = request.files.get("photo")
         if photo is None:
             abort(400)
@@ -291,7 +300,7 @@ def make_secure_blueprint(*, trusted_principal, open_private_case_db,
         encrypted_store.add_original(
             database(), ring(), case_id=case_id, scope_key=scope,
             actor_id=actor, stage_id=request.form.get("stage_id", ""),
-            slot_id=request.form.get("slot_id", ""),
+            slot_id=slot_id,
             original=original, mime_type=photo.mimetype,
             local_antivirus_scan=trusted_av_scan,
         )
