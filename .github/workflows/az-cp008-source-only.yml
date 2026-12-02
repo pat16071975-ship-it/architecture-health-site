@@ -1,0 +1,42 @@
+name: AZ-CP-008 guarded installer SOURCE-ONLY
+
+on:
+  pull_request:
+    paths:
+      - "az-baze-auth/deploy/az_cp008_installer.py"
+      - "az-baze-auth/deploy/test_az_cp008_installer.py"
+      - "az-baze-auth/deploy/az_cp008_release_manifest.json"
+      - "az-baze-auth/deploy/README_AZ_CP008_GUARDED_INSTALL.md"
+      - ".github/workflows/az-cp008-source-only.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-installer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: SOURCE-ONLY official file SHA-1 blob check (read-only)
+        run: |
+          python -B az-baze-auth/deploy/az_cp008_installer.py \
+            --mode source-check \
+            --manifest az-baze-auth/deploy/az_cp008_release_manifest.json \
+            --source-root az-baze-auth
+      - name: Synthetic installer acceptance (never Production)
+        run: python -B az-baze-auth/deploy/test_az_cp008_installer.py
+      - name: No CLI or source file mutates live AZ BAZE
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          a = Path('az-baze-auth/deploy/az_cp008_installer.py').read_text(encoding='utf-8')
+          for forbidden in ('subprocess.run(', 'os.system(', 'paramiko', 'sqlite3.connect(',
+                            'requests.post(', 'urllib.request.urlopen('):
+              assert forbidden not in a, forbidden
+          assert 'STOP_PRODUCTION_MODE_NOT_AUTHORIZED' in a
+          print('SOURCE_ONLY_NO_LIVE_MUTATIONS=PASS')
+          PY

@@ -1,0 +1,120 @@
+{
+  "excluded_examples": [
+    "clinical_presentations/web.py",
+    "clinical_presentations/offline_workbench.html",
+    "clinical_presentations/build_offline_workbench.py",
+    "clinical_presentations/draft_30slide_renderer.py",
+    "clinical_presentations/test_protected_30slide.py"
+  ],
+  "runtime": [
+    {
+      "blob": "6d1f87dc4d0a9e0b5e9ece64f0ad5970a51a7e6e",
+      "bytes": 45309,
+      "path": "app.py"
+    },
+    {
+      "blob": "0cdbb66496d17d09f2a7822fb9bf971bddfb321c",
+      "bytes": 83,
+      "path": "clinical_presentations/__init__.py"
+    },
+    {
+      "blob": "456466a8869ad5ee9251d3dfdb3868f063b009b6",
+      "bytes": 18271,
+      "path": "clinical_presentations/assets/logo-black-original.png"
+    },
+    {
+      "blob": "cad5546f53d9cd372d9bae0fdac2ea95de6f32b7",
+      "bytes": 6381,
+      "path": "clinical_presentations/case_access.py"
+    },
+    {
+      "blob": "8674b8f150b08e58fa9745f00dfc462d9513ff61",
+      "bytes": 15329,
+      "path": "clinical_presentations/case_store.py"
+    },
+    {
+      "blob": "69a7d760ebd0bcebf3cb2a8dbdfbea1ad003a988",
+      "bytes": 17175,
+      "path": "clinical_presentations/encrypted_store.py"
+    },
+    {
+      "blob": "72de16610efe7ed31c6e1ebcd4a22c463d7db9ca",
+      "bytes": 12314,
+      "path": "clinical_presentations/engine.py"
+    },
+    {
+      "blob": "1b5c2ad14f0f758faac91196604b3a093534fd67",
+      "bytes": 14150,
+      "path": "clinical_presentations/full_routes.py"
+    },
+    {
+      "blob": "2661bb0fdb58d1e073b77f949fd917663650bd48",
+      "bytes": 2559,
+      "path": "clinical_presentations/integration.py"
+    },
+    {
+      "blob": "737aef4f63460eb956f3d7c2c94ffafc8239db2c",
+      "bytes": 14590,
+      "path": "clinical_presentations/protected_30slide.py"
+    },
+    {
+      "blob": "272fecc6ee533387cc41c7c9ca01c65ad8d336b4",
+      "bytes": 4400,
+      "path": "clinical_presentations/rights_management.py"
+    },
+    {
+      "blob": "1f7c3f9d2c5ac101319d6a345adfda4c4f661710",
+      "bytes": 3679,
+      "path": "clinical_presentations/secure_integration.py"
+    },
+    {
+      "blob": "d5d1bcefd3174ce8c3fe9b5221bdd805a40ddace",
+      "bytes": 16300,
+      "path": "clinical_presentations/secure_web.py"
+    },
+    {
+      "blob": "05e28de93b98485fd4f15d2a401a23e105dbdaf8",
+      "bytes": 4868,
+      "path": "clinical_presentations/seed_protocol.json"
+    },
+    {
+      "blob": "bdf1ebeecc5a35658d9b2a445d64e6e23f5cbdf6",
+      "bytes": 4400,
+      "path": "clinical_presentations/site_mount.py"
+    },
+    {
+      "blob": "745c3d62fa6b2b5e2ff06be16cd0296d0e236e0b",
+      "bytes": 3943,
+      "path": "clinical_presentations/template_geometry.py"
+    },
+    {
+      "blob": "08ad43b65f5f155a142cf27a5ebdc87ae53030e5",
+      "bytes": 11905,
+      "path": "server.py"
+    },
+    {
+      "blob": "924f08ec71f1f91e1ce5814226c641eb5f8d5bd6",
+      "bytes": 11329,
+      "path": "templates/clinical_presentations_form.html"
+    },
+    {
+      "blob": "965d63b4624fb6da27f3d8532d07a573d7d16a1b",
+      "bytes": 12348,
+      "path": "templates/clinical_presentations_full_editor.html"
+    },
+    {
+      "blob": "ad7e914af266623e22c7a429d1398ce321782a50",
+      "bytes": 2343,
+      "path": "templates/clinical_presentations_full_version.html"
+    },
+    {
+      "blob": "5fdf77e8ca85107a93d509805bf9f309e1d67a26",
+      "bytes": 7846,
+      "path": "templates/user_form.html"
+    }
+  ],
+  "schema": "AZCP008_SOURCE_MANIFEST_V1",
+  "source_head": "2311787a6d99b25ca9e7ddd9f773f5b66ceded17",
+  "source_tree": "20c1abba8e1594d06d6ad5b372be5e7ef11390c3",
+  "status": "SOURCE_ONLY_NOT_DEPLOY_AUTHORIZED"
+}
