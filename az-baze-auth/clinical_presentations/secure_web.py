@@ -24,6 +24,7 @@ from flask import (
     session, url_for,
 )
 from . import case_access, case_store, encrypted_store
+from .full_routes import attach_full_routes
 from .engine import MAX_IMAGE_BYTES, _load_protocol
 
 MAX_MULTIPART_OVERHEAD = 65536
@@ -230,7 +231,7 @@ def make_secure_blueprint(*, trusted_principal, open_private_case_db,
             capabilities=caps, versions=saved, slots=_load_protocol(),
             csrf_token=csrf_token(), case_access_enabled=True,
             case_employees=staff, case_grants=grants,
-            can_create=can_create(),
+            can_create=can_create(), full_editor_enabled=True,
         ), 200, {"Cache-Control": "no-store, private"}
 
     @bp.route("/cases", methods=["POST"])
@@ -281,6 +282,15 @@ def make_secure_blueprint(*, trusted_principal, open_private_case_db,
         actor, scope = principal()
         # Verify case edit permission before consuming the untrusted upload.
         case_store._require(database(), case_id, scope, actor, "edit")
+        slot_id = request.form.get("slot_id", "")
+        # This legacy endpoint is ONLY for the original photographic protocol.
+        # All 30-slide source shapes, including text and confirmed video stills,
+        # must enter via the typed /editor/text or /editor/assets routes.
+        legacy_photo_slots = {
+            slot["id"] for slot in _load_protocol() if not slot["allow_video"]
+        }
+        if slot_id.startswith("cp30_") or slot_id not in legacy_photo_slots:
+            abort(400)
         photo = request.files.get("photo")
         if photo is None:
             abort(400)
@@ -290,7 +300,7 @@ def make_secure_blueprint(*, trusted_principal, open_private_case_db,
         encrypted_store.add_original(
             database(), ring(), case_id=case_id, scope_key=scope,
             actor_id=actor, stage_id=request.form.get("stage_id", ""),
-            slot_id=request.form.get("slot_id", ""),
+            slot_id=slot_id,
             original=original, mime_type=photo.mimetype,
             local_antivirus_scan=trusted_av_scan,
         )
@@ -361,5 +371,14 @@ def make_secure_blueprint(*, trusted_principal, open_private_case_db,
         if hashlib.sha256(jpeg).hexdigest() != expected_sha:
             abort(409)
         return sensitive_payload(jpeg, "image/jpeg", filename)
+
+    # AZ-CP-007: private in-site 30-slide workflow using the very same
+    # trusted principal, case-ACL, CSRF, AES-GCM ring, local AV and font paths.
+    # No standalone HTML/IndexedDB or bypassing the protected site mount.
+    attach_full_routes(
+        bp, principal=principal, database=database, ring=ring,
+        csrf_token=csrf_token, trusted_av_scan=trusted_av_scan,
+        font_paths=font_paths, synthetic_test_font=synthetic_test_font,
+    )
 
     return bp

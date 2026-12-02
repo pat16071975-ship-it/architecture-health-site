@@ -76,6 +76,12 @@
 {% if selected %}
 <section class="active">
   <h2>Кейс {{ selected[1] }}</h2>
+  {% if full_editor_enabled|default(false) %}
+  <p><a href="{{ url_for('clinical_presentations.full_editor', case_id=selected[0]) }}"
+     style="display:inline-block;padding:12px 18px;border-radius:8px;background:#2080c4;color:white;font-weight:650;text-decoration:none">
+     Открыть конструктор 30 JPEG-слайдов
+  </a></p>
+  {% endif %}
   <p>Врач: {{ selected[2] }}</p>
   {% if "edit" in capabilities %}
   <h2>Добавить дату обследования</h2>

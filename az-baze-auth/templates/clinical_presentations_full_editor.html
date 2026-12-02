@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>30 слайдов — Клинические презентации AZ BAZE</title>
+<style>
+:root{--blue:#2080c4;--gold:#debc19;--ink:#172a38;--line:#d6e0e6;--soft:#f4f8fa}
+*{box-sizing:border-box}body{margin:0;background:#f6f7f5;color:var(--ink);font:14px/1.5 Montserrat,Arial,sans-serif}
+header{background:#fff;border-top:6px solid var(--blue);border-bottom:1px solid var(--line);padding:24px max(16px,calc((100vw - 1200px)/2))}
+header h1{font-size:24px;margin:6px 0 0;font-weight:650}main{max-width:1220px;margin:24px auto;padding:0 16px 48px}
+small,.muted{color:#5b6d79}a{color:#1768a6}a:hover{color:#084d85}
+.back{display:inline-block;font-size:12px;padding:8px 0}.note{border-left:4px solid var(--gold);background:#fff9ed;padding:12px 16px;margin:12px 0}
+section{background:#fff;border:1px solid var(--line);padding:18px;border-radius:12px;margin:0 0 16px}
+section h2{margin:0 0 12px;font-size:18px}form{margin:0;display:grid;gap:8px}input,select,button{font:inherit}
+input[type=file],input[type=text],input[type=date],select,textarea{width:100%;min-width:0;padding:9px 10px;border:1px solid #aebfc8;border-radius:7px;background:#fff}
+button,.action{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:8px 13px;background:#276e99;color:#fff;border:0;border-radius:8px;text-decoration:none;font-weight:650;cursor:pointer}
+button:disabled{background:#9eabb3;cursor:default}.ghost{background:#edf4f8;color:#17587f;border:1px solid #bad0df}
+.controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;align-items:end}
+.slide-nav{display:grid;grid-template-columns:repeat(auto-fill,minmax(52px,1fr));gap:6px}
+.slide-nav a{border:1px solid var(--line);background:#f8fbfd;text-align:center;padding:9px 2px;text-decoration:none;color:#27516e;border-radius:7px;font-size:12px;font-weight:700}
+.slide-nav .current{background:var(--blue);border-color:var(--blue);color:#fff}
+.date-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.date-pane{border:1px solid var(--line);border-radius:11px;padding:12px;background:#fcfdfe;min-width:0}
+.date-pane h3{margin:0 0 10px;font-size:16px}.cell-list{display:grid;gap:11px}
+.cell{border:1px solid #cfdee7;border-radius:10px;padding:12px;min-width:0;background:#fff}
+.cell h4{margin:0 0 7px;font-size:13px}.cell label{font-size:11px;font-weight:600;display:grid;gap:3px}
+.cell .original{display:flex;align-items:center;justify-content:center;min-height:100px;max-height:240px;background:#eff3f5;border:1px dashed #c3ced4;border-radius:8px;overflow:hidden}
+.cell .original img{max-width:100%;max-height:225px;object-fit:contain;transform-origin:center center}
+.mini{font-size:11px}.rowline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.align input[type=range]{width:100%}.align-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+.align .rowline{margin:8px 0}.checkbox{display:flex!important;align-items:center;gap:6px!important}
+.history{display:grid;gap:6px}.history a{display:block;padding:9px 12px;border:1px solid var(--line);border-radius:8px;text-decoration:none}
+@media(max-width:850px){.date-columns{grid-template-columns:1fr}section{padding:14px}header h1{font-size:20px}}
+</style>
+</head>
+<body>
+<header>
+<a class="back" href="{{ url_for('clinical_presentations.index', case=case_id) }}">← К списку кейсов AZ BAZE</a>
+<h1>Клинические презентации · 30 слайдов</h1>
+<div>Кейс {{ case_code }} · {{ case_doctor }}</div>
+</header>
+<main>
+<div class="note"><strong>Внутренний черновик лечения.</strong> Привязка клинических ракурсов выполняется вручную. Оригиналы шифруются и не заменяются, каждое исправление становится новой ревизией. Для публикации требуется проверка врача.</div>
+<section>
+<h2>Этапы обследования</h2>
+{% if 'edit' in capabilities %}
+<form action="{{ url_for('clinical_presentations.full_stage', case_id=case_id) }}" method="post" class="controls">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+<label>Дата обследования<input type="date" name="stage_date" required></label>
+<label>Название этапа<input type="text" name="stage_label" maxlength="120" placeholder="Контрольный осмотр"></label>
+<button type="submit">Добавить дату</button>
+</form>
+{% endif %}
+<div class="rowline mini" style="margin-top:12px">{% for s in stages %}<span>{{ s.date }}{% if s.label %} · {{ s.label }}{% endif %}</span>{% else %}<span>Сначала добавьте дату обследования.</span>{% endfor %}</div>
+</section>
+<section>
+<h2>Выбор сравнения</h2>
+<form method="get" action="{{ url_for('clinical_presentations.full_editor', case_id=case_id) }}" class="controls">
+<input type="hidden" name="slide" value="{{ slide }}">
+<label>Дата ДО<select name="before">{% for d in dates %}<option value="{{ d }}" {% if d == date_a %}selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>
+<label>Дата ПОСЛЕ<select name="after">{% for d in dates %}<option value="{{ d }}" {% if d == date_b %}selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>
+<button class="ghost" type="submit">Показать даты</button>
+</form>
+</section>
+<section>
+<h2>Слайды оригинального шаблона</h2>
+<div class="slide-nav">{% for s in slides %}<a class="{% if s == slide %}current{% endif %}" href="{{ url_for('clinical_presentations.full_editor', case_id=case_id, slide=s, before=date_a, after=date_b) }}" {% if s == slide %}aria-current="page"{% endif %}>{{ '%02d'|format(s) }}</a>{% endfor %}</div>
+</section>
+<section>
+<h2>Слайд {{ '%02d'|format(slide) }} · {{ cells|length }} исходных ячеек</h2>
+<div class="date-columns">
+{% for s in stages %}{% if s.date == date_a or s.date == date_b %}
+<div class="date-pane"><h3>{{ 'ДО' if s.date == date_a else 'ПОСЛЕ' }} · {{ s.date }}</h3>
+<div class="cell-list">
+{% for cell in cells %}
+{% set prev = s.assets.get(cell.slot) %}
+<div class="cell">
+<h4>Ячейка {{ cell.index }} · {% if cell.kind == 'p' %}Фото/диагностический снимок{% elif cell.kind == 'm' %}Стоп-кадр видеопробы{% else %}Текстовая подпись{% endif %}</h4>
+{% if prev %}
+<div class="original"><img alt="{{ s.date }} — ячейка {{ cell.index }}" src="{{ url_for('clinical_presentations.full_original', case_id=case_id, source_id=prev[0]) }}" loading="lazy"></div>
+<div class="mini muted">Ревизия № {{ prev[2] }} · SHA256 {{ prev[4][:12] }}…</div>
+{% else %}<div class="original muted mini">Пустая ячейка. Другой ракурс не подставляется.</div>{% endif %}
+{% if 'edit' in capabilities %}
+{% if cell.kind == 't' %}
+<form method="post" action="{{ url_for('clinical_presentations.full_text', case_id=case_id) }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="slide" value="{{ slide }}"><input type="hidden" name="shape" value="{{ cell.index }}"><input type="hidden" name="stage_id" value="{{ s.stage_id }}">
+<label>Подпись<input name="label" maxlength="180" required placeholder="Текст для этой позиции"></label>
+<button type="submit">Сохранить подпись</button></form>
+{% else %}
+<form method="post" enctype="multipart/form-data" action="{{ url_for('clinical_presentations.full_upload', case_id=case_id) }}">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="slide" value="{{ slide }}"><input type="hidden" name="shape" value="{{ cell.index }}"><input type="hidden" name="stage_id" value="{{ s.stage_id }}">
+<label>Добавить JPEG/PNG (до 12 МБ)<input type="file" name="photo" accept="image/jpeg,image/png" required></label>
+{% if cell.kind == 'm' %}<label class="checkbox"><input type="checkbox" name="confirm_still" value="yes" required> Подтверждаю, что это выбранный врачом стоп-кадр видеопробы; исходное видео хранится отдельно.</label>{% endif %}
+<button type="submit">{{ 'Дозагрузить новую ревизию' if prev else 'Загрузить фотографию' }}</button>
+</form>
+{% endif %}
+{% if prev and cell.kind != 't' %}
+<details class="align"><summary class="mini">Выровнять этот кадр (сохранить новую ревизию)</summary>
+<div class="note mini">Исходная фотография останется в истории. Коррекция только масштаба, поворота и положения; никакой ретуши.</div>
+<form method="post" action="{{ url_for('clinical_presentations.full_align', case_id=case_id) }}" data-align>
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="source_id" value="{{ prev[0] }}">
+<div class="align-controls">
+<label>Масштаб<input name="scale" type="range" min="0.6" max="1.5" step="0.05" value="1"></label>
+<label>Поворот<input name="rotation" type="range" min="-12" max="12" step="1" value="0"></label>
+<label>Влево / вправо<input name="dx" type="range" min="-0.2" max="0.2" step="0.02" value="0"></label>
+<label>Вверх / вниз<input name="dy" type="range" min="-0.2" max="0.2" step="0.02" value="0"></label>
+</div>
+<label class="checkbox"><input type="checkbox" name="confirm" value="yes" required> Я проверил кадр и подтверждаю корректировку.</label>
+<button type="submit">Сохранить положение</button>
+</form></details>
+{% endif %}
+{% endif %}
+</div>
+{% endfor %}
+</div></div>
+{% endif %}{% endfor %}
+</div>
+<p class="muted mini">Если для даты нет материалов, добавьте их через нужную ячейку. История сохранит каждый новый снимок и каждую версию презентации.</p>
+</section>
+<script>
+// Visual adjustment preview only; the server always re-reads the immutable
+// encrypted original and applies bounded uniform transform when confirmed.
+document.querySelectorAll('form[data-align]').forEach(form => {
+  const img = form.closest('.cell').querySelector('.original img');
+  if (!img) return;
+  form.addEventListener('input', () => {
+    const scale = parseFloat(form.elements.scale.value);
+    const degrees = parseFloat(form.elements.rotation.value);
+    const x = parseFloat(form.elements.dx.value) * 100;
+    const y = parseFloat(form.elements.dy.value) * 100;
+    img.style.transform = `translate(${x}%,${y}%) rotate(${degrees}deg) scale(${scale})`;
+  });
+});
+</script>
+{% if 'export' in capabilities %}
+<section>
+<h2>Собрать 30 JPEG и сохранить версию</h2>
+<form method="post" action="{{ url_for('clinical_presentations.full_render', case_id=case_id) }}" class="controls">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="before" value="{{ date_a or '' }}"><input type="hidden" name="after" value="{{ date_b or '' }}">
+<button type="submit" {% if dates|length < 2 or date_a >= date_b %}disabled{% endif %}>Собрать и сохранить 30 JPEG/ZIP</button>
+<div class="muted mini">Каждая сборка сохраняется как отдельная зашифрованная версия. Старые ZIP не перезаписываются.</div>
+</form>
+</section>
+<section><h2>История сохранённых презентаций</h2><div class="history">
+{% for v in versions %}<a href="{{ url_for('clinical_presentations.full_version', case_id=case_id, version_id=v[0]) }}">Версия № {{ v[1] }} · {{ v[2] }} → {{ v[3] }} · {{ v[4] }}</a>{% else %}<div class="muted">Версий пока нет.</div>{% endfor %}
+</div></section>
+{% endif %}
+</main>
+</body>
+</html>

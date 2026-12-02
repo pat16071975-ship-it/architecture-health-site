@@ -183,7 +183,8 @@ VERSION_COLUMNS = ("v.id,v.scope_key,v.case_id,v.version,v.before_date,v.after_d
 def add_original(conn: sqlite3.Connection, ring: SecretKeyRing, *,
                  case_id, scope_key, actor_id, stage_id, slot_id,
                  original: bytes, mime_type: str,
-                 local_antivirus_scan=None) -> tuple[str, int]:
+                 local_antivirus_scan=None,
+                 video_still_confirmed: bool = False) -> tuple[str, int]:
     """Append encrypted revision, fail closed without a local AV verdict.
 
     The scanner must be an approved on-premises validator, never a remote
@@ -193,8 +194,18 @@ def add_original(conn: sqlite3.Connection, ring: SecretKeyRing, *,
     _ensure_private_database(conn)
     case_store._require(conn, case_id, scope_key, actor_id, "edit")
     allowed = {r["id"] for r in _load_protocol() if not r["allow_video"]}
+    kind = None
     if slot_id not in allowed:
-        raise ValueError("Only known photographic plans are supported")
+        # Exact source-slide identities rather than inferred clinical plans.
+        from .protected_30slide import parse_slot
+        match = parse_slot(slot_id)
+        if match is None:
+            raise ValueError("Only known source-slide cells are supported")
+        kind = match[0]
+    if kind == "m" and video_still_confirmed is not True:
+        raise PermissionError("Video still requires explicit clinician confirmation")
+    if kind != "m" and video_still_confirmed is not False:
+        raise ValueError("Video confirmation only belongs to video stills")
     case_store._check_image(original, mime_type)
     if not callable(local_antivirus_scan):
         raise RuntimeError("Approved local antivirus scanner is required")

@@ -1,0 +1,11 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow">
+<title>Клиническая версия — 30 JPEG</title>
+<style>body{background:#f6f7f5;color:#182f3e;font:14px/1.5 Montserrat,Arial,sans-serif;margin:0}main{max-width:1140px;margin:25px auto;padding:15px}h1{font-size:25px}.notice{border-left:4px solid #debc19;padding:12px;background:#fff8e8}a{color:#1768a6}nav{display:grid;grid-template-columns:repeat(auto-fill,minmax(55px,1fr));gap:7px;margin:16px 0}nav a{text-align:center;background:#e6eef4;padding:9px;text-decoration:none;border-radius:7px;font-weight:700}nav a.active{background:#2080c4;color:white}img{width:100%;height:auto;object-fit:contain;border:1px solid #d5dfe6;background:#fff}.toolbar{display:flex;gap:15px;flex-wrap:wrap;align-items:center;margin-bottom:16px}.btn{display:inline-block;background:#246c95;color:#fff;text-decoration:none;padding:11px 15px;border-radius:8px}</style>
+</head><body><main>
+<a href="{{ url_for('clinical_presentations.full_editor', case_id=case_id) }}">← Вернуться к редактору</a>
+<h1>Клиническая презентация · версия</h1>
+<div class="notice"><strong>Внутренний черновик.</strong> Публикация и клиническое соответствие ракурсов не утверждены. Даты: {{ manifest.dates[0] }} → {{ manifest.dates[1] }}.</div>
+<nav>{% for s in slides %}{% set n = '%02d'|format(s) %}<a class="{% if n==slide %}active{% endif %}" href="{{ url_for('clinical_presentations.full_version', case_id=case_id, version_id=version_id, slide=n) }}">{{ n }}</a>{% endfor %}</nav>
+<div class="toolbar"><span>Слайд {{ slide }} / 30</span><a class="btn" href="{{ url_for('clinical_presentations.download_slide', case_id=case_id, version_id=version_id, filename=slide+'-comparison.jpg') }}">Скачать JPEG</a><a class="btn" href="{{ url_for('clinical_presentations.download', case_id=case_id, version_id=version_id) }}">Скачать весь ZIP</a></div>
+<img src="{{ url_for('clinical_presentations.full_preview', case_id=case_id, version_id=version_id, filename=slide+'-comparison.jpg') }}" alt="Слайд {{ slide }}" loading="eager">
+</main></body></html>
