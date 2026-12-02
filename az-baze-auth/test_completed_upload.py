@@ -1,12 +1,14 @@
 import json
 import sqlite3
 import unittest
+import inspect
 from contextlib import ExitStack
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
 
 from openpyxl import Workbook
+from flask import Flask, request
 
 import completed_upload
 
@@ -141,6 +143,22 @@ class CompletedUploadTests(unittest.TestCase):
         self.assertTrue(rows["2026-09-16"]["has_completed"])
         self.assertNotEqual(rows["2026-09-16"]["completed_hash"], "stored")
 
+
+    def test_completed_route_allows_bounded_large_period_xlsx_without_global_relaxation(self):
+        app = Flask(__name__)
+        app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 * 1024
+        with app.test_request_context(
+                "/api/uploads/completed/preview", method="POST",
+                data={"completed": (BytesIO(b"X" * (3 * 1024 * 1024)), "synthetic.xlsx")},
+                content_type="multipart/form-data"):
+            self.assertEqual(request.max_content_length, 2 * 1024 * 1024)
+            request.max_content_length = completed_upload.MAX_COMPLETED_HTTP_BYTES
+            self.assertEqual(len(request.files["completed"].read()), 3 * 1024 * 1024)
+        self.assertEqual(app.config["MAX_CONTENT_LENGTH"], 2 * 1024 * 1024)
+        source = inspect.getsource(completed_upload.register_completed_upload)
+        self.assertEqual(
+            source.count("request.max_content_length = MAX_COMPLETED_HTTP_BYTES"), 2
+        )
 
     def test_parser_accepts_real_xlsx_with_cross_month_and_cross_year_dates(self):
         # The source contains two synthetic dates with no prescribed month.

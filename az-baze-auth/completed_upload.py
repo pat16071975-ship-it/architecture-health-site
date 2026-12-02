@@ -12,6 +12,10 @@ from app import audit, db, iso_now, permission_required, require_csrf
 
 user_permissions = core.user_permissions
 
+# Bounded multipart allowance for this importer only; the application-wide
+# 2 MiB limit remains unchanged for all unrelated endpoints.
+MAX_COMPLETED_HTTP_BYTES = 28 * 1024 * 1024
+
 
 def _file_from_request():
     file_storage = request.files.get("completed")
@@ -473,6 +477,7 @@ def register_completed_upload(app):
     @app.post("/api/uploads/completed/preview")
     @permission_required("section5")
     def completed_upload_preview():
+        request.max_content_length = MAX_COMPLETED_HTTP_BYTES
         require_csrf()
         try:
             return jsonify(_preview())
@@ -482,6 +487,7 @@ def register_completed_upload(app):
     @app.post("/api/uploads/completed/commit")
     @permission_required("section5")
     def completed_upload_commit():
+        request.max_content_length = MAX_COMPLETED_HTTP_BYTES
         require_csrf()
         try:
             result = _commit(request.form.get("decision") or None)
