@@ -220,7 +220,11 @@ class Protected30EditorTests(unittest.TestCase):
                     self.assertEqual(img.size, (1920, 1080))
             self.assertEqual(manifest["slides"][1]["sources"][0]["slot"],
                              "cp30_p_02_01")
-        self.assertEqual(self.private_snapshot(), old)
+        after = self.private_snapshot()
+        self.assertEqual(after[1][:2], old[1][:2])  # originals and stored versions immutable
+        self.assertEqual([row[2] for row in after[1][2][-2:]],
+                         ["stage30.preview.read", "stage30.export.download"])
+        self.assertEqual(len(after[1][2]), len(old[1][2]) + 2)
         self.assertEqual(self.client.get(page + "/stage-preview",
                         query_string={"date": day, "slide": "31"}).status_code, 400)
         self.assertEqual(self.client.get(page + "/stage-preview",
@@ -232,7 +236,7 @@ class Protected30EditorTests(unittest.TestCase):
                         query_string={"date": day, "slide": "2"}).status_code, 404)
         self.assertEqual(self.client.post(page + "/stage-export", data=data).status_code, 404)
         self.fixture.actor = 7
-        self.assertEqual(self.private_snapshot(), old)
+        self.assertEqual(self.private_snapshot(), after)
         self.stage("2026-11-15")
         self.assertEqual(self.client.post(page + "/render", data={
             "csrf_token": self.csrf, "before": day, "after": "2026-11-15",
