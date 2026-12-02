@@ -112,7 +112,7 @@ for line in (root / "requirements.txt").read_text().splitlines():
     name, expected = line.split("==")
     assert version(name) == expected, name
     pins[name] = expected
-assert pins["Pillow"] == "11.3.0"
+assert pins["Pillow"] == "13.0.0"
 print("EXACT_DIRECT_DEPENDENCIES=PASS; count=" + str(len(pins)))
 
 package = root / "clinical_presentations"
