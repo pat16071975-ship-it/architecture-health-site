@@ -22,7 +22,7 @@ internal static class HistoryTests
             new List<SqlReader.Row>{
                 new("2026-10-01",1,1,amount,"0",amount),
                 new("2026-10-12",1,1,"150.00","0","150.00")
-            });
+            },HistoricalSqlExecutor.PlanFirstWindow(Id(),Before(),Now.AddMinutes(-4).AddSeconds(-1)));
     private static void Require(bool yes){if(!yes)throw new Exception("TEST_ASSERT");}
     private static void Test(string name,Action action){action();total++;Console.WriteLine("TEST="+name+"; PASS");}
     private static void Reject(string expected,Action action)
@@ -164,6 +164,76 @@ internal static class HistoryTests
                     new("2026-10-01",1,1,"100.00","0","100.00"),
                     new("2026-11-02",1,1,"100.00","0","100.00")}};
                 Reject("SEED_SQL_DAY_INVALID",()=>Seed(payment:p));
+            });
+            Test("NOVOSIBIRSK_MIDNIGHT_EXACT_SQL_WINDOW_AND_006C_CONTRACT",()=>{
+                // 2026-11-03 16:59:56Z is Novosibirsk 23:59:56.
+                // Midnight occurs between the guarded query and seed encoding.
+                // A fresh time-based upper bound would append an unread Nov 4
+                // as a fraudulent zero row. Original IDENT-006C must accept
+                // exactly the frozen queried day Nov 3, not any extra day.
+                DateTimeOffset planned=new(2026,11,3,16,59,56,TimeSpan.Zero);
+                DateTimeOffset started=new(2026,11,3,16,59,58,TimeSpan.Zero);
+                DateTimeOffset finished=new(2026,11,3,17,0,1,TimeSpan.Zero);
+                DateTimeOffset finishNow=new(2026,11,3,17,0,4,TimeSpan.Zero);
+                var before=new HistoricalSqlExecutor.Observation(
+                    new DateOnly(2026,11,3),500,new(2026,11,3,16,59,53,TimeSpan.Zero));
+                var after=new HistoricalSqlExecutor.Observation(
+                    new DateOnly(2026,11,3),500,new(2026,11,3,17,0,3,TimeSpan.Zero));
+                var bound=HistoricalSqlExecutor.PlanFirstWindow(Id(),before,planned);
+                Require(bound.From==new DateOnly(2026,11,3) &&
+                    bound.ToExclusive==new DateOnly(2026,11,4));
+                var queried=new HistoricalSqlExecutor.PaymentSnapshot(18,2,started,finished,
+                    new List<SqlReader.Row>{
+                        new("2026-11-03",1,1,"100.00","0","100.00")
+                    },bound);
+                byte[] raw=HistoricalSqlExecutor.BuildSeed(
+                    Id(),before,queried,after,BatchId,finishNow);
+                using(var doc=JsonDocument.Parse(raw))
+                {
+                    Require(doc.RootElement.GetProperty("date_from").GetString()=="2026-11-03" &&
+                        doc.RootElement.GetProperty("date_to_exclusive").GetString()=="2026-11-04" &&
+                        doc.RootElement.GetProperty("rows").GetArrayLength()==1 &&
+                        doc.RootElement.GetProperty("rows")[0].GetProperty("date").GetString()=="2026-11-03");
+                }
+                // Validate using the untouched original IDENT-006C code, not
+                // the new builder's own parser.
+                var packet=Batch.Read(raw,SyntheticSettings(raw),finishNow);
+                Require(packet.From==bound.From && packet.End==bound.ToExclusive);
+            });
+            Test("NOVOSIBIRSK_MIDNIGHT_UNREAD_DAY_REJECTED",()=>{
+                DateTimeOffset planned=new(2026,11,3,16,59,56,TimeSpan.Zero);
+                DateTimeOffset started=new(2026,11,3,16,59,58,TimeSpan.Zero);
+                DateTimeOffset finished=new(2026,11,3,17,0,1,TimeSpan.Zero);
+                DateTimeOffset finishNow=new(2026,11,3,17,0,4,TimeSpan.Zero);
+                var before=new HistoricalSqlExecutor.Observation(
+                    new DateOnly(2026,11,3),500,new(2026,11,3,16,59,53,TimeSpan.Zero));
+                var after=new HistoricalSqlExecutor.Observation(
+                    new DateOnly(2026,11,3),500,new(2026,11,3,17,0,3,TimeSpan.Zero));
+                var bound=HistoricalSqlExecutor.PlanFirstWindow(Id(),before,planned);
+                var queried=new HistoricalSqlExecutor.PaymentSnapshot(18,2,started,finished,
+                    new List<SqlReader.Row>{
+                        new("2026-11-03",1,1,"100.00","0","100.00")
+                    },bound);
+                // Simulate unauthorized broadening of the original SQL upper
+                // date boundary after midnight. An unqueried day is not zero.
+                Reject("SEED_QUERY_WINDOW_MISMATCH",()=>
+                    HistoricalSqlExecutor.BuildSeed(Id(),before,
+                        queried with {Window=bound with {ToExclusive=new DateOnly(2026,11,5)}},
+                        after,BatchId,finishNow));
+                // Even a calendar-consistent new plan made AFTER midnight
+                // cannot replace the window used to bind the earlier SELECT.
+                var afterMidnight=HistoricalSqlExecutor.PlanFirstWindow(
+                    Id(),before,new(2026,11,3,17,0,2,TimeSpan.Zero));
+                Require(afterMidnight.ToExclusive==new DateOnly(2026,11,5));
+                Reject("SEED_QUERY_WINDOW_MISMATCH",()=>
+                    HistoricalSqlExecutor.BuildSeed(Id(),before,
+                        queried with {Window=afterMidnight},after,BatchId,finishNow));
+                // The original IDENT-006C contract still accepts the genuine
+                // one-day packet, making the negative test unambiguous.
+                byte[] actual=HistoricalSqlExecutor.BuildSeed(
+                    Id(),before,queried,after,BatchId,finishNow);
+                var validated=Batch.Read(actual,SyntheticSettings(actual),finishNow);
+                Require(validated.End==bound.ToExclusive);
             });
             Test("SOURCE_PRECISION_PRESERVED_LARGE_SUM_ALLOWED",()=>{
                 var big=new string('9',36)+".99";
