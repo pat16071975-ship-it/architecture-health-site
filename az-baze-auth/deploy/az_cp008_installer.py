@@ -119,6 +119,91 @@ def safe_read(root, relative):
     return raw
 
 
+def take_modes(manifest, root):
+    """Preserve exact initial POSIX file permissions for rollback."""
+    modes = {}
+    for item in manifest['runtime']:
+        name = item['path']
+        data = safe_read(root, name)
+        file = root.joinpath(*PurePosixPath(name).parts)
+        if data is None:
+            if file.exists():
+                raise Stop('STOP_FILE_IDENTITY')
+            modes[name] = None
+        else:
+            mode = stat.S_IMODE(file.stat().st_mode)
+            if mode & 0o7000:
+                raise Stop('STOP_UNSAFE_FILE_MODE')
+            modes[name] = mode
+    return modes
+
+
+def _is_digest(value, length):
+    return (type(value) is str and len(value) == length
+            and all(c in '0123456789abcdef' for c in value))
+
+
+def sealed_receipt(fields):
+    result = dict(fields)
+    result['receipt_sha256'] = sha256(encoded(fields))
+    return result
+
+
+def checked_receipt(path, fields, code):
+    """Digest AND semantic contract must match; never trust a marker's claim."""
+    try:
+        receipt = read_json(path)
+    except Stop:
+        raise Stop(code) from None
+    if (type(receipt) is not dict
+            or set(receipt) != set(fields) | {'receipt_sha256'}
+            or not _is_digest(receipt.get('receipt_sha256'), 64)):
+        raise Stop(code)
+    for key, value in fields.items():
+        if type(receipt[key]) is not type(value) or receipt[key] != value:
+            raise Stop(code)
+    if sha256(encoded(fields)) != receipt['receipt_sha256']:
+        raise Stop(code)
+    return receipt
+
+
+def pending_fields(plan):
+    return {'schema': 'AZCP008_SYNTHETIC_PENDING_V1',
+            'plan_sha256': plan['plan_sha256']}
+
+
+def applied_fields(plan, manifest):
+    return {'schema': 'AZCP008_SYNTHETIC_APPLIED_V1',
+            'plan_sha256': plan['plan_sha256'],
+            'targets': plan['targets'], 'count': len(manifest['runtime']),
+            'activation': 'NONE', 'private_db_writes': 'NONE',
+            'physical_site': 'NOT_LIVE'}
+
+
+def rollback_fields(plan, manifest):
+    return {'schema': 'AZCP008_SYNTHETIC_ROLLBACK_V1',
+            'plan_sha256': plan['plan_sha256'],
+            'restored': len(manifest['runtime']),
+            'private_db_writes': 'NONE', 'site_traffic': 'NONE'}
+
+
+def verify_state_markers(plan, manifest, state):
+    """Validate all present receipts before any state-based action or write."""
+    pending = state / 'pending.json'
+    applied = state / 'applied.json'
+    rolled = state / 'rolled_back.json'
+    if pending.exists() or pending.is_symlink():
+        checked_receipt(pending, pending_fields(plan),
+                        'STOP_PENDING_RECEIPT_TAMPERED')
+    if applied.exists() or applied.is_symlink():
+        checked_receipt(applied, applied_fields(plan, manifest),
+                        'STOP_APPLIED_RECEIPT_TAMPERED')
+    if rolled.exists() or rolled.is_symlink():
+        checked_receipt(rolled, rollback_fields(plan, manifest),
+                        'STOP_ROLLBACK_RECEIPT_TAMPERED')
+    return pending.exists(), applied.exists(), rolled.exists()
+
+
 def verify_source(manifest, source_root):
     if not source_root.is_dir():
         raise Stop('STOP_SOURCE_ROOT')
@@ -137,8 +222,10 @@ def read_json(path):
         raise Stop('STOP_STATE_MISSING_OR_INVALID') from None
 
 
-def atomic_write(path, data):
+def atomic_write(path, data, *, mode=0o600):
     check_no_symlink(path)
+    if type(mode) is not int or not 0 <= mode <= 0o777:
+        raise Stop('STOP_UNSAFE_FILE_MODE')
     if not path.parent.is_dir():
         raise Stop('STOP_STATE_PARENT')
     temp = path.with_name(path.name + '.azcp008-new')
@@ -150,6 +237,7 @@ def atomic_write(path, data):
             out.write(data)
             out.flush()
             os.fsync(out.fileno())
+        os.chmod(temp, mode)
         os.replace(temp, path)
     finally:
         if temp.exists():
@@ -197,35 +285,67 @@ def check_lab_manifest(manifest, lab):
 def preflight(manifest, lab, source, target, state):
     verify_source(manifest, source)
     current = take_baseline(manifest, target)
-    if (state / 'pending.json').exists():
-        raise Stop('STOP_INCOMPLETE_APPLY_REQUIRES_ROLLBACK')
-    if (state / 'applied.json').exists():
-        raise Stop('STOP_ALREADY_APPLIED')
+    if any((state / n).exists() or (state / n).is_symlink()
+           for n in ('pending.json', 'applied.json', 'rolled_back.json')):
+        plan = get_plan(manifest, lab, state)
+        pending, applied, rolled = verify_state_markers(plan, manifest, state)
+        if pending:
+            raise Stop('STOP_INCOMPLETE_APPLY_REQUIRES_ROLLBACK')
+        if applied:
+            raise Stop('STOP_ALREADY_APPLIED')
+        if rolled:
+            raise Stop('STOP_ALREADY_ROLLED_BACK')
     return current
 
 
 def get_plan(manifest, lab, state):
     plan = read_json(state / 'plan.json')
-    check = plan.copy()
-    proof = check.pop('plan_sha256', None)
-    if sha256(encoded(check)) != proof:
+    keys = {'schema', 'source_head', 'source_tree', 'manifest_sha256',
+            'baseline', 'baseline_modes', 'targets', 'plan_sha256'}
+    if type(plan) is not dict or set(plan) != keys:
         raise Stop('STOP_PLAN_TAMPERED')
-    if plan.get('manifest_sha256') != check_lab_manifest(manifest, lab):
+    check = plan.copy()
+    proof = check.pop('plan_sha256')
+    if not _is_digest(proof, 64) or sha256(encoded(check)) != proof:
+        raise Stop('STOP_PLAN_TAMPERED')
+    if plan['schema'] != 'AZCP008_SYNTHETIC_PLAN_V1':
+        raise Stop('STOP_PLAN_TAMPERED')
+    if plan['manifest_sha256'] != check_lab_manifest(manifest, lab):
         raise Stop('STOP_MANIFEST_CHANGED')
-    if plan.get('source_head') != manifest['source_head'] or plan.get('source_tree') != manifest['source_tree']:
+    if (plan['source_head'] != manifest['source_head']
+            or plan['source_tree'] != manifest['source_tree']):
         raise Stop('STOP_SOURCE_COMMIT_DRIFT')
-    if set(plan.get('baseline', {})) != {item['path'] for item in manifest['runtime']}:
+    paths = {item['path'] for item in manifest['runtime']}
+    if (type(plan['baseline']) is not dict
+            or type(plan['baseline_modes']) is not dict
+            or type(plan['targets']) is not dict
+            or set(plan['baseline']) != paths
+            or set(plan['baseline_modes']) != paths
+            or set(plan['targets']) != paths):
         raise Stop('STOP_PLAN_SCOPE')
+    expected = {item['path']: item['blob'] for item in manifest['runtime']}
+    if plan['targets'] != expected:
+        raise Stop('STOP_PLAN_TAMPERED')
+    for path in paths:
+        b = plan['baseline'][path]
+        m = plan['baseline_modes'][path]
+        if (b is not None and not _is_digest(b, 40)):
+            raise Stop('STOP_PLAN_TAMPERED')
+        if b is None and m is not None:
+            raise Stop('STOP_PLAN_TAMPERED')
+        if b is not None and (type(m) is not int or not 0 <= m <= 0o777):
+            raise Stop('STOP_PLAN_TAMPERED')
     return plan
 
 
 def make_plan(manifest, lab, source, target, state):
     baseline = preflight(manifest, lab, source, target, state)
+    modes = take_modes(manifest, target)
     if (state / 'plan.json').exists():
         raise Stop('STOP_PLAN_EXISTS')
     d = {'schema': 'AZCP008_SYNTHETIC_PLAN_V1',
          'source_head': manifest['source_head'], 'source_tree': manifest['source_tree'],
-         'manifest_sha256': check_lab_manifest(manifest, lab), 'baseline': baseline,
+         'manifest_sha256': check_lab_manifest(manifest, lab), 'baseline': baseline, 'baseline_modes': modes,
          'targets': {item['path']: item['blob'] for item in manifest['runtime']}}
     d['plan_sha256'] = sha256(encoded(d))
     atomic_write(state / 'plan.json', encoded(d))
@@ -233,8 +353,29 @@ def make_plan(manifest, lab, source, target, state):
 
 
 def verify_baseline(plan, manifest, target):
-    if take_baseline(manifest, target) != plan['baseline']:
+    if (take_baseline(manifest, target) != plan['baseline']
+            or take_modes(manifest, target) != plan['baseline_modes']):
         raise Stop('STOP_TARGET_CHANGED_SINCE_PLAN')
+
+
+def read_backup_bytes(path, expected_blob):
+    """Read verified private backup data before a single rollback write."""
+    check_no_symlink(path)
+    try:
+        before = path.stat()
+        if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+                or before.st_size > MAX_FILE_SIZE
+                or stat.S_IMODE(before.st_mode) != 0o600):
+            raise Stop('STOP_BACKUP_TAMPERED')
+        raw = path.read_bytes()
+        after = path.stat()
+    except OSError:
+        raise Stop('STOP_BACKUP_TAMPERED') from None
+    if ((before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)
+            != (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns)
+            or blob(raw) != expected_blob):
+        raise Stop('STOP_BACKUP_TAMPERED')
+    return raw
 
 
 def backup_files(plan, manifest, target, state):
@@ -252,19 +393,19 @@ def backup_files(plan, manifest, target, state):
             with path.open('xb') as f:
                 f.write(data)
             path.chmod(0o600)
-            if blob(path.read_bytes()) != plan['baseline'][name]:
-                raise Stop('STOP_BACKUP_CHECKSUM')
+            read_backup_bytes(path, plan['baseline'][name])
     return backup
 
 
 def apply(manifest, lab, source, target, state, *, fault_after=None):
     plan = get_plan(manifest, lab, state)
-    if (state / 'applied.json').exists() or (state / 'pending.json').exists():
+    pending, applied, rolled = verify_state_markers(plan, manifest, state)
+    if pending or applied or rolled:
         raise Stop('STOP_ALREADY_APPLIED_OR_PENDING')
     verify_source(manifest, source)
     verify_baseline(plan, manifest, target)
     backup_files(plan, manifest, target, state)
-    atomic_write(state / 'pending.json', encoded({'plan_sha256': plan['plan_sha256']}))
+    atomic_write(state / 'pending.json', encoded(sealed_receipt(pending_fields(plan))))
     count = 0
     for item in manifest['runtime']:
         name = item['path']
@@ -279,13 +420,10 @@ def apply(manifest, lab, source, target, state, *, fault_after=None):
         if fault_after is not None and count == fault_after:
             raise Stop('STOP_SYNTHETIC_INTERRUPTION')
     actual = take_baseline(manifest, target)
-    if actual != plan['targets']:
+    if (actual != plan['targets']
+            or any(mode != 0o600 for mode in take_modes(manifest, target).values())):
         raise Stop('STOP_APPLY_VERIFY')
-    receipt = {'schema': 'AZCP008_SYNTHETIC_APPLIED_V1',
-               'plan_sha256': plan['plan_sha256'], 'targets': actual,
-               'count': count, 'activation': 'NONE',
-               'private_db_writes': 'NONE', 'physical_site': 'NOT_LIVE'}
-    receipt['receipt_sha256'] = sha256(encoded(receipt))
+    receipt = sealed_receipt(applied_fields(plan, manifest))
     atomic_write(state / 'applied.json', encoded(receipt))
     (state / 'pending.json').unlink()
     return receipt
@@ -293,42 +431,52 @@ def apply(manifest, lab, source, target, state, *, fault_after=None):
 
 def verify(manifest, lab, source, target, state):
     plan = get_plan(manifest, lab, state)
-    receipt = read_json(state / 'applied.json')
-    proof = receipt.get('receipt_sha256')
-    raw = {k: v for k, v in receipt.items() if k != 'receipt_sha256'}
-    if (sha256(encoded(raw)) != proof or receipt.get('plan_sha256') != plan['plan_sha256']
-            or (state / 'pending.json').exists()):
-        raise Stop('STOP_RECEIPT_TAMPERED')
+    pending, applied, rolled = verify_state_markers(plan, manifest, state)
+    if rolled:
+        raise Stop('STOP_ALREADY_ROLLED_BACK')
+    if pending:
+        raise Stop('STOP_INCOMPLETE_APPLY_REQUIRES_ROLLBACK')
+    if not applied:
+        raise Stop('STOP_NO_APPLIED_RECEIPT')
+    receipt = checked_receipt(
+        state / 'applied.json', applied_fields(plan, manifest),
+        'STOP_APPLIED_RECEIPT_TAMPERED')
     verify_source(manifest, source)
-    if take_baseline(manifest, target) != plan['targets']:
+    if (take_baseline(manifest, target) != plan['targets']
+            or any(mode != 0o600 for mode in take_modes(manifest, target).values())):
         raise Stop('STOP_INSTALLED_BLOB_DRIFT')
     return receipt
 
 
 def rollback(manifest, lab, source, target, state):
     plan = get_plan(manifest, lab, state)
-    if (state / 'rolled_back.json').exists():
+    pending, applied, rolled = verify_state_markers(plan, manifest, state)
+    if rolled:
         raise Stop('STOP_ALREADY_ROLLED_BACK')
-    if not ((state / 'pending.json').exists() or (state / 'applied.json').exists()):
+    if not (pending or applied):
         raise Stop('STOP_NO_APPLY_STATE')
     backup = state / 'backup'
-    if not backup.is_dir():
+    check_no_symlink(backup)
+    if not backup.is_dir() or stat.S_IMODE(backup.stat().st_mode) & 0o077:
         raise Stop('STOP_BACKUP_MISSING')
     # Check EVERY target and backup before any rollback write: never overwrite
     # an unrecognized new file / another operator's concurrent changes.
     current = take_baseline(manifest, target)
+    current_modes = take_modes(manifest, target)
+    backup_bytes = {}
     for item in manifest['runtime']:
         name = item['path']
-        if current[name] not in {plan['baseline'][name], plan['targets'][name]}:
+        allowed = {(plan['baseline'][name], plan['baseline_modes'][name]),
+                   (plan['targets'][name], 0o600)}
+        if (current[name], current_modes[name]) not in allowed:
             raise Stop('STOP_FOREIGN_TARGET_CHANGE')
         path = backup.joinpath(*PurePosixPath(name).parts)
         check_no_symlink(path)
         if plan['baseline'][name] is None:
-            if path.exists():
+            if path.exists() or path.is_symlink():
                 raise Stop('STOP_UNEXPECTED_BACKUP')
         else:
-            if not path.is_file() or blob(path.read_bytes()) != plan['baseline'][name]:
-                raise Stop('STOP_BACKUP_TAMPERED')
+            backup_bytes[name] = read_backup_bytes(path, plan['baseline'][name])
     for item in manifest['runtime']:
         name = item['path']
         path = target.joinpath(*PurePosixPath(name).parts)
@@ -336,14 +484,12 @@ def rollback(manifest, lab, source, target, state):
             if path.exists():
                 path.unlink()
         else:
-            old = backup.joinpath(*PurePosixPath(name).parts).read_bytes()
-            atomic_write(path, old)
-    if take_baseline(manifest, target) != plan['baseline']:
+            old = backup_bytes[name]
+            atomic_write(path, old, mode=plan['baseline_modes'][name])
+    if (take_baseline(manifest, target) != plan['baseline']
+            or take_modes(manifest, target) != plan['baseline_modes']):
         raise Stop('STOP_ROLLBACK_VERIFY')
-    receipt = {'schema': 'AZCP008_SYNTHETIC_ROLLBACK_V1',
-               'plan_sha256': plan['plan_sha256'], 'restored': len(manifest['runtime']),
-               'private_db_writes': 'NONE', 'site_traffic': 'NONE'}
-    receipt['receipt_sha256'] = sha256(encoded(receipt))
+    receipt = sealed_receipt(rollback_fields(plan, manifest))
     atomic_write(state / 'rolled_back.json', encoded(receipt))
     if (state / 'pending.json').exists():
         (state / 'pending.json').unlink()

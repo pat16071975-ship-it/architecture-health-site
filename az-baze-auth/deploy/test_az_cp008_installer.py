@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -42,7 +43,9 @@ class SyntheticInstallerTests(unittest.TestCase):
             file.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
             file.write_bytes(data)
         for path, data in self.legacy.items():
-            (self.target / path).write_bytes(data)
+            file = self.target / path
+            file.write_bytes(data)
+            file.chmod(0o644 if path == 'app.py' else 0o640)
         (self.target / 'neighbor.txt').write_text('UNRELATED BIZ DATA; MUST STAY', encoding='utf-8')
         (self.lab / 'auth.db').write_bytes(b'SYNTHETIC AUTH IMMUTABLE')
         (self.lab / 'private.db').write_bytes(b'SYNTHETIC CLINICAL DB IMMUTABLE')
@@ -78,6 +81,16 @@ class SyntheticInstallerTests(unittest.TestCase):
                          'UNRELATED BIZ DATA; MUST STAY')
         self.assertEqual((self.lab / 'auth.db').read_bytes(), b'SYNTHETIC AUTH IMMUTABLE')
         self.assertEqual((self.lab / 'private.db').read_bytes(), b'SYNTHETIC CLINICAL DB IMMUTABLE')
+
+    def target_modes(self):
+        return {name: (stat.S_IMODE((self.target / name).stat().st_mode)
+                       if (self.target / name).exists() else None)
+                for name in self.new}
+
+    def target_bytes(self):
+        return {name: ((self.target / name).read_bytes()
+                       if (self.target / name).exists() else None)
+                for name in self.new}
 
     def test_preflight_is_fully_read_only(self):
         before = sorted((str(p.relative_to(self.lab)), p.read_bytes())
@@ -266,6 +279,196 @@ class SyntheticInstallerTests(unittest.TestCase):
             self.call('verify')
             self.call('rollback')
         self.assert_no_touch_outside()
+
+    def test_rollback_restores_original_distinct_permission_bits(self):
+        self.assertEqual(self.target_modes(), {
+            'app.py': 0o644, 'server.py': 0o640,
+            'clinical_presentations/secure_web.py': None,
+        })
+        plan = self.call('plan')
+        self.assertEqual(plan['baseline_modes'], self.target_modes())
+        self.call('apply')
+        self.assertEqual(set(self.target_modes().values()), {0o600})
+        self.call('verify')
+        self.call('rollback')
+        self.assertEqual(self.target_modes(), plan['baseline_modes'])
+        self.assertEqual(self.target_bytes(), {
+            'app.py': self.legacy['app.py'], 'server.py': self.legacy['server.py'],
+            'clinical_presentations/secure_web.py': None,
+        })
+        self.assert_no_touch_outside()
+
+    def test_interrupted_rollback_restores_original_modes_and_data(self):
+        original_modes = self.target_modes()
+        self.call('plan')
+        with self.assertRaisesRegex(install.Stop, 'SYNTHETIC_INTERRUPTION'):
+            self.call('apply', fault_after=2)
+        self.call('rollback')
+        self.assertEqual(self.target_modes(), original_modes)
+        self.assertEqual(self.target_bytes()['app.py'], self.legacy['app.py'])
+        self.assertEqual(self.target_bytes()['server.py'], self.legacy['server.py'])
+        self.assert_no_touch_outside()
+
+    def test_applied_receipt_semantics_rehashed_are_refused_without_writes(self):
+        self.call('plan')
+        self.call('apply')
+        receipt_file = self.state / 'applied.json'
+        original = receipt_file.read_bytes()
+        untouched = self.target_bytes(), self.target_modes()
+        mutations = (
+            ('schema', 'INVALID_SCHEMA'),
+            ('count', 999),
+            ('count', True),
+            ('activation', 'PRODUCTION'),
+            ('private_db_writes', 'YES'),
+            ('physical_site', 'LIVE'),
+            ('plan_sha256', 'f' * 64),
+            ('targets', {'app.py': '0' * 40}),
+            ('unknown_field', True),
+        )
+        for field, value in mutations:
+            with self.subTest(field=field, value=str(value)[:20]):
+                changed = json.loads(original)
+                changed[field] = value
+                unsigned = {k: v for k, v in changed.items()
+                            if k != 'receipt_sha256'}
+                changed['receipt_sha256'] = install.sha256(install.encoded(unsigned))
+                receipt_file.write_bytes(install.encoded(changed))
+                with self.assertRaisesRegex(install.Stop, 'APPLIED_RECEIPT_TAMPERED'):
+                    self.call('verify')
+                with self.assertRaisesRegex(install.Stop, 'APPLIED_RECEIPT_TAMPERED'):
+                    self.call('rollback')
+                self.assertEqual((self.target_bytes(), self.target_modes()), untouched)
+                self.assertFalse((self.state / 'rolled_back.json').exists())
+                receipt_file.write_bytes(original)
+        self.call('verify')
+        self.call('rollback')
+        self.assert_no_touch_outside()
+
+    def test_pending_marker_corruption_and_rehashed_semantics_stop_rollback(self):
+        self.call('plan')
+        with self.assertRaisesRegex(install.Stop, 'SYNTHETIC_INTERRUPTION'):
+            self.call('apply', fault_after=2)
+        pending = self.state / 'pending.json'
+        original = pending.read_bytes()
+        untouched = self.target_bytes(), self.target_modes()
+        pending.write_bytes(b'{this-is-not-json')
+        with self.assertRaisesRegex(install.Stop, 'PENDING_RECEIPT_TAMPERED'):
+            self.call('rollback')
+        self.assertEqual((self.target_bytes(), self.target_modes()), untouched)
+        changed = json.loads(original)
+        changed['plan_sha256'] = '0' * 64
+        changed['receipt_sha256'] = install.sha256(install.encoded({
+            k: v for k, v in changed.items() if k != 'receipt_sha256',
+        }))
+        pending.write_bytes(install.encoded(changed))
+        with self.assertRaisesRegex(install.Stop, 'PENDING_RECEIPT_TAMPERED'):
+            self.call('rollback')
+        self.assertEqual((self.target_bytes(), self.target_modes()), untouched)
+        pending.write_bytes(original)
+        self.call('rollback')
+        self.assertEqual(self.target_modes()['app.py'], 0o644)
+        self.assertEqual(self.target_modes()['server.py'], 0o640)
+        self.assert_no_touch_outside()
+
+    def test_rolled_back_receipt_rehashed_tamper_never_means_complete(self):
+        self.call('plan')
+        self.call('apply')
+        self.call('rollback')
+        path = self.state / 'rolled_back.json'
+        original = path.read_bytes()
+        untouched = self.target_bytes(), self.target_modes()
+        changed = json.loads(original)
+        changed['restored'] = 1
+        changed['receipt_sha256'] = install.sha256(install.encoded({
+            k: v for k, v in changed.items() if k != 'receipt_sha256',
+        }))
+        path.write_bytes(install.encoded(changed))
+        with self.assertRaisesRegex(install.Stop, 'ROLLBACK_RECEIPT_TAMPERED'):
+            self.call('rollback')
+        self.assertEqual((self.target_bytes(), self.target_modes()), untouched)
+        path.write_bytes(original)
+        with self.assertRaisesRegex(install.Stop, 'ALREADY_ROLLED_BACK'):
+            self.call('rollback')
+        self.assert_no_touch_outside()
+
+    def test_plan_rehashed_content_and_mode_tamper_refused_before_backup(self):
+        original_modes = self.target_modes()
+        self.call('plan')
+        path = self.state / 'plan.json'
+        original = path.read_bytes()
+        for field, value in (
+            ('schema', 'BAD_SCHEMA'),
+            ('targets', {'app.py': '0' * 40}),
+            ('baseline_modes', {'app.py': False}),
+            ('extra_field', True),
+        ):
+            with self.subTest(field=field):
+                changed = json.loads(original)
+                if field in ('targets', 'baseline_modes'):
+                    changed[field].update(value)
+                else:
+                    changed[field] = value
+                changed['plan_sha256'] = install.sha256(install.encoded({
+                    k: v for k, v in changed.items() if k != 'plan_sha256',
+                }))
+                path.write_bytes(install.encoded(changed))
+                with self.assertRaisesRegex(install.Stop, 'PLAN_TAMPERED'):
+                    self.call('apply')
+                self.assertFalse((self.state / 'backup').exists())
+                self.assertEqual(self.target_modes(), original_modes)
+                path.write_bytes(original)
+        self.call('apply')
+        self.call('rollback')
+        self.assert_no_touch_outside()
+
+    def test_rollback_rejects_foreign_mode_change_without_any_write(self):
+        self.call('plan')
+        self.call('apply')
+        app = self.target / 'app.py'
+        app.chmod(0o644)
+        untouched = self.target_bytes(), self.target_modes()
+        with self.assertRaisesRegex(install.Stop, 'FOREIGN_TARGET_CHANGE'):
+            self.call('rollback')
+        self.assertEqual((self.target_bytes(), self.target_modes()), untouched)
+        self.assertFalse((self.state / 'rolled_back.json').exists())
+        app.chmod(0o600)
+        self.call('rollback')
+        self.assertEqual(self.target_modes()['app.py'], 0o644)
+        self.assert_no_touch_outside()
+
+    def test_backup_mode_and_hardlink_tamper_refused_before_any_restore(self):
+        self.call('plan')
+        self.call('apply')
+        backup = self.state / 'backup/app.py'
+        untouched = self.target_bytes(), self.target_modes()
+        backup.chmod(0o644)
+        with self.assertRaisesRegex(install.Stop, 'BACKUP_TAMPERED'):
+            self.call('rollback')
+        self.assertEqual((self.target_bytes(), self.target_modes()), untouched)
+        backup.chmod(0o600)
+        linked = self.lab / 'synthetic-linked-backup'
+        os.link(backup, linked)
+        with self.assertRaisesRegex(install.Stop, 'BACKUP_TAMPERED'):
+            self.call('rollback')
+        self.assertEqual((self.target_bytes(), self.target_modes()), untouched)
+        linked.unlink()
+        self.call('rollback')
+        self.assert_no_touch_outside()
+
+    def test_valid_pending_and_applied_receipts_survive_interruption_window(self):
+        plan = self.call('plan')
+        self.call('apply')
+        pending = install.sealed_receipt(install.pending_fields(plan))
+        (self.state / 'pending.json').write_bytes(install.encoded(pending))
+        with self.assertRaisesRegex(install.Stop, 'INCOMPLETE_APPLY'):
+            self.call('verify')
+        self.call('rollback')
+        self.assertFalse((self.state / 'pending.json').exists())
+        self.assertEqual(self.target_modes()['app.py'], 0o644)
+        self.assert_no_touch_outside()
+
+
 
 
 if __name__ == '__main__':
