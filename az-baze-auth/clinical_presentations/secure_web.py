@@ -231,7 +231,7 @@ def make_secure_blueprint(*, trusted_principal, open_private_case_db,
             capabilities=caps, versions=saved, slots=_load_protocol(),
             csrf_token=csrf_token(), case_access_enabled=True,
             case_employees=staff, case_grants=grants,
-            can_create=can_create(),
+            can_create=can_create(), full_editor_enabled=True,
         ), 200, {"Cache-Control": "no-store, private"}
 
     @bp.route("/cases", methods=["POST"])
