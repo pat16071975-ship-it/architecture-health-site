@@ -245,8 +245,7 @@ internal static class HistoricalSqlExecutor
         // Do NOT recompute source-local 'today' at seed serialization time.
         // Recomputing after midnight would silently append an SQL-unread day
         // as a fabricated zero. Recheck the frozen query window instead.
-        var window=result.Window;
-        Guard.Require(window is not null,"SEED_QUERY_WINDOW_MISMATCH");
+        var window=result.Window ?? throw new Blocked("SEED_QUERY_WINDOW_MISMATCH");
         var expected=PlanFirstWindow(identity,before,window.PlannedAt);
         Guard.Require(window.From==expected.From &&
             window.ToExclusive==expected.ToExclusive &&
