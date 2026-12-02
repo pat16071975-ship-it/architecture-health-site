@@ -50,3 +50,12 @@ jobs:
           name: az-cp005-offline-workbench-source-only
           path: az-baze-auth/clinical_presentations/_workbench_dist/**
           if-no-files-found: error
+      - name: Visual review of actual protected renderer (synthetic only)
+        working-directory: az-baze-auth
+        run: python -B -m clinical_presentations.synthetic_product_review --output _product_review
+      - name: Upload actual renderer visual review (not a release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: az-cp010-protected-render-visual-review
+          path: az-baze-auth/_product_review/**
+          if-no-files-found: error

@@ -222,7 +222,7 @@ class Protected30EditorTests(unittest.TestCase):
                              "cp30_p_02_01")
         after = self.private_snapshot()
         self.assertEqual(after[1][:2], old[1][:2])  # originals and stored versions immutable
-        self.assertEqual([row[2] for row in after[1][2][-2:]],
+        self.assertEqual([row[3] for row in after[1][2][-2:]],
                          ["stage30.preview.read", "stage30.export.download"])
         self.assertEqual(len(after[1][2]), len(old[1][2]) + 2)
         self.assertEqual(self.client.get(page + "/stage-preview",

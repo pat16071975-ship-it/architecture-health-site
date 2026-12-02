@@ -49,13 +49,13 @@
       "path": "clinical_presentations/engine.py"
     },
     {
-      "blob": "1b5c2ad14f0f758faac91196604b3a093534fd67",
-      "bytes": 14150,
+      "blob": "608db2b653093a0fd358ef526705bd5617e96ff7",
+      "bytes": 17234,
       "path": "clinical_presentations/full_routes.py"
     },
     {
-      "blob": "737aef4f63460eb956f3d7c2c94ffafc8239db2c",
-      "bytes": 14590,
+      "blob": "d6e879f6b379a92d8897fe3af8cdea5d7bd0778f",
+      "bytes": 20424,
       "path": "clinical_presentations/protected_30slide.py"
     },
     {
@@ -104,8 +104,8 @@
       "path": "templates/clinical_presentations_form.html"
     },
     {
-      "blob": "965d63b4624fb6da27f3d8532d07a573d7d16a1b",
-      "bytes": 12348,
+      "blob": "7c5959dd21b58793b9d0fd165a5bc40a5b43a41c",
+      "bytes": 14314,
       "path": "templates/clinical_presentations_full_editor.html"
     },
     {
@@ -120,7 +120,7 @@
     }
   ],
   "schema": "AZCP008_SOURCE_MANIFEST_V1",
-  "source_head": "d628f2db36f33bb21814219501896aea1621546b",
-  "source_tree": "def0c82d70168b3c0e096adc7d5cc5fdcbc11113",
+  "source_head": "012cf07e70a00cc84b1cf275451de84220cb9c8c",
+  "source_tree": "308a74246c2a53de0a6bcc694a0b4f1126ddec9d",
   "status": "SOURCE_ONLY_NOT_DEPLOY_AUTHORIZED"
 }
