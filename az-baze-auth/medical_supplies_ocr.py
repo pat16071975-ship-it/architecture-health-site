@@ -1102,6 +1102,8 @@ def document(conn,doc_id,raw=False):
 def store(conn,doc_id,version,sha,mutate,actor,action,details,archive_page=None,skip_noop=False):
     conn.execute("BEGIN IMMEDIATE")
     try:
+        from medical_supplies_receipts import require_open
+        require_open(conn,doc_id)
         row,fields,state=document(conn,doc_id,raw=archive_page is not None)
         if row["version"]!=version or row["sha256"]!=sha:
             raise inbox.Conflict("Карточка изменилась. Обновите страницу.")
@@ -1426,12 +1428,16 @@ def _ocr_feedback_error(message,status,back):
 
 
 def register(app,db,permission_required,require_csrf,csrf_token,can_manage):
+    import medical_supplies_receipts as receipts
     base="/accounting/medical-supplies/incoming/<int:doc_id>/ocr"
     @app.get(base)
     @permission_required("accounting")
     def medical_supplies_ocr_page(doc_id):
         try:
             row,_,state=document(db(),doc_id)
+            archived=receipts.record(db(),doc_id)
+            receipt_ready=(not archived and receipts.ready(db()) and row["status"]=="reviewed"
+                and receipts.checked_pages(row["fields_json"]) is not None)
             page=integer(request.args.get("p") or "1",1,MAX_PAGES)
             if "p" not in request.args:
                 # A covering agreement may precede the goods. Open the first
@@ -1496,7 +1502,8 @@ def register(app,db,permission_required,require_csrf,csrf_token,can_manage):
                 automatic_missing=automatic_missing,
                 can_apply_automatic=automatic_available and draft is not None and not automatic_reason,
                 automatic_unavailable_reason=automatic_reason,automatic_token=automatic_choice,
-                items=items,folders=folders,types=inbox.TYPES,csrf=csrf_token(),can_manage=can_manage(),
+                items=items,folders=folders,types=inbox.TYPES,csrf=csrf_token(),can_manage=can_manage() and not archived,
+                 receipt_ready=receipt_ready,archived=archived,
                 saved=request.args.get("saved")=="1",applied=request.args.get("applied")=="1",
                 noop=request.args.get("noop")=="1"))
             response.headers["Cache-Control"]="private, no-store"
@@ -1516,6 +1523,7 @@ def register(app,db,permission_required,require_csrf,csrf_token,can_manage):
             page=integer(request.form.get("page"),1,MAX_PAGES)
             version=integer(request.form.get("version"))
             conn=db()
+            receipts.require_open(conn,doc_id)
             row,_,state=document(conn,doc_id,raw=True)
             if version!=row["version"]:
                 raise inbox.Conflict("Карточка изменилась. Обновите страницу.")
@@ -1603,6 +1611,7 @@ def register(app,db,permission_required,require_csrf,csrf_token,can_manage):
         require_csrf()
         try:
             conn=db()
+            receipts.require_open(conn,doc_id)
             row,_,state=document(conn,doc_id,raw=True)
             try:
                 page=integer(request.form.get("page"),1,MAX_PAGES)
@@ -1699,6 +1708,7 @@ def register(app,db,permission_required,require_csrf,csrf_token,can_manage):
         require_csrf()
         try:
             conn=db()
+            receipts.require_open(conn,doc_id)
             row,_,state=document(conn,doc_id)
             version=integer(request.form.get("version"))
             if version!=row["version"]:

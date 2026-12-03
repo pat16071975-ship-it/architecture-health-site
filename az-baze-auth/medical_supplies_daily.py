@@ -297,6 +297,8 @@ def snapshot(conn, period, until=None):
     try:
         items = [dict(r) for r in conn.execute('SELECT i.id,i.name,i.unit,i.pack_qty,i.pack_price,i.min_stock,i.excluded,d.* FROM med_supply_items i JOIN med_supply_daily_items d ON d.item_id=i.id ORDER BY i.id')]
         moves = [dict(r) for r in conn.execute('SELECT * FROM med_supply_days WHERE day<=? ORDER BY item_id,day', (end.isoformat(),))]
+        from medical_supplies_receipts import merge_daily_moves
+        moves = merge_daily_moves(conn,moves,end.isoformat())
     finally:
         if own:
             conn.rollback()
@@ -308,7 +310,7 @@ def snapshot(conn, period, until=None):
         moves_for_item = by_item.get(item['item_id'], [])
         r = calculate(item, moves_for_item, start, end)
         expected = max((end-date.fromisoformat(item['opening_date'])).days, 0)
-        known = sum(bool(m['in_known'] and m['out_known']) for m in moves_for_item)
+        known = sum(bool(m.get('manual_in_known',m['in_known']) and m['out_known']) for m in moves_for_item)
         r['missing_days'] = expected-known
         r['complete'] = r['anchor_visible'] and known == expected
         rows.append(r)

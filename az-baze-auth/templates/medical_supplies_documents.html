@@ -43,17 +43,23 @@
   <a class="btn" href="{{ url_for('medical_supplies',tab='catalog') }}">Справочник</a>
   <a class="btn" href="{{ url_for('medical_supplies',tab='history') }}">История изменений</a>
   <a class="btn primary" aria-current="page" href="{{ url_for('medical_supplies_inbox') }}">Входящие документы</a>
+<a class="btn" data-medical-guide href="{{ url_for('medical_supplies_guide') }}" title="Инструкция Word (.docx)">Скачать инструкцию</a>
 </nav>
 {% if setup_pending %}
 <div class="card"><p>Хранилище входящих документов пока не установлено. Дождитесь контролируемой установки.</p></div>
 {% else %}
-<p class="inbox-disclaimer">Единое место для УПД, накладных, счетов, актов, чеков и других документов. Оригинал сохраняется без изменений. Документы сначала попадают <strong>«На разбор»</strong> — никаких автоматических приходов, расходов и бухгалтерских проводок.</p>
+<p class="inbox-disclaimer">Загрузите документ → проверьте разбор → оформите приход → документ перейдёт в архив. Оригинал сохраняется без изменений. Сохранение разбора само по себе не создаёт приход.</p>
+<nav class="inbox-nav" aria-label="Состояние документов">
+{% for key,label in [('queue','На разбор'),('ready','Разобранные — к учёту'),('archive','Архив')] %}
+  <a class="btn {{ 'primary' if stage==key else '' }}" {% if stage==key %}aria-current="page"{% endif %} href="{{ url_for('medical_supplies_inbox',stage=key) }}">{{ label }} · {{ stage_counts[key] }}</a>
+{% endfor %}
+</nav>
 {% if error %}<p class="inbox-error" role="alert">{{ error }} Неподтверждённые изменения не сохранены.</p>{% endif %}
 {% if uploaded %}<p class="inbox-alert" role="status">Документ загружен, оригинал сохранён. Статус: «На разбор».</p>{% endif %}
 {% if duplicate %}<p class="inbox-alert" role="status">Такой файл уже есть. Повторная копия не создана, открыта существующая карточка.</p>{% endif %}
 {% if updated %}<p class="inbox-alert" role="status">Карточка обновлена. Оригинал документа не изменён.</p>{% endif %}
-<div class="inbox-grid">
-  <section class="card inbox-card" aria-labelledby="inbox-upload-heading">
+<div class="inbox-grid"{% if stage!='queue' %} style="grid-template-columns:1fr"{% endif %}>
+  {% if stage=='queue' %}<section class="card inbox-card" aria-labelledby="inbox-upload-heading">
     <h3 id="inbox-upload-heading">Загрузить документ</h3>
     {% if can_manage %}
     <form action="{{ url_for('medical_supplies_inbox_upload') }}" method="post" enctype="multipart/form-data" data-az-upload-form>
@@ -77,10 +83,10 @@
     {% else %}
     <p class="inbox-info">Доступен просмотр документов. Для загрузки и разбора нужно право «Медрасходка — входящие документы» или общее право редактирования медрасходки.</p>
     {% endif %}
-  </section>
+  </section>{% endif %}
   <section class="card inbox-card" aria-labelledby="inbox-list-heading">
-    <h3 id="inbox-list-heading">На разбор и архив документов · {{ count }}</h3>
-    <form class="inbox-tools" method="get" action="{{ url_for('medical_supplies_inbox') }}">
+    <h3 id="inbox-list-heading">{{ {'queue':'На разбор','ready':'Разобранные — к учёту','archive':'Архив'}[stage] }} · {{ count }}</h3>
+    <form class="inbox-tools" method="get" action="{{ url_for('medical_supplies_inbox') }}"><input type="hidden" name="stage" value="{{ stage }}">
       <label>Поиск<input type="search" name="q" value="{{ q }}" maxlength="160" placeholder="Поставщик, номер, файл"></label>
       <label>Статус<select name="status"><option value="">Все статусы</option>{% for key,label in statuses %}<option value="{{ key }}" {{ 'selected' if filter_status==key else '' }}>{{ label }}</option>{% endfor %}</select></label>
       <label>Тип<select name="type"><option value="">Все типы</option>{% for key,label in types %}<option value="{{ key }}" {{ 'selected' if filter_type==key else '' }}>{{ label }}</option>{% endfor %}</select></label>
@@ -92,14 +98,21 @@
         <tbody>
         {% for item in documents %}
         <tr class="{{ 'inbox-current' if selected and selected.id==item.id else '' }}">
-          <td><a href="{{ url_for('medical_supplies_inbox', id=item.id, q=q, status=filter_status, type=filter_type) }}">{{ item.original_name }}</a>
+          <td><a href="{{ url_for('medical_supplies_inbox', id=item.id, stage=stage, q=q, status=filter_status, type=filter_type) }}">{{ item.original_name }}</a>
             <div class="inbox-meta">№ {{ item.id }} · {{ (item.size_bytes/1024)|round(1) }} КБ · загружено {{ item.uploaded_at[:10] }}</div>
           </td>
           <td>{{ item.counterparty or 'Не указано' }}<div class="inbox-meta">{{ item.document_number or 'Без номера' }} · {{ item.document_date or 'Дата не указана' }}</div></td>
-          <td><span class="inbox-status {{ item.status }}">{% for key,label in statuses %}{% if key == item.status %}{{ label }}{% endif %}{% endfor %}</span>
+          <td><span class="inbox-status {{ 'reviewed' if item.workflow in ('ready','archive') else item.status }}">{{ 'В архиве' if item.workflow=='archive' else ('К учёту' if item.workflow=='ready' else ('Нужно проверить разбор' if item.status=='reviewed' else ('В работе' if item.status=='review' else 'На разбор'))) }}</span>
             <div class="inbox-meta">{% for key,label in types %}{% if key == item.document_type %}{{ label }}{% endif %}{% endfor %}</div>
           </td>
-          <td><a class="btn" href="{{ url_for('medical_supplies_inbox_download',doc_id=item.id) }}">Скачать</a></td>
+          <td><div class="inbox-actions" style="margin:0">
+            {% if receipt_ready and item.workflow in ('ready','archive') %}
+            <a class="btn {{ 'primary' if item.workflow=='ready' else '' }}" href="{{ url_for('medical_supplies_receipt',doc_id=item.id) }}">{{ 'К учёту' if item.workflow=='ready' else 'Открыть ведомость' }}</a>
+            {% elif item.content_type=='application/pdf' %}
+            <a class="btn primary" {% if can_manage and item.workflow=='queue' %}data-ocr-document="{{ item.id }}"{% endif %} href="{{ url_for('medical_supplies_ocr_page',doc_id=item.id) }}">Разбор</a>
+            {% else %}<a class="btn" href="{{ url_for('medical_supplies_inbox',id=item.id,stage=stage) }}">Карточка</a>{% endif %}
+            <a class="btn" href="{{ url_for('medical_supplies_inbox_download',doc_id=item.id) }}">Оригинал</a>
+          </div></td>
         </tr>
         {% else %}<tr><td colspan="4">Документов по выбранным условиям пока нет.</td></tr>{% endfor %}
         </tbody>
@@ -107,9 +120,9 @@
     </div>
     {% if count > 50 %}
     <div class="inbox-pagination">
-      {% if page_num > 1 %}<a class="btn" href="{{ url_for('medical_supplies_inbox',page=page_num-1,q=q,status=filter_status,type=filter_type) }}">Назад</a>{% endif %}
+      {% if page_num > 1 %}<a class="btn" href="{{ url_for('medical_supplies_inbox',page=page_num-1,stage=stage,q=q,status=filter_status,type=filter_type) }}">Назад</a>{% endif %}
       Страница {{ page_num }} из {{ ((count-1)//50)+1 }}
-      {% if page_num*50 < count %}<a class="btn" href="{{ url_for('medical_supplies_inbox',page=page_num+1,q=q,status=filter_status,type=filter_type) }}">Вперёд</a>{% endif %}
+      {% if page_num*50 < count %}<a class="btn" href="{{ url_for('medical_supplies_inbox',page=page_num+1,stage=stage,q=q,status=filter_status,type=filter_type) }}">Вперёд</a>{% endif %}
     </div>
     {% endif %}
   </section>
@@ -127,8 +140,11 @@
   {% if selected.content_type == 'application/pdf' %}
   <div class="inbox-actions"><a class="btn {{ '' if ocr_complete else 'primary' }}" {% if can_manage and not ocr_complete %}data-ocr-document="{{ selected.id }}"{% endif %} href="{{ url_for('medical_supplies_ocr_page',doc_id=selected.id) }}">{{ 'Открыть разбор' if ocr_complete else ('Продолжить разбор' if ocr_started else 'Разобрать документ') }}</a></div>
   {% endif %}
-  {% if can_manage %}
-  <div class="inbox-note">Меняются только реквизиты и статус разбора. Сам файл не редактируется и не превращается автоматически в приход на склад.</div>
+  {% if receipt_ready and selected_stage in ('ready','archive') %}
+  <div class="inbox-actions"><a class="btn primary" href="{{ url_for('medical_supplies_receipt',doc_id=selected.id) }}">{{ 'Оформить приход / завершить' if selected_stage=='ready' else 'Открыть ведомость' }}</a></div>
+  {% endif %}
+  {% if can_manage and selected_stage!='archive' %}
+  <div class="inbox-note">Сохранение карточки не проводит товары на склад. Для прихода откройте проверенную ведомость.</div>
   <form method="post" action="{{ url_for('medical_supplies_inbox_review',doc_id=selected.id) }}">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="version" value="{{ selected.version }}">
@@ -146,7 +162,7 @@
   <div class="inbox-note">Тип: {{ selected.document_type }} · Статус: {{ selected.status }} · {{ selected.note or 'Комментарий не заполнен' }}</div>
   {% endif %}
   <details class="inbox-history"><summary>История документа · {{ events|length }} последних событий</summary>
-    <ul>{% for e in events %}<li>{{ e.created_at }} · пользователь № {{ e.actor_id }} · {{ {'upload':'Загружен оригинал','ocr_page':'Распознана страница','ocr_review':'Сохранён разбор','ocr_automatic_apply':'Выбран новый разбор страницы; прежний сохранён в истории'}.get(e.action,'Карточка обновлена') }}</li>{% endfor %}</ul>
+    <ul>{% for e in events %}<li>{{ e.created_at }} · пользователь № {{ e.actor_id }} · {{ {'upload':'Загружен оригинал','ocr_page':'Распознана страница','ocr_review':'Сохранён разбор','ocr_automatic_apply':'Выбран новый разбор страницы; прежний сохранён в истории','document_receipt':'Приход проведён; документ в архиве','document_archive':'Завершён без прихода'}.get(e.action,'Карточка обновлена') }}</li>{% endfor %}</ul>
   </details>
 </section>
 {% endif %}
