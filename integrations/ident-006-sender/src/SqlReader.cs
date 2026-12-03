@@ -115,6 +115,29 @@ internal static class SqlReader
     }
 
 
+    // Only the autonomous IDENT-007 executable defines IDENT007_SQL_ENCRYPTED.
+    // The owner accepts encrypted SQL without server-certificate validation.
+    internal static SqlConnectionStringBuilder BuildConnectionOptions(Config cfg)
+    {
+        return new SqlConnectionStringBuilder
+        {
+            DataSource = $"tcp:{cfg.ServerName},{cfg.Port}",
+            InitialCatalog = cfg.Database,
+            Encrypt = SqlConnectionEncryptOption.Mandatory,
+#if IDENT007_SQL_ENCRYPTED
+            TrustServerCertificate = true,
+            ApplicationIntent = ApplicationIntent.ReadOnly,
+#else
+            TrustServerCertificate = false,
+            ServerCertificate = cfg.CertificatePath,
+#endif
+            ConnectTimeout = 10,
+            ConnectRetryCount = 0,
+            Pooling = false,
+            ApplicationName = "IDENT-006C read-only pinned service"
+        };
+    }
+
     internal static Result Collect(Config cfg, SecureString pw, CancellationToken ct)
     {
         Require(OperatingSystem.IsWindows() && Environment.Is64BitProcess, "WINDOWS_X64_REQUIRED");
@@ -128,19 +151,10 @@ internal static class SqlReader
             var sql = ReadSql("ident.payments.sql");
             var queryHash = Hash(Encoding.UTF8.GetBytes(sql));
             Require(queryHash == cfg.QuerySha256, "QUERY_FINGERPRINT_MISMATCH");
+#if !IDENT007_SQL_ENCRYPTED
             using var pin = OpenVerifiedPin(cfg);
-            var builder = new SqlConnectionStringBuilder
-            {
-                DataSource = $"tcp:{cfg.ServerName},{cfg.Port}",
-                InitialCatalog = cfg.Database,
-                Encrypt = SqlConnectionEncryptOption.Mandatory,
-                TrustServerCertificate = false,
-                ServerCertificate = cfg.CertificatePath,
-                ConnectTimeout = 10,
-                ConnectRetryCount = 0,
-                Pooling = false,
-                ApplicationName = "IDENT-006C read-only pinned service"
-            };
+#endif
+            var builder = BuildConnectionOptions(cfg);
             using var conn = new SqlConnection(builder.ConnectionString, new SqlCredential(cfg.SqlUser, pw));
             // Driver checks an exact server certificate during TLS, before SQL authentication.
             // No retry with a weaker validation policy, no second connection.

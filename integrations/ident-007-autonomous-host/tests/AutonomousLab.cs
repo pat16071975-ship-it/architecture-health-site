@@ -17,6 +17,12 @@ internal static class AutonomousLab
     internal static byte[] Seed(HistoricalSqlExecutor.Identity id,SqlReader.Config source,SecureString pw,CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        foreach(var b in new[]{SqlReader.BuildConnectionOptions(source),HistoricalSqlExecutor.BuildConnectionOptions(source)})
+        {
+            Guard.Require(b.Encrypt==Microsoft.Data.SqlClient.SqlConnectionEncryptOption.Mandatory&&b.TrustServerCertificate&&
+                string.IsNullOrEmpty(b.ServerCertificate)&&b.ApplicationIntent.ToString()=="ReadOnly"&&
+                !b.IntegratedSecurity&&b.InitialCatalog=="PZ","SQL_ENCRYPTED_NO_PIN_POLICY");
+        }
         Guard.Require(source.ServerName=="synthetic.invalid"&&source.SqlUser=="synthetic_readonly"&&
             source.Database=="PZ"&&source.QuerySha256==Guard.Query,"SYNTHETIC_SOURCE_REQUIRED");
         using var expected=Password();

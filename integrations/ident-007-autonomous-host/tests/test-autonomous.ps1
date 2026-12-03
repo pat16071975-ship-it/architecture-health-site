@@ -1,9 +1,9 @@
 # Positive end-to-end synthetic service test on disposable hosted Windows only.
 # Compiled lab binary has no real SQL/HTTPS path. No ancestor ACL modifications.
-param([Parameter(Mandatory=$true)][string]$LabPackage)
+param([Parameter(Mandatory=$true)][string]$LabPackage,[switch]$Fresh)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cne 'refs/heads/feat/ident-007-autonomous-package-20261202'){throw 'DISPOSABLE_ONLY'}
+if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cne 'refs/heads/feat/ident-007-encrypted-sql-20261203'){throw 'DISPOSABLE_ONLY'}
 $name='AzIdent006C'
 $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'AZ-IDENT006C'
 if((Test-Path -LiteralPath $root) -or (Get-Service -Name $name -ErrorAction SilentlyContinue)){throw 'LAB_TARGET_EXISTS'}
@@ -48,7 +48,30 @@ function WaitAck {
     throw 'LAB_ACK_TIMEOUT'
 }
 try{
-    Run @('-Mode','Prepare','-Template',$templatePath,'-Certificate',$certPath)
+    if($Fresh){
+        $freshTemplate=Get-Content -LiteralPath $templatePath -Raw | ConvertFrom-Json
+        $freshTemplate.PSObject.Properties.Remove('certificate_sha256')
+        [IO.File]::WriteAllText($templatePath,($freshTemplate|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+        Remove-Item -LiteralPath $certPath
+        Run @('-Mode','Prepare','-Template',$templatePath)
+        Write-Output 'FRESH_NO_CERTIFICATE=PASS; BOTH_SQL_TRANSPORT_BUILDERS=ENCRYPTED_NO_PIN'
+    }else{
+    # Recreate the legacy prepared request format before resuming without
+    # a template/certificate/password. No live SQL or HTTP in the lab executable.
+    $sender=Join-Path $LabPackage 'sender-install.ps1'
+    $guid=[string](Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Cryptography' -Name MachineGuid).MachineGuid
+    $machine=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($guid))).ToLowerInvariant()
+    & powershell.exe -NoProfile -File $sender -Mode Stage -ExpectedComputerName $env:COMPUTERNAME -ExpectedMachineGuidSha256 $machine -ManifestSha256 $manifest -PackageDirectory $runtime -Confirm IDENT-006C-STAGE
+    if($LASTEXITCODE -ne 0){throw 'LAB_LEGACY_STAGE'}
+    & $installed --lab-begin-legacy $templatePath $certPath
+    if($LASTEXITCODE -ne 0){throw 'LAB_LEGACY_REQUEST'}
+    $requestPath=Join-Path $root 'ident00705-handoff\request.bin'
+    $requestHash=(Get-FileHash -LiteralPath $requestPath -Algorithm SHA256).Hash
+    Remove-Item -LiteralPath $certPath,$templatePath
+    Run @('-Mode','Prepare')
+    if((Get-FileHash -LiteralPath $requestPath -Algorithm SHA256).Hash -cne $requestHash){throw 'LAB_REQUEST_CHANGED'}
+    Write-Output 'LEGACY_REQUEST_RESUME_WITHOUT_CERTIFICATE=PASS; REQUEST_UNCHANGED=YES; BOTH_SQL_TRANSPORT_BUILDERS=ENCRYPTED_NO_PIN'
+    }
     $svc=Get-CimInstance Win32_Service -Filter "Name='$name'"
     if($svc.StartName -ine 'NT SERVICE\AzIdent006C' -or $svc.State -ne 'Stopped' -or $svc.StartMode -ne 'Disabled'){throw 'LAB_SERVICE_IDENTITY'}
     $progress=@(& $installed --progress)
@@ -57,7 +80,7 @@ try{
     $seed=Join-Path $journal 'packet-0000000000000001.bin'
     $seedHash=(Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash
     Write-Output 'AUTONOMOUS_LAB_REAL_SERVICE_ADMIN_HANDOFF=PASS; ORIGINAL_PROVISION_WRITE=PASS; SEQUENCE=1; ACK=0'
-    Run @('-Mode','Prepare','-Template',$templatePath,'-Certificate',$certPath)
+    Run @('-Mode','Prepare')
     if((Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash -cne $seedHash){throw 'LAB_REPROVISIONED'}
     Write-Output 'AUTONOMOUS_LAB_PREPARE_RETRY=PASS; ORIGINAL_SEED_UNCHANGED=YES'
     Run @('-Mode','Enable')
@@ -86,4 +109,6 @@ try{
         & sc.exe delete $name | Out-Null
         if($LASTEXITCODE -ne 0){throw 'LAB_SERVICE_DELETE_FAILED'}
     }
+    if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
+    if(Test-Path -LiteralPath $lab){Remove-Item -LiteralPath $lab -Recurse -Force}
 }

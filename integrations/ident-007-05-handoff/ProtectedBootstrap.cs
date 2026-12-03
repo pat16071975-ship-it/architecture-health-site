@@ -431,7 +431,7 @@ internal static class ProtectedBootstrap
     // Re-enter a clean prepared handoff without asking for the SQL password again.
     // The existing request, PIN, token and optional durable seed are verified;
     // a partial/foreign stage is never adopted or overwritten.
-    internal static bool ResumePrepared(HistoricalSqlExecutor.Identity identity,byte[] template,byte[] pin)
+    internal static bool ResumePrepared(HistoricalSqlExecutor.Identity identity,byte[]? template=null,byte[]? pin=null)
     {
         PrivateStore.AssertAdmin();Provision.LayoutBefore();
         var stage=ProductionStage();
@@ -441,7 +441,9 @@ internal static class ProtectedBootstrap
         byte[] storedPin=stage.Read(stage.Pin,Area.SharedRead,65536),token=Array.Empty<byte>();
         try
         {
-            Guard.Require(Equal(template,request.Template)&&Equal(pin,storedPin),"HANDOFF_INPUT_CHANGED");
+            Guard.Require((template is null)==(pin is null),"HANDOFF_INPUT_PAIR");
+            if(template is not null&&pin is not null)
+                Guard.Require(Equal(template,request.Template)&&Equal(pin,storedPin),"HANDOFF_INPUT_CHANGED");
             _=ValidateTemplate(identity,request.Template,storedPin);
             token=stage.OpenAdmin(stage.Token,request,TokenPurpose);
             Guard.Require(token.Length==64&&token.All(c=>c is >=(byte)'0' and <=(byte)'9' or >=(byte)'a' and <=(byte)'f'),"HANDOFF_TOKEN_FORMAT");

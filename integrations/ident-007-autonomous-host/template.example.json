@@ -5,7 +5,6 @@
   "sql_port": 15000,
   "sql_database": "PZ",
   "sql_user": "synthetic_readonly",
-  "certificate_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
   "https_origin": "https://receiver.example.invalid",
   "interval_minutes": 30,
   "lookback_days": 31,
