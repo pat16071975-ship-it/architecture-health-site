@@ -62,6 +62,7 @@ internal static class AutonomousLab
         byte[] p=Dpapi.PasswordBytes(pw),e=Dpapi.PasswordBytes(expected),token=Dpapi.ReadToken(cfg);
         try{Guard.Require(CryptographicOperations.FixedTimeEquals(p,e)&&token.Length==64,"SYNTHETIC_PROVISION_CREDENTIALS");}
         finally{CryptographicOperations.ZeroMemory(p);CryptographicOperations.ZeroMemory(e);CryptographicOperations.ZeroMemory(token);}
+        MultistreamLab.RunProtected();
         var j=new Journal(cfg,PrivateStore.JournalDir,DateTimeOffset.UtcNow);
         var remote=new FakeReceiver(cfg,j.Acked);
         var cycle=HistoryQueueBridge.BindExistingCycle(id,cfg,j,remote,(_,_,_)=>throw new Blocked("LAB_NO_SQL"),()=>DateTimeOffset.UtcNow);

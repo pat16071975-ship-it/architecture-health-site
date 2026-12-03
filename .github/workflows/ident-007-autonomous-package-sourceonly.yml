@@ -1,7 +1,7 @@
 name: IDENT-007 autonomous collector package
 on:
   push:
-    branches: ['feat/ident-007-encrypted-sql-20261203']
+    branches: ['feat/ident-007-encrypted-sql-20261203', 'feat/ident-007-multistream-core-20261203']
     paths:
       - 'integrations/ident-007-autonomous-host/**'
       - '.github/workflows/ident-007-autonomous-package-sourceonly.yml'
@@ -53,6 +53,12 @@ jobs:
             if($LASTEXITCODE -ne 0 -or $actual -cne $expected){throw 'WRONG_BINARY'}
             Write-Host "$expected; BUILD=PASS; FILES=$($manifest.Count)"
           }
+      - name: Exercise independent streams and AZ v2 transport core on synthetic data
+        shell: pwsh
+        run: |
+          $lab=Join-Path $env:RUNNER_TEMP 'ident007-lab/runtime/AzIdentSender.exe'
+          & $lab --lab-multistream
+          if($LASTEXITCODE -ne 0){throw 'MULTISTREAM_LAB_FAILED'}
       - name: Exercise automatic installation and collection on disposable synthetic runner
         shell: pwsh
         run: |

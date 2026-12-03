@@ -206,6 +206,10 @@ internal static class AutonomousHost
         try
         {
             Guard.Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"WINDOWS_X64_REQUIRED");
+#if IDENT007_AUTONOMOUS_LAB
+            if(args.Length==1&&args[0]=="--lab-multistream")
+            {MultistreamLab.Run().GetAwaiter().GetResult();return 0;}
+#endif
             if(args.Length==1&&args[0]=="--version")
             {
 #if IDENT007_AUTONOMOUS_LAB

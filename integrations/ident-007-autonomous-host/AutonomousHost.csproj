@@ -21,6 +21,10 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.SqlClient" Version="[7.1.2]" />
     <Compile Include="AutonomousHost.cs" />
+    <Compile Include="IndependentStreams.cs" />
+    <Compile Include="AzV2Wire.cs" />
+    <Compile Include="AzV2Outbox.cs" />
+    <Compile Include="AzV2Receiver.cs" />
     <Compile Include="../ident-007-05-handoff/ProtectedBootstrap.cs" Link="ProtectedBootstrap.cs" />
     <Compile Include="../ident-007-04-history-queue/HistoryQueueBridge.cs" Link="HistoryQueueBridge.cs" />
     <Compile Include="../ident-007-03-windows-executor/HistoricalSqlExecutor.cs" Link="HistoricalSqlExecutor.cs" />
