@@ -22,6 +22,20 @@
     <PackageReference Include="Microsoft.Data.SqlClient" Version="[7.1.2]" />
     <Compile Include="../AutonomousHost.cs" Link="AutonomousHost.cs" />
     <Compile Include="AutonomousLab.cs" />
+    <Compile Include="CrmLab.cs" />
+    <Compile Include="../crm/CrmWire.cs" Link="CrmWire.cs" />
+    <Compile Include="../crm/CrmProfiles.cs" Link="CrmProfiles.cs" />
+    <Compile Include="../crm/CrmRows.cs" Link="CrmRows.cs" />
+    <Compile Include="../crm/CrmOutbox.cs" Link="CrmOutbox.cs" />
+    <Compile Include="../crm/CrmTransport.cs" Link="CrmTransport.cs" />
+    <Compile Include="../crm/CrmExtraction.cs" Link="CrmExtraction.cs" />
+    <Compile Include="../crm/CrmHost.cs" Link="CrmHost.cs" />
+    <EmbeddedResource Include="../crm/sql/q1.sql" LogicalName="ident.crm.q1.sql" />
+    <EmbeddedResource Include="../crm/sql/q2.sql" LogicalName="ident.crm.q2.sql" />
+    <EmbeddedResource Include="../crm/sql/q3.sql" LogicalName="ident.crm.q3.sql" />
+    <EmbeddedResource Include="../crm/sql/q4.sql" LogicalName="ident.crm.q4.sql" />
+    <EmbeddedResource Include="../crm/sql/q5.sql" LogicalName="ident.crm.q5.sql" />
+    <EmbeddedResource Include="../crm/sql/q6.sql" LogicalName="ident.crm.q6.sql" />
     <Compile Include="../../ident-007-05-handoff/ProtectedBootstrap.cs" Link="ProtectedBootstrap.cs" />
     <Compile Include="../../ident-007-04-history-queue/HistoryQueueBridge.cs" Link="HistoryQueueBridge.cs" />
     <Compile Include="../../ident-007-03-windows-executor/HistoricalSqlExecutor.cs" Link="HistoricalSqlExecutor.cs" />

@@ -1,7 +1,7 @@
 name: IDENT-007 autonomous collector package
 on:
   push:
-    branches: ['feat/ident-007-encrypted-sql-20261203', 'feat/ident-007-finance-12h-20261203']
+    branches: ['feat/ident-007-encrypted-sql-20261203', 'feat/ident-007-finance-12h-20261203', 'feat/ident-007-crm-v11-20261203']
     paths:
       - 'integrations/ident-007-autonomous-host/**'
       - '.github/workflows/ident-007-autonomous-package-sourceonly.yml'
@@ -63,6 +63,12 @@ jobs:
           Write-Host $cadence
           & $lab --lab-finance-cadence
           if($LASTEXITCODE -ne 0){throw 'FINANCE_CADENCE_LAB'}
+      - name: Exercise CRM v1.1 Q1-Q6, interests, exact retry and synthetic receiver
+        shell: pwsh
+        run: |
+          $lab=Join-Path $env:RUNNER_TEMP 'ident007-lab/runtime/AzIdentSender.exe'
+          & $lab --lab-crm
+          if($LASTEXITCODE -ne 0){throw 'CRM_LAB_FAILED'}
       - name: Exercise automatic installation and collection on disposable synthetic runner
         shell: pwsh
         run: |

@@ -3,7 +3,7 @@
 param([Parameter(Mandatory=$true)][string]$LabPackage,[switch]$Fresh)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cnotin @('refs/heads/feat/ident-007-encrypted-sql-20261203','refs/heads/feat/ident-007-finance-12h-20261203')){throw 'DISPOSABLE_ONLY'}
+if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cnotin @('refs/heads/feat/ident-007-encrypted-sql-20261203','refs/heads/feat/ident-007-finance-12h-20261203','refs/heads/feat/ident-007-crm-v11-20261203')){throw 'DISPOSABLE_ONLY'}
 $name='AzIdent006C'
 $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'AZ-IDENT006C'
 if((Test-Path -LiteralPath $root) -or (Get-Service -Name $name -ErrorAction SilentlyContinue)){throw 'LAB_TARGET_EXISTS'}
@@ -83,19 +83,36 @@ try{
     Run @('-Mode','Prepare')
     if((Get-FileHash -LiteralPath $seed -Algorithm SHA256).Hash -cne $seedHash){throw 'LAB_REPROVISIONED'}
     Write-Output 'AUTONOMOUS_LAB_PREPARE_RETRY=PASS; ORIGINAL_SEED_UNCHANGED=YES'
+    # Synthetic registration and activation in this disposable LAB only.
+    $cfg=Get-Content -LiteralPath (Join-Path $root 'app/config.json') -Raw | ConvertFrom-Json
+    $crm=[ordered]@{environment='synthetic';organization_id='11111111-1111-4111-8111-111111111111';clinic_id='22222222-2222-4222-8222-222222222222';source_id=$cfg.source_id;source_unit_id='synthetic-pz';source_timezone=$cfg.source_timezone;https_origin='https://crm.synthetic.invalid';whole_patient_registry_authorized=$true;allowed_branch_ids=@('3');allowed_practitioner_ids=@('42')}
+    $crmPath=Join-Path $lab 'crm-registration.json'
+    [IO.File]::WriteAllText($crmPath,($crm|ConvertTo-Json -Compress),[Text.UTF8Encoding]::new($false))
+    & $installed --crm-prepare $crmPath
+    if($LASTEXITCODE -ne 0){throw 'LAB_CRM_PREPARE'}
+    $crmSealed=Join-Path $root 'ident007.crm.registration.bin'
+    $crmHash=(Get-FileHash -LiteralPath $crmSealed -Algorithm SHA256).Hash
+    & $installed --crm-prepare $crmPath
+    if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $crmSealed -Algorithm SHA256).Hash -cne $crmHash){throw 'LAB_CRM_REGISTRATION_CHANGED'}
+    & $installed --crm-authorize-delivery
+    if($LASTEXITCODE -ne 0){throw 'LAB_CRM_AUTHORIZE'}
     Run @('-Mode','Enable')
     WaitAck
     $progress=@(& $installed --progress)
     if($LASTEXITCODE -ne 0 -or 'LOCAL_SEQUENCE=1; ACKED_SEQUENCE=1' -cnotin $progress){throw 'LAB_ACK_READBACK'}
     $ack=Join-Path $journal 'ack-0000000000000001.bin'
     $ackHash=(Get-FileHash -LiteralPath $ack -Algorithm SHA256).Hash
-    Write-Output 'AUTONOMOUS_LAB_FIRST_DELIVERY=PASS; REAL_DPAPI=YES; ORIGINAL_CYCLE=YES; RECEIVER=IN_PROCESS_FAKE'
+    $crmCheckpoint=@(Get-ChildItem -LiteralPath (Join-Path $root 'state') -Directory -Filter 'crm-*' | ForEach-Object {Join-Path $_.FullName 'checkpoint.bin'} | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf})
+    if($crmCheckpoint.Count -ne 1){throw 'LAB_CRM_CHECKPOINT_MISSING'}
+    $crmCheckpointHash=(Get-FileHash -LiteralPath $crmCheckpoint[0] -Algorithm SHA256).Hash
+    Write-Output 'AUTONOMOUS_LAB_FIRST_DELIVERY=PASS; REAL_DPAPI=YES; ORIGINAL_CYCLE=YES; RECEIVER=IN_PROCESS_FAKE; CRM_PROTECTED_CHECKPOINT=PASS'
     Run @('-Mode','Disable')
     Run @('-Mode','Enable')
     Start-Sleep -Seconds 2
     $progress=@(& $installed --progress)
     if($LASTEXITCODE -ne 0 -or 'LOCAL_SEQUENCE=1; ACKED_SEQUENCE=1' -cnotin $progress -or (Get-FileHash -LiteralPath $ack -Algorithm SHA256).Hash -cne $ackHash){throw 'LAB_RESTART_CHANGED_ACK'}
-    Write-Output 'AUTONOMOUS_LAB_RESTART=PASS; ACK_UNCHANGED=YES'
+    if((Get-FileHash -LiteralPath $crmCheckpoint[0] -Algorithm SHA256).Hash -cne $crmCheckpointHash -or (Get-FileHash -LiteralPath $crmSealed -Algorithm SHA256).Hash -cne $crmHash){throw 'LAB_CRM_RESTART_CHANGED'}
+    Write-Output 'AUTONOMOUS_LAB_RESTART=PASS; ACK_UNCHANGED=YES; CRM_CHECKPOINT_UNCHANGED=YES'
     Run @('-Mode','Disable')
     Write-Output 'AUTONOMOUS_LAB=PASS; REAL_IDENT=NONE; HTTP=NONE; SYSTEM_ACL_WRITES=NONE; EX18_4=UNTOUCHED'
 }finally{
