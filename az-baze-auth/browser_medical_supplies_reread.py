@@ -449,6 +449,20 @@ def check_save_feedback_inline_error_noop_and_verified_state(browser):
         assert "Изменений нет" in page.locator("#ocr-save-feedback").inner_text()
         assert saved_snapshot(fixture) == after_first
 
+        # A second unchanged save returns the exact existing noop URL.
+        # This is the live incident: the old handler never unlocked the form.
+        same_url = page.url
+        with page.expect_response(lambda response: response.request.method == "POST"
+                                  and response.url.endswith("/save")) as repeated:
+            page.get_by_role("button", name="Сохранить разбор", exact=True).click()
+        assert repeated.value.status == 200
+        page.wait_for_function("document.querySelector('#ocr-review').dataset.saving === '0'")
+        assert page.url == same_url
+        assert page.locator("#ocr-review").get_attribute("aria-busy") is None
+        assert page.get_by_role("button", name="Сохранить разбор", exact=True).is_enabled()
+        assert "Изменений нет" in page.locator("#ocr-save-result").inner_text()
+        assert saved_snapshot(fixture) == after_first
+
         page.locator('#ocr-review [name="quantity"]').first.fill("не число")
         before_error = saved_snapshot(fixture)
         url = page.url
@@ -472,9 +486,46 @@ def check_save_feedback_inline_error_noop_and_verified_state(browser):
         assert "2 / 2 проверено" in page.locator("#ocr-progress").inner_text()
         assert state(fixture)["pages"]["2"]["checked"] is True
         assert saved_snapshot(fixture)[2] == after_first[2] + 1
+
+        # Another genuine change on the existing saved=1 URL must perform a
+        # real GET (not same-fragment navigation) and update the form version.
+        previous_version = page.locator('#ocr-review [name="version"]').input_value()
+        page.locator('#ocr-review [name="name"]').first.fill("Ещё одно сохранённое имя")
+        with page.expect_navigation():
+            page.get_by_role("button", name="Сохранить разбор", exact=True).click()
+        assert "saved=1" in page.url
+        assert int(page.locator('#ocr-review [name="version"]').input_value()) == int(previous_version) + 1
+        assert page.locator('#ocr-review [name="name"]').first.input_value() == "Ещё одно сохранённое имя"
+        assert page.get_by_role("button", name="Сохранить разбор", exact=True).is_enabled()
+
+        # Deterministic browser-side lost-response simulation. No live or
+        # fixture POST is issued: abort the simulated response promptly.
+        before_timeout = saved_snapshot(fixture)
+        page.evaluate("""() => {
+          const realTimeout=window.setTimeout.bind(window);
+          window.setTimeout=(fn,ms,...args)=>realTimeout(fn,ms===30000?50:ms,...args);
+          const realFetch=window.fetch.bind(window);
+          window.fetch=(url,options)=>{
+            if(String(url).endsWith('/save')&&options.method==='POST'){
+              return new Promise((resolve,reject)=>{
+                options.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true});
+              });
+            }
+            return realFetch(url,options);
+          };
+        }""")
+        page.locator('#ocr-review [name="name"]').first.fill("Несохранённое имя после тайм-аута")
+        page.get_by_role("button", name="Сохранить разбор", exact=True).click()
+        page.wait_for_function("document.querySelector('#ocr-review').dataset.saving === '0'")
+        assert page.locator("#ocr-save-error").is_visible()
+        assert "30 секунд" in page.locator("#ocr-save-error").inner_text()
+        assert "Сохранение не подтверждено" in page.locator("#ocr-save-status").inner_text()
+        assert page.locator('#ocr-review [name="name"]').first.input_value() == "Несохранённое имя после тайм-аута"
+        assert page.get_by_role("button", name="Сохранить разбор", exact=True).is_enabled()
+        assert saved_snapshot(fixture) == before_timeout
         assert OCRRouteTests.snapshot_stock(fixture) == old_stock
         assert not session.errors, session.errors
-        print("MED_OCR_REREAD_BROWSER INLINE_SAVE_NOOP_ERROR_PRESERVED_CHECKED_PASS", flush=True)
+        print("MED_OCR_REREAD_BROWSER INLINE_SAVE_REPEAT_NOOP_REPEAT_CHANGED_TIMEOUT_PRESERVED_CHECKED_PASS", flush=True)
 
 
 if __name__ == "__main__":

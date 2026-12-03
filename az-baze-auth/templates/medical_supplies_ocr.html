@@ -118,10 +118,11 @@
 <label class="ocr-check"><input type="checkbox" name="checked" value="1" {{ 'checked' if data.checked else '' }}> Проверено: товары, количество, единицы и стоимость сверены с оригиналом</label>
 <div class="ocr-actions"><button class="btn primary" type="submit">{{ 'Сохранить исправленный новый разбор для этой страницы' if view_automatic else 'Сохранить разбор' }}</button><span class="ocr-note">{{ 'Прежняя версия страницы будет сохранена в истории. Другие страницы не изменятся.' if view_automatic else 'Сохраняется разбор документа.' }} Приход на склад оформляется отдельно.</span></div>
 <p id="ocr-save-feedback" class="ocr-save-feedback" role="status" aria-live="polite" tabindex="-1">
-  {% if saved %}<strong>Изменения сохранены.</strong> {% elif applied %}<strong>Новый разбор сохранён. Прежняя версия сохранена в истории.</strong> {% elif noop %}<strong>Изменений нет — повторная запись не создана.</strong> {% endif %}
+  <strong id="ocr-save-result">{% if saved %}Изменения сохранены.{% elif applied %}Новый разбор сохранён. Прежняя версия сохранена в истории.{% elif noop %}Изменений нет — повторная запись не создана.{% endif %}</strong>
   <span id="ocr-save-status">{{ 'Новый разбор ещё не сохранён.' if view_automatic else ('Страница проверена.' if data.checked else 'Сохранено, но не проверено. Чтобы отметить проверку, установите галочку и сохраните.') }}</span>
 </p>
 <p id="ocr-save-error" class="ocr-save-error" role="alert" hidden></p>
+<a id="ocr-save-open" class="btn" href="{{ url_for('medical_supplies_ocr_page',doc_id=doc.id,p=page) }}" hidden>Открыть сохранённый разбор</a>
 </form>
 {% else %}
 {% if not view_automatic %}<p class="ocr-note">{{ 'Страница проверена' if data.checked else 'Ещё не проверено' }} · Только просмотр</p>{% endif %}
@@ -145,6 +146,8 @@
   const saveStatus=document.getElementById('ocr-save-status');
   const saveFeedback=document.getElementById('ocr-save-feedback');
   const saveError=document.getElementById('ocr-save-error');
+  const saveResult=document.getElementById('ocr-save-result');
+  const saveOpen=document.getElementById('ocr-save-open');
   let dirty=false,newRow=0,staleForm=false;
   document.querySelectorAll('[data-ocr-view]').forEach(link=>link.addEventListener('click',event=>{
     if(dirty){event.preventDefault();msg.textContent='Сначала сохраните изменения в таблице.';}
@@ -220,6 +223,7 @@
   }
   function markUnsaved(){
     dirty=true;
+    if(saveResult)saveResult.textContent='';
     if(saveStatus)saveStatus.textContent='Есть несохранённые изменения.';
     if(saveError)saveError.hidden=true;
   }
@@ -258,12 +262,13 @@
       rowState(row);
     });
   }
-  function showSaveError(message){
+  function showSaveError(message,uncertain=false){
+    if(saveResult)saveResult.textContent='';
     if(saveError){
       saveError.textContent=message+' Исправления в таблице не потеряны.';
       saveError.hidden=false;
     }
-    if(saveStatus)saveStatus.textContent='Изменения не сохранены.';
+    if(saveStatus)saveStatus.textContent=uncertain?'Сохранение не подтверждено.':'Изменения не сохранены.';
     if(saveFeedback)saveFeedback.scrollIntoView({block:'nearest'});
   }
   if(form){
@@ -278,36 +283,84 @@
       const originalLabel=submit.textContent;
       const payload=new URLSearchParams(new FormData(form));
       const controls=Array.from(form.elements).filter(element=>!element.disabled);
+      const controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(),30000);
+      let confirmed=false,uncertain=true;
+      function release(){
+        controls.forEach(element=>{element.disabled=false;});
+        submit.textContent=originalLabel;
+        form.dataset.saving='0';
+        form.removeAttribute('aria-busy');
+      }
       form.dataset.saving='1';
       form.setAttribute('aria-busy','true');
       controls.forEach(element=>{element.disabled=true;});
       submit.textContent='Сохранение…';
+      if(saveResult)saveResult.textContent='';
       if(saveStatus)saveStatus.textContent='Сохранение…';
       if(saveError)saveError.hidden=true;
+      if(saveOpen)saveOpen.hidden=true;
       try{
         const response=await fetch(form.getAttribute('action'),{
-          method:'POST',body:payload,credentials:'same-origin',
+          method:'POST',body:payload,credentials:'same-origin',signal:controller.signal,
           headers:{'Accept':'application/json','X-AZ-OCR-SAVE':'1'}
         });
         const contentType=response.headers.get('content-type')||'';
         const result=contentType.includes('application/json')?await response.json():null;
         if(!response.ok||!result||result.ok!==true||typeof result.redirect!=='string'){
+          if(result&&result.ok===false&&response.status>=400&&response.status<500)uncertain=false;
           throw new Error(result&&typeof result.error==='string'?result.error:
             'Сервер не подтвердил сохранение. Проверьте состояние документа перед повторным нажатием.');
         }
-        // The server supplies only a same-origin, relative page URL.
+        // Only accept the current document's same-origin read-only URL.
         const dest=new URL(result.redirect,location.origin);
-        if(dest.origin!==location.origin||!dest.pathname.endsWith('/ocr')){
+        if(dest.origin!==location.origin||dest.pathname!==location.pathname||!dest.pathname.endsWith('/ocr')){
           throw new Error('Некорректный адрес подтверждения сохранения.');
         }
+        confirmed=true;
         dirty=false;
-        location.assign(dest.pathname+dest.search+dest.hash);
-      }catch(error){
-        controls.forEach(element=>{element.disabled=false;});
+        if(saveResult)saveResult.textContent=dest.searchParams.has('applied')?
+          'Новый разбор сохранён. Прежняя версия сохранена в истории.':
+          (result.changed===false?'Изменений нет — повторная запись не создана.':'Изменения сохранены.');
+        if(saveStatus)saveStatus.textContent=result.checked?
+          'Страница проверена.':'Сохранено, но не проверено. Чтобы отметить проверку, установите галочку и сохраните.';
+        const samePage=dest.pathname===location.pathname&&dest.search===location.search;
+        // A no-op on the existing result URL has no new server version.
+        // Assigning the same fragment would leave this DOM and its disabled
+        // controls in place indefinitely. Finish the confirmed save locally.
+        if(samePage&&result.changed===false&&String(result.version)===payload.get('version')
+            &&!payload.has('automatic_token')){
+          release();
+          if(saveFeedback)saveFeedback.scrollIntoView({block:'nearest'});
+          return;
+        }
+        // A changed save or a selected automatic proposal requires a fresh
+        // server form: indexes, version and proposal token can have changed.
+        // Show the confirmation before navigation; never display an endless
+        // save spinner while waiting for the subsequent GET.
+        staleForm=true;
         submit.textContent=originalLabel;
-        form.dataset.saving='0';
         form.removeAttribute('aria-busy');
-        showSaveError(error instanceof Error?error.message:'Не удалось подтвердить сохранение.');
+        if(saveOpen){saveOpen.href=dest.pathname+dest.search+dest.hash;saveOpen.hidden=false;}
+        if(samePage){
+          history.replaceState(history.state,'',dest.pathname+dest.search+dest.hash);
+          location.reload();
+        }else{
+          location.assign(dest.pathname+dest.search+dest.hash);
+        }
+      }catch(error){
+        if(confirmed){
+          // The POST was acknowledged. A navigation error is not a failed save.
+          if(saveOpen)saveOpen.hidden=false;
+          return;
+        }
+        release();
+        const message=controller.signal.aborted?
+          'Сервер не подтвердил сохранение за 30 секунд. Проверьте сохранённую версию в другой вкладке перед повторным нажатием.':
+          (error instanceof Error?error.message:'Не удалось подтвердить сохранение.');
+        showSaveError(message,uncertain);
+      }finally{
+        clearTimeout(timeout);
       }
     });
   }
