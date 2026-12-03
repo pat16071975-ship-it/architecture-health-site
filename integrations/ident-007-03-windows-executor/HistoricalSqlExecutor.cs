@@ -300,6 +300,22 @@ internal static class HistoricalSqlExecutor
         return raw;
     }
 
+    internal static SqlConnectionStringBuilder BuildConnectionOptions(SqlReader.Config sqlConfig)
+    {
+        return new SqlConnectionStringBuilder {
+            DataSource=$"tcp:{sqlConfig.ServerName},{sqlConfig.Port}",
+            InitialCatalog="PZ",Encrypt=SqlConnectionEncryptOption.Mandatory,
+#if IDENT007_SQL_ENCRYPTED
+            TrustServerCertificate=true,
+#else
+            TrustServerCertificate=false,ServerCertificate=sqlConfig.CertificatePath,
+#endif
+            Pooling=false,ConnectRetryCount=0,ConnectTimeout=10,
+            ApplicationIntent=ApplicationIntent.ReadOnly,
+            ApplicationName="IDENT-007-03 pinned SELECT-only history"
+        };
+    }
+
     internal static byte[] Execute(Identity identity,SqlReader.Config sqlConfig,
         SecureString password,CancellationToken cancel)
     {
@@ -317,15 +333,10 @@ internal static class HistoricalSqlExecutor
         _=ReadPaymentsQuery();
         _=ReadGuard();
         _=ReadSchema();
+#if !IDENT007_SQL_ENCRYPTED
         using var pin=LockAndCheckCertificate(sqlConfig);
-        var options=new SqlConnectionStringBuilder {
-            DataSource=$"tcp:{sqlConfig.ServerName},{sqlConfig.Port}",
-            InitialCatalog="PZ",Encrypt=SqlConnectionEncryptOption.Mandatory,
-            TrustServerCertificate=false,ServerCertificate=sqlConfig.CertificatePath,
-            Pooling=false,ConnectRetryCount=0,ConnectTimeout=10,
-            ApplicationIntent=ApplicationIntent.ReadOnly,
-            ApplicationName="IDENT-007-03 pinned SELECT-only history"
-        };
+#endif
+        var options=BuildConnectionOptions(sqlConfig);
         using var connection=new SqlConnection(options.ConnectionString,
             new SqlCredential(sqlConfig.SqlUser,password));
         cancel.ThrowIfCancellationRequested();

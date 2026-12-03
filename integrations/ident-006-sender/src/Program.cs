@@ -36,10 +36,16 @@ internal static class Provision
 
     internal static void VerifyPin(byte[] raw, Settings cfg)
     {
+#if IDENT007_SQL_ENCRYPTED
+        // Legacy local metadata slot: preserve old request/config/DPAPI bytes.
+        // For fresh installs it contains a fixed transport marker, NOT a certificate.
+        Guard.Require(raw.Length is >0 and <=65536&&Guard.Hash(raw)==cfg.PinHash,"LOCAL_METADATA_HASH_MISMATCH");
+#else
         Guard.Require(raw.Length<=65536&&Guard.Hash(raw)==cfg.PinHash,"PIN_SHA256_MISMATCH");
         using var cert=X509CertificateLoader.LoadCertificate(raw);
         var now=DateTime.UtcNow;
         Guard.Require(cert.RawData.AsSpan().SequenceEqual(raw)&&!cert.HasPrivateKey&&now>=cert.NotBefore.ToUniversalTime()&&now<=cert.NotAfter.ToUniversalTime(),"PIN_DER_OR_VALIDITY");
+#endif
     }
 
     internal static Settings Write(byte[] config,byte[] seed,byte[] pin,SecureString password,byte[] token)

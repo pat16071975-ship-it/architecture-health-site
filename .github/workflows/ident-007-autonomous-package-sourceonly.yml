@@ -1,12 +1,13 @@
 name: IDENT-007 autonomous collector package
 on:
   push:
-    branches: ['feat/ident-007-autonomous-package-20261202']
+    branches: ['feat/ident-007-encrypted-sql-20261203']
     paths:
       - 'integrations/ident-007-autonomous-host/**'
       - '.github/workflows/ident-007-autonomous-package-sourceonly.yml'
       - 'integrations/ident-006-sender/**'
       - 'integrations/ident-007-05-handoff/**'
+      - 'integrations/ident-007-03-windows-executor/**'
 permissions:
   contents: read
 jobs:
@@ -59,6 +60,8 @@ jobs:
           $lab=Join-Path $env:RUNNER_TEMP 'ident007-lab'
           & (Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-autonomous-host/tests/test-autonomous.ps1') -LabPackage $lab
           if($LASTEXITCODE -ne 0){throw 'AUTONOMOUS_LAB_FAILED'}
+          & (Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-autonomous-host/tests/test-autonomous.ps1') -LabPackage $lab -Fresh
+          if($LASTEXITCODE -ne 0){throw 'FRESH_LAB_FAILED'}
       - name: Create installation ZIP and build receipt
         shell: pwsh
         run: |

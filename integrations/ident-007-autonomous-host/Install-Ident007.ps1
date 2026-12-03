@@ -6,8 +6,7 @@ param(
     [Parameter(Mandatory=$true)][ValidateSet('Prepare','Enable','Disable','Status')][string]$Mode,
     [Parameter(Mandatory=$true)][string]$ManifestSha256,
     [string]$ExpectedComputerName='EX-18-4',
-    [string]$Template,
-    [string]$Certificate
+    [string]$Template
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
@@ -56,8 +55,8 @@ try{
     $svc=LocalService
     if($Mode -eq 'Prepare' -and $null -eq $svc){
         Require (-not (Test-Path -LiteralPath $root)) 'EXISTING_ROOT_NOT_ADOPTED'
-        Require (-not [string]::IsNullOrWhiteSpace($Template) -and -not [string]::IsNullOrWhiteSpace($Certificate)) 'TEMPLATE_AND_PIN_REQUIRED'
-        Require ((Test-Path -LiteralPath $Template -PathType Leaf) -and (Test-Path -LiteralPath $Certificate -PathType Leaf)) 'INPUT_FILE_MISSING'
+        Require (-not [string]::IsNullOrWhiteSpace($Template)) 'TEMPLATE_REQUIRED'
+        Require (Test-Path -LiteralPath $Template -PathType Leaf) 'INPUT_FILE_MISSING'
         Step 'Stage' 'IDENT-006C-STAGE'
     }
     # The original installer verifies the exact service, original private paths
@@ -96,10 +95,13 @@ try{
     $svc=LocalService
     if($svc.State -ne 'Stopped' -or $svc.StartMode -ne 'Disabled'){DisableOwn}
     if($phase -eq 'PHASE=BOOTSTRAP_REQUIRED'){
-        Require (-not [string]::IsNullOrWhiteSpace($Template) -and -not [string]::IsNullOrWhiteSpace($Certificate)) 'TEMPLATE_AND_PIN_REQUIRED'
-        $Template=[IO.Path]::GetFullPath($Template)
-        $Certificate=[IO.Path]::GetFullPath($Certificate)
-        HostAction @('--begin',$Template,$Certificate) 'BEGIN_FAILED'
+        if(Test-Path -LiteralPath (Join-Path $root 'ident00705-handoff')){
+            HostAction @('--resume') 'RESUME_FAILED'
+        }else{
+            Require (-not [string]::IsNullOrWhiteSpace($Template)) 'TEMPLATE_REQUIRED'
+            $Template=[IO.Path]::GetFullPath($Template)
+            HostAction @('--begin',$Template) 'BEGIN_FAILED'
+        }
         try{
             Set-Service -Name $name -StartupType Manual
             Start-Service -Name $name

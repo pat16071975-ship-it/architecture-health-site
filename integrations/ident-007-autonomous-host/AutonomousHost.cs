@@ -47,7 +47,7 @@ internal static class AutonomousHost
     private static void Status(string code,bool admin=false)
     {
         PrivateStore.AssertAcl(new DirectoryInfo(PrivateStore.State),true);
-        Guard.Require(Regex.IsMatch(code,@"\A[A-Z_]{1,80}\z"),"BOOTSTRAP_STATUS_FORMAT");
+        Guard.Require(Regex.IsMatch(code,@"\A[A-Z0-9_]{1,80}\z"),"BOOTSTRAP_STATUS_FORMAT");
         if(Exists(BootstrapStatusPath))_=PrivateStore.Read(BootstrapStatusPath,128,true);
         PrivateStore.Publish(BootstrapStatusPath,Encoding.ASCII.GetBytes(code),replace:true,adminOwner:admin);
     }
@@ -55,14 +55,39 @@ internal static class AutonomousHost
     {
         if(!Exists(BootstrapStatusPath))return "NOT_STARTED";
         string code=Encoding.ASCII.GetString(PrivateStore.Read(BootstrapStatusPath,128,true));
-        Guard.Require(Regex.IsMatch(code,@"\A[A-Z_]{1,80}\z"),"BOOTSTRAP_STATUS_FORMAT");
+        Guard.Require(Regex.IsMatch(code,@"\A[A-Z0-9_]{1,80}\z"),"BOOTSTRAP_STATUS_FORMAT");
         return code;
     }
-    private static void Begin(string templatePath,string pinPath)
+    // The old field/file name is kept only for the existing immutable DPAPI format.
+    // A fresh user supplies no certificate and no certificate fingerprint.
+    private static (byte[] Template,byte[] Metadata) FreshInputs(string path)
+    {
+        byte[] raw=PrivateStore.ReadInput(path,8192);
+        using var doc=Guard.Parse(raw,8192);
+        var keys=new[]{"organization_id","source_timezone","sql_host","sql_port","sql_database","sql_user",
+            "https_origin","interval_minutes","lookback_days","max_history_bytes","min_free_bytes"};
+        var d=Guard.Object(doc.RootElement,doc.RootElement.TryGetProperty("certificate_sha256",out _)?
+            keys.Append("certificate_sha256").ToArray():keys);
+        byte[] marker=Encoding.ASCII.GetBytes("IDENT-007 SQL ENCRYPTED WITHOUT CERTIFICATE PIN v1");
+        d["certificate_sha256"]=JsonSerializer.SerializeToElement(Guard.Hash(marker));
+        return (JsonSerializer.SerializeToUtf8Bytes(d),marker);
+    }
+    private static void Resume()
     {
         PrivateStore.AssertAdmin();Provision.LayoutBefore();
         Guard.Require(!Exists(ActivationPath),"DELIVERY_ALREADY_AUTHORIZED");
-        byte[] template=PrivateStore.ReadInput(templatePath,8192),pin=PrivateStore.ReadInput(pinPath,65536);
+        Guard.Require(ProtectedBootstrap.ResumePrepared(ReadIdentity()),"BOOTSTRAP_REQUEST_MISSING");
+        Status("READY_TO_COLLECT",true);Console.WriteLine("BOOTSTRAP=REQUEST_REUSED");
+    }
+    private static void Begin(string templatePath)
+    {
+        var input=FreshInputs(templatePath);
+        BeginCore(input.Template,input.Metadata);
+    }
+    private static void BeginCore(byte[] template,byte[] pin)
+    {
+        PrivateStore.AssertAdmin();Provision.LayoutBefore();
+        Guard.Require(!Exists(ActivationPath),"DELIVERY_ALREADY_AUTHORIZED");
         bool hasIdentity=Exists(IdentityPath);
         Guard.Require(hasIdentity||!Exists(Path.Combine(PrivateStore.Root,"ident00705-handoff")),"BOOTSTRAP_IDENTITY_MISSING");
         var id=hasIdentity?ReadIdentity():ProposedIdentity(template);
@@ -169,8 +194,7 @@ internal static class AutonomousHost
         {
             if(!statusAllowed)return 1;
             string code=e switch {
-                SqlException sql when sql.Number is 18456 or 18452=>"SQL_AUTHENTICATION",
-                SqlException=>"SQL_CONNECTION_OR_QUERY",
+                SqlException sql=>"SQL_NUMBER_"+(sql.Number<0?"N":"P")+Math.Abs((long)sql.Number).ToString(System.Globalization.CultureInfo.InvariantCulture),
                 Blocked b when Regex.IsMatch(b.Message,@"\A[A-Z_]{1,70}\z")=>b.Message,
                 _=>"LOCAL_RUNTIME_FAILURE"};
             try{Status("BLOCKED_"+code);return await WaitForStop(ct).ConfigureAwait(false);}
@@ -194,7 +218,13 @@ internal static class AutonomousHost
             if(args.Length==1&&args[0]=="--service")
             {PrivateStore.AssertService();return Scm.Dispatch(Workload);}
             PrivateStore.AssertAdmin();PrivateStore.VerifyDirectoryLayout();
-            if(args.Length==3&&args[0]=="--begin"){Begin(args[1],args[2]);return 0;}
+            if(args.Length==2&&args[0]=="--begin"){Begin(args[1]);return 0;}
+            if(args.Length==1&&args[0]=="--resume"){Resume();return 0;}
+#if IDENT007_AUTONOMOUS_LAB
+            // Exercise the historical request format in the disposable lab.
+            if(args.Length==3&&args[0]=="--lab-begin-legacy")
+            {BeginCore(PrivateStore.ReadInput(args[1],8192),PrivateStore.ReadInput(args[2],65536));return 0;}
+#endif
             if(args.Length==1&&args[0]=="--complete"){Complete();return 0;}
             if(args.Length==1&&args[0]=="--authorize-delivery"){AuthorizeDelivery();return 0;}
             if(args.Length==1&&args[0]=="--phase")
