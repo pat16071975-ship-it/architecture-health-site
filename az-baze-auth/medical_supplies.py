@@ -1,6 +1,7 @@
 """Single-stock monthly supplies ledger. No financial-report integration or seeded items."""
 import io
 import json
+from pathlib import Path
 import re
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -340,6 +341,22 @@ def register(app, db, permission_required, require_csrf, csrf_token, user_permis
             return str(exc), 400
 
     app.add_url_rule('/accounting/medical-supplies/', 'medical_supplies', permission_required('accounting')(page))
+
+    @app.get('/accounting/medical-supplies/instruction')
+    @permission_required('accounting')
+    def medical_supplies_guide():
+        guide = Path(__file__).resolve().parent / 'medical_supplies_guide.docx'
+        if not guide.is_file() or guide.is_symlink():
+            abort(404)
+        response = send_file(
+            guide, as_attachment=True,
+            download_name='Инструкция_Медрасходка_AZ_BAZE.docx',
+            mimetype='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            max_age=0)
+        response.headers['Cache-Control'] = 'private, no-store'
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        return response
+
 
     stock_import.register(app, db, permission_required, require_csrf, csrf_token, rights)
     daily.register(app, db, permission_required, require_csrf, csrf_token, rights)

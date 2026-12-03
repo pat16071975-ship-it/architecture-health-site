@@ -117,6 +117,30 @@ class IncomingDocumentTests(unittest.TestCase):
                 self.conn.execute("SELECT * FROM users WHERE id=5").fetchone()
             ))
 
+    def test_medical_guide_readonly_accounting_access(self):
+        path = "/accounting/medical-supplies/instruction"
+        original_db = self.dbpath.read_bytes()
+        reader = self.client(3)
+        response = reader.get(path)
+        self.addCleanup(response.close)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Content-Type"],
+                         "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        self.assertIn("attachment", response.headers["Content-Disposition"])
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        expected = Path(__file__).with_name("medical_supplies_guide.docx").read_bytes()
+        self.assertEqual(response.data, expected)
+        with zipfile.ZipFile(io.BytesIO(response.data)) as archive:
+            self.assertIsNone(archive.testzip())
+            self.assertIn("word/document.xml", archive.namelist())
+        self.assertEqual(self.client(4).get(path).status_code, 403)
+        self.assertEqual(self.client().get(path).status_code, 302)
+        for suffix in ("?tab=movement", "?tab=stock", "?tab=order", "?tab=catalog", "?tab=history", "incoming/"):
+            html = reader.get("/accounting/medical-supplies/" + suffix).get_data(as_text=True)
+            self.assertIn("Скачать инструкцию", html)
+            self.assertIn(path, html)
+        self.assertEqual(self.dbpath.read_bytes(), original_db)
+
     def test_nav_from_all_three_med_supplies_views_and_empty_state(self):
         c = self.client(2)
         self.assertTrue(inbox.ready(self.conn))

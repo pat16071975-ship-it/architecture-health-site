@@ -19,6 +19,7 @@
 <a class="btn {{ 'primary' if tab==key else '' }}" {% if tab==key %}aria-current="page"{% endif %} href="{{ url_for('medical_supplies', month=month, tab=key) }}">{{ label }}</a>
 {% endfor %}
 <a class="btn" href="{{ url_for('medical_supplies_inbox') }}">Входящие документы</a>
+<a class="btn" data-medical-guide href="{{ url_for('medical_supplies_guide') }}" title="Инструкция Word (.docx)">Скачать инструкцию</a>
 </nav>
 <div class="med-upload">{% include 'medical_supplies_upload.html' %}</div>
 {% if error %}<p class="error" role="alert">{{ error }} Введённые значения не сохранены.</p>{% endif %}

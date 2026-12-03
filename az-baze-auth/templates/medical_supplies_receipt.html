@@ -6,7 +6,7 @@
 .rc-table td,.rc-table th{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left}.rc-table th{font-size:11px;color:#526058;background:#f2eee5}.rc-table td.num,.rc-table th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.rc-folder{background:#e5ece5;font-weight:600}.rc-summary{font-size:14px;display:flex;flex-wrap:wrap;gap:22px;align-items:baseline}.rc-muted{font-size:11px;color:var(--muted)}.rc-error{color:var(--red);font-size:12px;line-height:1.55}.rc-confirm{display:flex;gap:8px;align-items:flex-start;font-size:12px;line-height:1.5;margin:12px 0}.rc-confirm input{flex-shrink:0;margin-top:3px}.rc-card input[type=date]{font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px}.rc-card h3{margin:0 0 8px;color:var(--green);font-size:17px}
 @media(max-width:650px){.rc-card{padding:12px}.rc-table{min-width:560px}}
 </style>
-<div class="rc-head"><h2>Медрасходка · {{ 'Архив' if plan.archived else 'К учёту' }}</h2><a class="btn" href="{{ url_for('medical_supplies_inbox',stage='archive' if plan.archived else 'ready') }}">К документам</a></div>
+<div class="rc-head"><h2>Медрасходка · {{ 'Архив' if plan.archived else 'К учёту' }}</h2><div class="row"><a class="btn" data-medical-guide href="{{ url_for('medical_supplies_guide') }}" title="Инструкция Word (.docx)">Скачать инструкцию</a><a class="btn" href="{{ url_for('medical_supplies_inbox',stage='archive' if plan.archived else 'ready') }}">К документам</a></div></div>
 <div class="card rc-card">
 <h3>{{ plan.doc.original_name }}</h3>
 <div class="rc-muted">{{ plan.doc.counterparty or 'Поставщик не указан' }}{% if plan.doc.document_date %} · {{ plan.doc.document_date }}{% endif %}</div>

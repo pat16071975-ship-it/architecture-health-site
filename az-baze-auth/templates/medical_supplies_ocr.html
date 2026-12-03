@@ -39,7 +39,7 @@
 }
 @media(max-width:430px){.ocr-card{padding:12px}.ocr-head h2{font-size:21px}.ocr-grid{grid-template-columns:1fr}.ocr-main-row{gap:10px}.ocr-actions .btn{max-width:100%}}
 </style>
-<div class="ocr-head"><h2>Медрасходка · Разбор документа</h2><a class="btn" href="{{ url_for('medical_supplies_inbox',id=doc.id) }}">К входящим</a></div>
+<div class="ocr-head"><h2>Медрасходка · Разбор документа</h2><div class="row"><a class="btn" data-medical-guide href="{{ url_for('medical_supplies_guide') }}" title="Инструкция Word (.docx)">Скачать инструкцию</a><a class="btn" href="{{ url_for('medical_supplies_inbox',id=doc.id) }}">К входящим</a></div></div>
 <section class="card ocr-card">
   <strong class="ocr-file">{{ doc.original_name }}</strong>
   <div class="ocr-actions">
