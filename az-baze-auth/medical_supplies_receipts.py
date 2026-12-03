@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from datetime import date, timedelta
 from decimal import Decimal
@@ -79,14 +80,26 @@ def init_schema(conn):
     nullable=cols[1][3]==0 and cols[2][3]==0
     if not nullable and (cols[1][3]!=1 or cols[2][3]!=1):
         raise RuntimeError("RECEIPT_DAILY_NULLABILITY_UNEXPECTED")
+    # Match the actual legacy CREATE statement before replacing it. Refuse
+    # a customized table rather than silently dropping a constraint.
+    import medical_supplies_daily as daily
+    original_sql=conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='med_supply_daily_items'").fetchone()[0]
+    legacy=daily.SCHEMA.split("CREATE TABLE IF NOT EXISTS med_supply_daily_items (",1)[1].split(";",1)[0]
+    legacy="CREATE TABLE med_supply_daily_items ("+legacy
+    def normalized(sql):
+        return re.sub(r'[\s"]+',"",sql.replace("IF NOT EXISTS","")).rstrip(";").casefold()
+    expected=DAILY_SQL.format(name="med_supply_daily_items") if nullable else legacy
+    if normalized(original_sql)!=normalized(expected):
+        raise RuntimeError("RECEIPT_DAILY_DEFINITION_UNEXPECTED")
     foreign=conn.execute("PRAGMA foreign_keys").fetchone()[0]
     conn.execute("PRAGMA foreign_keys=OFF")
     try:
         conn.execute("BEGIN IMMEDIATE")
         if not nullable:
             if conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE tbl_name='med_supply_daily_items' "
-                "AND (type='trigger' OR (type='index' AND sql IS NOT NULL))"
+                "SELECT 1 FROM sqlite_master WHERE (tbl_name='med_supply_daily_items' "
+                "AND (type='trigger' OR (type='index' AND sql IS NOT NULL))) "
+                "OR (type='view' AND instr(lower(sql),'med_supply_daily_items')>0)"
             ).fetchone():
                 raise RuntimeError("RECEIPT_DAILY_CUSTOM_SCHEMA")
             before=[tuple(r) for r in conn.execute(
