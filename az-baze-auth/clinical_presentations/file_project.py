@@ -7,6 +7,7 @@ upload archive. The private root is not served by nginx or Flask static files.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 import fcntl
 import hashlib
@@ -162,6 +163,30 @@ def _write(path, raw):
         if os.path.exists(name): os.unlink(name)
 
 
+@dataclass(frozen=True)
+class PresentationAccess:
+    """Trusted request-local capabilities; never read from form fields."""
+    actor_id: int
+    view_all: bool = False
+    edit_all: bool = False
+    download_all: bool = False
+
+    def allows(self, owner_id, action):
+        if type(self.actor_id) is not int or self.actor_id<=0 or type(owner_id) is not int or owner_id<=0:
+            return False
+        if action not in ("view","edit","download"):
+            return False
+        if self.actor_id==owner_id:
+            return True
+        if action=="view":
+            # Opening the project is necessary to edit or download it.
+            # Neither capability grants the other operation.
+            return self.view_all is True or self.edit_all is True or self.download_all is True
+        if action=="edit":
+            return self.edit_all is True
+        return self.download_all is True
+
+
 class ProjectStore:
     def __init__(self,root):
         self.root=Path(root)
@@ -176,11 +201,12 @@ class ProjectStore:
         _private(p,directory=True)
         return p
 
-    def load(self,p,actor):
+    def load(self,p,actor,*,action="view"):
         obj=json.loads(_read(p/"presentation.json",MAX_PROJECT_JSON))
         if obj.get("id")!=p.name or obj.get("schema")!=1:
             raise RuntimeError("Повреждён файл презентации.")
-        if type(actor) is not int or obj.get("owner_id")!=actor:
+        access=actor if isinstance(actor,PresentationAccess) else PresentationAccess(actor)
+        if not access.allows(obj.get("owner_id"),action):
             raise FileNotFoundError
         return obj
 
@@ -191,7 +217,7 @@ class ProjectStore:
         _write(p/"presentation.json",raw)
 
     @contextmanager
-    def locked(self,pid,actor):
+    def locked(self,pid,actor,*,action="view"):
         p=self.path(pid)
         fd=os.open(p/".lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW,0o600)
         try:
@@ -199,7 +225,7 @@ class ProjectStore:
             if not stat.S_ISREG(st.st_mode) or st.st_uid!=os.geteuid() or st.st_nlink!=1 or st.st_mode&0o077:
                 raise RuntimeError("Небезопасный файл блокировки.")
             fcntl.flock(fd,fcntl.LOCK_EX)
-            yield p,self.load(p,actor)
+            yield p,self.load(p,actor,action=action)
         finally:
             os.close(fd)
 
@@ -230,7 +256,7 @@ class ProjectStore:
     def add_date(self,pid,actor,value,title=""):
         d=day(value)
         title=label(title) if title.strip() else ""
-        with self.locked(pid,actor) as (p,obj):
+        with self.locked(pid,actor,action="edit") as (p,obj):
             if d not in obj["stages"]:
                 obj["stages"][d]={"label":title,"cells":{}}
                 self.save(p,obj)
@@ -241,7 +267,7 @@ class ProjectStore:
         if shape.kind=="t":raise ValueError("Эта позиция предназначена для текста.")
         if shape.kind=="m" and confirmed is not True:
             raise ValueError("Подтвердите выбранный стоп-кадр видеопробы.")
-        with self.locked(pid,actor) as (p,obj):
+        with self.locked(pid,actor,action="edit") as (p,obj):
             if d not in obj["stages"]:raise ValueError("Сначала добавьте дату обследования.")
             data,record=optimize_photo(raw)
             filename="asset-"+record["sha256"]+"."+record.pop("ext")
@@ -267,7 +293,7 @@ class ProjectStore:
         d=day(value);key,shape=cell(slide,index)
         if shape.kind!="t":raise ValueError("Эта позиция предназначена для фото.")
         text=label(text,180)
-        with self.locked(pid,actor) as (p,obj):
+        with self.locked(pid,actor,action="edit") as (p,obj):
             if d not in obj["stages"]:raise ValueError("Сначала добавьте дату.")
             obj["stages"][d]["cells"][key]={"kind":"t","text":text}
             self.save(p,obj)
@@ -276,7 +302,7 @@ class ProjectStore:
         d=day(value);key,shape=cell(slide,index)
         for v,lo,hi in ((scale,.6,1.5),(dx,-.2,.2),(dy,-.2,.2),(rotation,-12,12)):
             if type(v) not in (int,float) or not lo<=v<=hi:raise ValueError("Недопустимое выравнивание.")
-        with self.locked(pid,actor) as (p,obj):
+        with self.locked(pid,actor,action="edit") as (p,obj):
             entry=obj["stages"].get(d,{}).get("cells",{}).get(key)
             if not entry or shape.kind=="t" or "file" not in entry:raise FileNotFoundError
             entry["alignment"]={"scale":scale,"dx":dx,"dy":dy,"rotation":rotation}
@@ -303,7 +329,7 @@ class ProjectStore:
             return render_page(p,obj,dates,slide,font)
 
     def save_version(self,pid,actor,dates,font):
-        with self.locked(pid,actor) as (p,obj):
+        with self.locked(pid,actor,action="edit") as (p,obj):
             dates=validate_dates(obj,dates)
             used=sorted({int(k.split("-")[0]) for d in dates for k in obj["stages"][d]["cells"]})
             if not used:raise ValueError("Добавьте хотя бы одну фотографию или подпись.")
@@ -329,7 +355,7 @@ class ProjectStore:
 
     def version(self,pid,actor,vid,slide=None):
         if not isinstance(vid,str) or not ID.fullmatch(vid):raise FileNotFoundError
-        with self.locked(pid,actor) as (p,obj):
+        with self.locked(pid,actor,action="download" if slide is None else "view") as (p,obj):
             v=next((x for x in obj["versions"] if x["id"]==vid),None)
             if v is None:raise FileNotFoundError
             data=_read(p/("version-"+vid+".zip"),MAX_VERSION)

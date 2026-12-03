@@ -6,9 +6,12 @@ from pathlib import Path
 import re
 
 from flask import Blueprint,abort,flash,g,redirect,render_template,request,send_file,url_for
-from .file_project import ProjectStore,MAX_UPLOAD,GEOMETRY,TITLES,cell,day
+from .file_project import ProjectStore,PresentationAccess,MAX_UPLOAD,GEOMETRY,TITLES,cell,day
 
 CLINICAL_PERMISSION="clinical_presentations_create"
+VIEW_ALL="clinical_presentations_view_all"
+EDIT_ALL="clinical_presentations_edit_all"
+DOWNLOAD_ALL="clinical_presentations_download_all"
 ROOT=Path("/var/lib/az-baze/clinical-presentations")
 FONT=Path(__file__).parent/"assets"/"Montserrat.ttf"
 
@@ -31,6 +34,11 @@ def register(app,core,*,root=ROOT,font=FONT):
         value=g.user["id"]
         if type(value) is not int or value<=0:abort(403)
         return value
+
+    def access():
+        uid=actor()
+        grants=core.explicit_permissions(uid)
+        return PresentationAccess(uid,VIEW_ALL in grants,EDIT_ALL in grants,DOWNLOAD_ALL in grants)
 
     def integer(name):
         value=request.form.get(name,"")
@@ -67,7 +75,7 @@ def register(app,core,*,root=ROOT,font=FONT):
     @bp.get("")
     @bp.get("/")
     def index():
-        return render_template("clinical_presentations_files.html",projects=store.list(actor()),project=None,
+        return render_template("clinical_presentations_files.html",projects=store.list(access()),project=None,
                                csrf=core.csrf_token())
 
     @bp.post("/create")
@@ -77,7 +85,8 @@ def register(app,core,*,root=ROOT,font=FONT):
 
     @bp.get("/<pid>")
     def edit(pid):
-        with store.locked(pid,actor()) as (_p,obj):
+        rights=access()
+        with store.locked(pid,rights) as (_p,obj):
             dates=sorted(obj["stages"])
             d=request.args.get("date","")
             if d not in dates:d=dates[-1] if dates else ""
@@ -92,11 +101,13 @@ def register(app,core,*,root=ROOT,font=FONT):
                 cells.append({"index":i,"kind":shape.kind,"record":obj["stages"].get(d,{}).get("cells",{}).get(key)})
             return render_template("clinical_presentations_files.html",projects=None,project=obj,pid=pid,
                                    dates=dates,date=d,compare=other,slide=slide,cells=cells,titles=TITLES,
-                                   slides=range(1,len(GEOMETRY)+1),csrf=core.csrf_token())
+                                   slides=range(1,len(GEOMETRY)+1),csrf=core.csrf_token(),
+                                   can_edit=rights.allows(obj["owner_id"],"edit"),
+                                   can_download=rights.allows(obj["owner_id"],"download"))
 
     @bp.post("/<pid>/date")
     def add_date(pid):
-        d=store.add_date(pid,actor(),request.form.get("date",""),request.form.get("label",""))
+        d=store.add_date(pid,access(),request.form.get("date",""),request.form.get("label",""))
         return editor(pid,date=d)
 
     @bp.post("/<pid>/photo")
@@ -105,7 +116,7 @@ def register(app,core,*,root=ROOT,font=FONT):
         photo=request.files.get("photo")
         if photo is None:raise ValueError("Выберите фотографию.")
         raw=photo.stream.read(MAX_UPLOAD+1)
-        record=store.put_photo(pid,actor(),d,s,i,raw,request.form.get("confirm_still")=="yes")
+        record=store.put_photo(pid,access(),d,s,i,raw,request.form.get("confirm_still")=="yes")
         del raw
         flash("Фото обработано: %.2f МБ → %.2f МБ."%(record["input_bytes"]/1048576,record["stored_bytes"]/1048576))
         return editor(pid,date=d,slide=s,compare=request.form.get("compare",""))
@@ -113,7 +124,7 @@ def register(app,core,*,root=ROOT,font=FONT):
     @bp.post("/<pid>/text")
     def caption(pid):
         d=day(request.form.get("date",""));s=integer("slide");i=integer("index")
-        store.put_text(pid,actor(),d,s,i,request.form.get("text",""))
+        store.put_text(pid,access(),d,s,i,request.form.get("text",""))
         return editor(pid,date=d,slide=s,compare=request.form.get("compare",""))
 
     @bp.post("/<pid>/align")
@@ -121,7 +132,7 @@ def register(app,core,*,root=ROOT,font=FONT):
         d=day(request.form.get("date",""));s=integer("slide");i=integer("index")
         if request.form.get("confirm")!="yes":raise ValueError("Подтвердите выравнивание.")
         values=[float(request.form.get(k,"")) for k in ("scale","dx","dy","rotation")]
-        store.align(pid,actor(),d,s,i,*values)
+        store.align(pid,access(),d,s,i,*values)
         return editor(pid,date=d,slide=s,compare=request.form.get("compare",""))
 
     def selected():
@@ -136,27 +147,27 @@ def register(app,core,*,root=ROOT,font=FONT):
 
     @bp.get("/<pid>/photo/<date>/<int:slide>/<int:index>")
     def photo(pid,date,slide,index):
-        raw,mime=store.get_photo(pid,actor(),date,slide,index)
+        raw,mime=store.get_photo(pid,access(),date,slide,index)
         return payload(raw,mime)
 
     @bp.get("/<pid>/preview/<int:slide>")
     def preview(pid,slide):
-        return payload(store.preview(pid,actor(),selected(),slide,font),"image/jpeg")
+        return payload(store.preview(pid,access(),selected(),slide,font),"image/jpeg")
 
     @bp.post("/<pid>/save")
     def save(pid):
-        record=store.save_version(pid,actor(),selected(),font)
+        record=store.save_version(pid,access(),selected(),font)
         flash("Презентация сохранена: %d слайдов."%len(record["slides"]))
         return editor(pid,date=request.form.get("date",""),compare=request.form.get("compare",""))
 
     @bp.get("/<pid>/version/<vid>")
     def version(pid,vid):
-        raw,mime=store.version(pid,actor(),vid)
+        raw,mime=store.version(pid,access(),vid)
         return payload(raw,mime,True,"clinical-presentation.zip")
 
     @bp.get("/<pid>/version/<vid>/<int:slide>")
     def version_slide(pid,vid,slide):
-        raw,mime=store.version(pid,actor(),vid,slide)
+        raw,mime=store.version(pid,access(),vid,slide)
         return payload(raw,mime)
 
     app.register_blueprint(bp)

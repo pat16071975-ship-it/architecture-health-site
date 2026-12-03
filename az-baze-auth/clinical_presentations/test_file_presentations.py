@@ -22,13 +22,15 @@ class PresentationTest(unittest.TestCase):
         self.user={"id":7,"active":1,"must_change_password":0}
         self.owner=True
         self.clinical_grants=set()
+        self.extra_grants={}
         @self.app.before_request
         def user():g.user=self.user
         @self.app.get("/")
         def home():return '<nav><a href="/reports/">Отчёты</a></nav>'
         class Core:
             def is_owner(_,u):return bool(u and self.owner and u["id"]==7)
-            def explicit_permissions(_,uid):return {"clinical_presentations_create"} if uid in self.clinical_grants else set()
+            def explicit_permissions(_,uid):
+                return ({"clinical_presentations_create"} if uid in self.clinical_grants else set()) | self.extra_grants.get(uid,set())
             def csrf_token(_):return "synthetic-csrf"
             def require_csrf(_):
                 if request.form.get("csrf")!="synthetic-csrf":abort(403)
@@ -102,6 +104,72 @@ class PresentationTest(unittest.TestCase):
         self.clinical_grants.clear()
         self.assertEqual(self.client.get(own.location).status_code,403)
         self.assertNotIn(b'az-clinical-menu',self.client.get("/").data)
+
+    def test_independent_cross_presentation_capabilities(self):
+        day="2026-02-01"
+        owner_route=self.client.post("/clinical-presentations/create",
+            data={"title":"Synthetic owner presentation","csrf":"synthetic-csrf"}).location
+        self.client.post(owner_route+"/date",data={"date":day,"csrf":"synthetic-csrf"})
+        image=io.BytesIO()
+        Image.new("RGB",(640,480),"#286f83").save(image,"PNG")
+        raw=image.getvalue()
+        self.assertEqual(self.client.post(owner_route+"/photo",data={
+            "date":day,"slide":"2","index":"1","csrf":"synthetic-csrf",
+            "photo":(io.BytesIO(raw),"input.png")},content_type="multipart/form-data").status_code,303)
+        self.assertEqual(self.client.post(owner_route+"/save",data={"date":day,"csrf":"synthetic-csrf"}).status_code,303)
+        pid=owner_route.rsplit("/",1)[1]
+        path=self.root/pid
+        obj=json.loads((path/"presentation.json").read_bytes())
+        vid=obj["versions"][0]["id"]
+        version=owner_route+"/version/"+vid
+        old=self.client.get(version).data
+        self.user={"id":8,"active":1,"must_change_password":0}
+        self.owner=False
+        self.clinical_grants.add(8)
+        own=self.client.post("/clinical-presentations/create",data={"title":"Synthetic staff case","csrf":"synthetic-csrf"}).location
+        self.assertEqual(self.client.post(own+"/date",data={"date":day,"csrf":"synthetic-csrf"}).status_code,303)
+        self.assertEqual(self.client.post(own+"/text",data={"date":day,"slide":"1","index":"1","text":"Own caption","csrf":"synthetic-csrf"}).status_code,303)
+        self.assertEqual(self.client.post(own+"/save",data={"date":day,"csrf":"synthetic-csrf"}).status_code,303)
+        own_obj=json.loads((self.root/own.rsplit("/",1)[1]/"presentation.json").read_bytes())
+        self.assertEqual(self.client.get(own+"/version/"+own_obj["versions"][0]["id"]).status_code,200)
+        for mask in range(8):
+            with self.subTest(mask=mask):
+                view,edit,download=(bool(mask&1),bool(mask&2),bool(mask&4))
+                self.extra_grants[8]={key for key,enabled in (
+                    ("clinical_presentations_view_all",view),
+                    ("clinical_presentations_edit_all",edit),
+                    ("clinical_presentations_download_all",download)) if enabled}
+                readable=view or edit or download
+                page=self.client.get(owner_route,query_string={"date":day,"slide":"2"})
+                self.assertEqual(page.status_code,200 if readable else 404)
+                listing=self.client.get("/clinical-presentations/").data
+                self.assertEqual(b"Synthetic owner presentation" in listing,readable)
+                self.assertIn(b"Synthetic staff case",listing)
+                if readable:
+                    self.assertEqual(b' name="photo"' in page.data,edit)
+                    self.assertEqual("Скачать JPEG (ZIP)".encode() in page.data,download)
+                self.assertEqual(self.client.get(owner_route+"/photo/"+day+"/2/1").status_code,200 if readable else 404)
+                self.assertEqual(self.client.get(owner_route+"/preview/2",query_string={"date":day}).status_code,200 if readable else 404)
+                self.assertEqual(self.client.get(version+"/2").status_code,200 if readable else 404)
+                self.assertEqual(self.client.get(version).status_code,200 if download else 404)
+                before=(path/"presentation.json").read_bytes()
+                form={"date":day,"slide":"2","index":"1","csrf":"synthetic-csrf","confirm":"yes",
+                      "scale":"1","dx":"0","dy":"0","rotation":"0"}
+                self.assertEqual(self.client.post(owner_route+"/align",data=form).status_code,303 if edit else 404)
+                self.assertEqual(self.client.post(owner_route+"/date",data={"date":"2026-03-01","csrf":"synthetic-csrf"}).status_code,303 if edit else 404)
+                self.assertEqual(self.client.post(owner_route+"/text",data={"date":day,"slide":"1","index":"1","text":"Shared caption","csrf":"synthetic-csrf"}).status_code,303 if edit else 404)
+                self.assertEqual(self.client.post(owner_route+"/photo",data={
+                    "date":day,"slide":"2","index":"1","csrf":"synthetic-csrf",
+                    "photo":(io.BytesIO(raw),"input.png")},content_type="multipart/form-data").status_code,303 if edit else 404)
+                self.assertEqual(self.client.post(owner_route+"/save",data={"date":day,"csrf":"synthetic-csrf"}).status_code,303 if edit else 404)
+                if not edit:self.assertEqual((path/"presentation.json").read_bytes(),before)
+                saved=json.loads((path/"presentation.json").read_bytes())
+                self.assertEqual(saved["owner_id"],7)
+                self.assertEqual((path/("version-"+vid+".zip")).read_bytes(),old)
+        self.extra_grants[8]={"clinical_presentations_view_all","clinical_presentations_edit_all","clinical_presentations_download_all"}
+        self.clinical_grants.clear()
+        self.assertEqual(self.client.get(owner_route).status_code,403)
+        self.assertEqual(self.client.get(version).status_code,403)
 
     def test_invalid_images_and_paths(self):
         with self.assertRaises(ValueError):optimize_photo(b"<html>not an image</html>")
