@@ -34,6 +34,7 @@ CATALOG = {
         ('administrators', 'Администраторы', '/administrators/'),
         ('nn', 'Варикоза нет - KZ', '/nn/'),
         ('control', 'Контроль', '/control/'),
+        ('clinical-presentations', 'Клинические презентации', '/clinical-presentations/'),
     ]),
     'reports': ('Отчёты', [
         ('attention', 'Требует внимания', '/reports/attention/'),
