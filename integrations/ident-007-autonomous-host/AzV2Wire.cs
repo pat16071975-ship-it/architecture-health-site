@@ -94,7 +94,7 @@ internal sealed record AzV2Packet(string BatchId,long Sequence,string SnapshotId
         var schema=Guard.Object(d["schema"],"version","money_scale","qty_scale");
         Guard.Int(schema,"version",1,1);
         foreach(var key in new[]{"money_scale","qty_scale"})
-            if(schema[key].ValueKind!=JsonValueKind.Null)Guard.Int(schema,key,0,18);
+            if(schema[key].ValueKind!=JsonValueKind.Null)Guard.Int(schema,key,0,key=="money_scale"?18:38);
         var c=Guard.Object(d["control"],"row_count","totals","snapshot_row_count","snapshot_totals","unavailable_fields");
         Guard.Require(c["totals"].ValueKind==JsonValueKind.Object&&c["snapshot_totals"].ValueKind==JsonValueKind.Object,
             "V2_TOTALS");
@@ -161,7 +161,7 @@ internal sealed record AzV2Packet(string BatchId,long Sequence,string SnapshotId
             Guard.Int(a,"sequence",1)==Sequence&&T("payload_sha256")==Digest&&
             T("status") is "accepted" or "already_accepted","V2_ACK_MISMATCH");
         var accepted=Time(T("accepted_at"));
-        Guard.Require(accepted>=Observed&&accepted<=now.AddMinutes(5),"V2_ACK_TIME");
+        Guard.Require(accepted<=now.AddMinutes(5),"V2_ACK_TIME");
     }
     internal static long ParseStatus(byte[] raw,AzV2Binding b,DateTimeOffset now)
     {

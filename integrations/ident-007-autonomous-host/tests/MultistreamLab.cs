@@ -89,6 +89,34 @@ internal static class MultistreamLab
         }
     }
     private static AzV2Outbox Open(AzV2Binding b,IAzV2Files f)=>new(b,f,Now,Profile,Snapshot);
+    // Executed ONLY by the existing disposable Windows LAB service, before
+    // its original financial delivery. Reopening exercises actual protected
+    // file persistence under the original service identity.
+    internal static void RunProtected()
+    {
+        PrivateStore.AssertService();
+        var b=Binding(Stream);
+        string directory=Path.Combine(PrivateStore.State,"az-v2-"+b.Stream);
+        Directory.CreateDirectory(directory);
+        var entropy=System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.ASCII.GetBytes("SYNTHETIC_MULTISTREAM_LAB"));
+        var files=new AzV2PrivateFiles(directory,b,entropy,16*1024*1024,0);
+        var q=Open(b,files);
+        if(q.LastSequence==0)
+        {
+            string snapshot=Guid.NewGuid().ToString("D");
+            var a=Packet(b,snapshot,1,2,1,"1");var c=Packet(b,snapshot,2,2,2,"2");
+            q.Append(new[]{a,c},Now);
+            q=Open(b,files);Require(q.PendingBytes(Now).SequenceEqual(a),"PROTECTED_REOPEN");
+            string part=files.Names().Single(x=>x.StartsWith("part-",StringComparison.Ordinal)&&x.EndsWith("-0000000000000001.bin",StringComparison.Ordinal));
+            var cipher=PrivateStore.Read(Path.Combine(directory,part),Dpapi.PrivateStoreLimit,true);
+            Require(!cipher.SequenceEqual(a),"PROTECTED_CIPHERTEXT");
+            q.Ack(Ack(b,a),Now);q=Open(b,files);
+            Require(q.Acked==1&&q.PendingBytes(Now).SequenceEqual(c),"PROTECTED_REOPEN_ACK");
+            q.Ack(Ack(b,c),Now);
+        }
+        q=Open(b,files);Require(q.LastSequence==2&&q.Acked==2&&!q.HasPending,"PROTECTED_RESTART");
+    }
+
     internal static async Task Run()
     {
         var b=Binding(Stream);var f=new Files();var q=Open(b,f);string snap=Guid.NewGuid().ToString("D");

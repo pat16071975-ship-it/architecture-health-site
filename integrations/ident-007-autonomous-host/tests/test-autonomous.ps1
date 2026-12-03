@@ -3,7 +3,7 @@
 param([Parameter(Mandatory=$true)][string]$LabPackage,[switch]$Fresh)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cne 'refs/heads/feat/ident-007-encrypted-sql-20261203'){throw 'DISPOSABLE_ONLY'}
+if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cnotin @('refs/heads/feat/ident-007-encrypted-sql-20261203','refs/heads/feat/ident-007-multistream-core-20261203')){throw 'DISPOSABLE_ONLY'}
 $name='AzIdent006C'
 $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'AZ-IDENT006C'
 if((Test-Path -LiteralPath $root) -or (Get-Service -Name $name -ErrorAction SilentlyContinue)){throw 'LAB_TARGET_EXISTS'}
@@ -89,13 +89,17 @@ try{
     if($LASTEXITCODE -ne 0 -or 'LOCAL_SEQUENCE=1; ACKED_SEQUENCE=1' -cnotin $progress){throw 'LAB_ACK_READBACK'}
     $ack=Join-Path $journal 'ack-0000000000000001.bin'
     $ackHash=(Get-FileHash -LiteralPath $ack -Algorithm SHA256).Hash
-    Write-Output 'AUTONOMOUS_LAB_FIRST_DELIVERY=PASS; REAL_DPAPI=YES; ORIGINAL_CYCLE=YES; RECEIVER=IN_PROCESS_FAKE'
+    $v2Ack=Join-Path $root 'state\az-v2-22222222-2222-4222-8222-222222222222\ack-0000000000000002.bin'
+    if(-not (Test-Path -LiteralPath $v2Ack -PathType Leaf)){throw 'LAB_V2_DURABLE_ACK_MISSING'}
+    $v2AckHash=(Get-FileHash -LiteralPath $v2Ack -Algorithm SHA256).Hash
+    Write-Output 'AUTONOMOUS_LAB_FIRST_DELIVERY=PASS; REAL_DPAPI=YES; ORIGINAL_CYCLE=YES; RECEIVER=IN_PROCESS_FAKE; V2_PRIVATE_FILES=PASS'
     Run @('-Mode','Disable')
     Run @('-Mode','Enable')
     Start-Sleep -Seconds 2
     $progress=@(& $installed --progress)
     if($LASTEXITCODE -ne 0 -or 'LOCAL_SEQUENCE=1; ACKED_SEQUENCE=1' -cnotin $progress -or (Get-FileHash -LiteralPath $ack -Algorithm SHA256).Hash -cne $ackHash){throw 'LAB_RESTART_CHANGED_ACK'}
-    Write-Output 'AUTONOMOUS_LAB_RESTART=PASS; ACK_UNCHANGED=YES'
+    if((Get-FileHash -LiteralPath $v2Ack -Algorithm SHA256).Hash -cne $v2AckHash){throw 'LAB_V2_ACK_CHANGED'}
+    Write-Output 'AUTONOMOUS_LAB_RESTART=PASS; ACK_UNCHANGED=YES; V2_ACK_UNCHANGED=YES'
     Run @('-Mode','Disable')
     Write-Output 'AUTONOMOUS_LAB=PASS; REAL_IDENT=NONE; HTTP=NONE; SYSTEM_ACL_WRITES=NONE; EX18_4=UNTOUCHED'
 }finally{
