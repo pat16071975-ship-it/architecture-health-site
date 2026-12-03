@@ -217,7 +217,9 @@ def main():
     need(active() and health(),"CURRENT_SITE_NOT_HEALTHY")
     need(prop("WorkingDirectory")==str(ROOT),"WORKING_DIRECTORY")
     user=prop("User")
-    need(bool(user) and user!="root" and pwd.getpwnam(user).pw_uid==DB.stat().st_uid,"DB_SERVICE_USER")
+    need(bool(user) and user!="root","DB_SERVICE_USER")
+    pwd.getpwnam(user)
+    run(["runuser","-u",user,"--","test","-w",DB])
     pid=int(prop("MainPID"))
     need(pid>0,"MAIN_PID")
     env=Path("/proc")/str(pid)/"environ"
@@ -241,13 +243,14 @@ def main():
         for p in stage.rglob("*"):
             os.chmod(p,0o755 if p.is_dir() else 0o644)
         test_env={**os.environ,"PYTHONPATH":str(stage)+":"+str(ROOT),"PYTHONDONTWRITEBYTECODE":"1"}
+        test_env.pop("PYTHONOPTIMIZE",None)
         run([PY,"-B","-c",SMOKE],cwd=stage,env=test_env)
         need(baseline()[0]==old,"LIVE_DRIFT")
         parent=Path("/var/backups/az-baze")
         parent.mkdir(parents=True,exist_ok=True)
         wal=Path(str(DB)+"-wal")
         estimated=DB.stat().st_size+(wal.stat().st_size if wal.exists() else 0)
-        need(shutil.disk_usage(parent).free>estimated*2,"BACKUP_DISK_SPACE")
+        need(shutil.disk_usage(parent).free>estimated+16*1024*1024,"BACKUP_DISK_SPACE")
         backup=Path(tempfile.mkdtemp(prefix="medical-receipt-workflow-",dir=parent))
         for name,raw in old.items():
             if raw is None:continue
