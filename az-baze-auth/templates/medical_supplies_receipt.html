@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block content %}
+<style>
+.shell{width:min(1360px,96vw)}.rc-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.rc-head h2{color:var(--green);font-size:23px;margin:0}.rc-card{padding:16px;margin:12px 0}.rc-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}.rc-table{width:100%;border-collapse:collapse;font-size:12px}
+.rc-table td,.rc-table th{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left}.rc-table th{font-size:11px;color:#526058;background:#f2eee5}.rc-table td.num,.rc-table th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}.rc-folder{background:#e5ece5;font-weight:600}.rc-summary{font-size:14px;display:flex;flex-wrap:wrap;gap:22px;align-items:baseline}.rc-muted{font-size:11px;color:var(--muted)}.rc-error{color:var(--red);font-size:12px;line-height:1.55}.rc-confirm{display:flex;gap:8px;align-items:flex-start;font-size:12px;line-height:1.5;margin:12px 0}.rc-confirm input{flex-shrink:0;margin-top:3px}.rc-card input[type=date]{font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px}.rc-card h3{margin:0 0 8px;color:var(--green);font-size:17px}
+@media(max-width:650px){.rc-card{padding:12px}.rc-table{min-width:560px}}
+</style>
+<div class="rc-head"><h2>Медрасходка · {{ 'Архив' if plan.archived else 'К учёту' }}</h2><a class="btn" href="{{ url_for('medical_supplies_inbox',stage='archive' if plan.archived else 'ready') }}">К документам</a></div>
+<div class="card rc-card">
+<h3>{{ plan.doc.original_name }}</h3>
+<div class="rc-muted">{{ plan.doc.counterparty or 'Поставщик не указан' }}{% if plan.doc.document_date %} · {{ plan.doc.document_date }}{% endif %}</div>
+{% if plan.archived %}
+<p><strong>{{ 'Приход проведён' if plan.archived.kind=='stock' else 'Завершён без прихода' }}</strong>{% if plan.archived.receipt_day %} · {{ plan.archived.receipt_day }}{% endif %}</p>
+{% else %}<p>Разбор проверен. Сверьте ведомость и оформите фактическое поступление материалов.</p>{% endif %}
+<div class="rc-actions"><a class="btn" href="{{ url_for('medical_supplies_inbox_download',doc_id=plan.doc.id) }}">Скачать оригинал</a>{% if plan.doc.content_type=='application/pdf' %}<a class="btn" href="{{ url_for('medical_supplies_ocr_page',doc_id=plan.doc.id) }}">{{ 'Открыть разбор' if plan.archived else 'Исправить разбор' }}</a>{% endif %}{% if plan.archived and plan.archived.kind=='stock' %}<a class="btn primary" href="{{ url_for('medical_supplies',month=plan.archived.receipt_day[:7],tab='movement',kind='in') }}">К движению материалов</a>{% endif %}</div>
+{% if error %}<p class="rc-error" role="alert">{{ error }}</p>{% endif %}
+{% if plan.errors %}<div class="rc-error" role="alert"><strong>Уточните строки перед проведением:</strong><ul>{% for issue in plan.errors %}<li>{{ issue }}</li>{% endfor %}</ul></div>{% endif %}
+<div class="rc-summary"><span><strong>{{ plan.lines|length }}</strong> товарных строк</span><span>Сумма <strong>{{ money(plan.total) }} ₽</strong></span>{% if plan.new_count %}<span>Новых материалов: {{ plan.new_count }}</span>{% endif %}{% if plan.skipped %}<span>Исключено при проверке: {{ plan.skipped }}</span>{% endif %}</div>
+</div>
+{% if plan.lines %}
+<div class="card rc-card"><h3>Ведомость материалов</h3><div class="table-wrap">
+<table class="rc-table"><thead><tr><th>Название</th><th class="num">Количество</th><th>Ед. изм.</th><th class="num">Цена за ед., ₽</th><th class="num">Сумма, ₽</th></tr></thead><tbody>
+{% for folder,rows in groups %}<tr class="rc-folder"><td colspan="5">{{ folder }}</td></tr>
+{% for r in rows %}<tr><td>{{ r.name }}{% if r.new_key is defined and r.new_key %}<div class="rc-muted">Новый материал</div>{% endif %}<div class="rc-muted">Стр. {{ r.page }} · {{ plan.doc.counterparty }}</div></td><td class="num">{{ r.quantity }}</td><td>{{ r.unit }}</td><td class="num">{{ r.unit_cost or '—' }}</td><td class="num">{{ r.value }}</td></tr>{% endfor %}{% endfor %}
+</tbody><tfoot><tr><th colspan="4">Итого</th><th class="num">{{ money(plan.total) }}</th></tr></tfoot></table></div></div>
+{% endif %}
+{% if not plan.archived %}
+<div class="card rc-card"><h3>{{ 'Оформить приход' if plan.lines else 'Завершить документ' }}</h3>
+{% if plan.errors %}<p class="rc-error">Проведение недоступно до исправления отмеченных строк.</p>
+{% elif can_finish %}
+<form method="post" action="{{ url_for('medical_supplies_finish_document',doc_id=plan.doc.id) }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="version" value="{{ plan.doc.version }}"><input type="hidden" name="plan_token" value="{{ plan.token }}"><input type="hidden" name="mode" value="{{ 'stock' if plan.lines else 'no_stock' }}">
+{% if plan.lines %}
+<label>Фактическая дата прихода <input type="date" name="receipt_day" required max="{{ today }}" value="{{ selected_day }}"></label>
+<label class="rc-confirm"><input type="checkbox" name="confirmed" value="1" required><span>Товары получены. Это поступление не внесено ранее вручную и не включено в исходные остатки. Подтверждаю приход в указанную дату.</span></label>
+<p class="rc-muted">Товарные строки добавятся к движению. Новые материалы появятся в выбранных разделах. Документ будет перенесён в архив; повторное проведение этого оригинала невозможно.</p>
+<button class="btn primary" type="submit">Провести приход</button>
+{% else %}
+<p>В проверенном документе нет товарных строк для прихода. Для форматов без распознавания завершение не создаёт движение материалов.</p>
+<label class="rc-confirm"><input type="checkbox" name="confirmed" value="1" required><span>Подтверждаю завершение без прихода материалов.</span></label>
+<button class="btn primary" type="submit">В архив без прихода</button>
+{% endif %}</form>
+{% else %}<p>Для завершения требуется право на входящие документы{% if plan.lines %} и приход{% if plan.new_count %}, а для новых материалов — справочник{% endif %}{% endif %}.</p>{% endif %}</div>{% endif %}
+{% endblock %}

@@ -49,6 +49,8 @@ def init_schema(conn):
     stock_import.init_schema(conn)
     daily.init_schema(conn)
     inbox.init_schema(conn)
+    import medical_supplies_receipts as receipts
+    receipts.init_schema(conn)
 
 
 def month(value):
@@ -276,7 +278,9 @@ def register(app, db, permission_required, require_csrf, csrf_token, user_permis
         try:
             period = month(request.values.get('month') or datetime.now(ZoneInfo('Asia/Novosibirsk')).strftime('%Y-%m'))
             tab = request.values.get('tab') or 'movement'
-            if tab in ('movement', 'stock') and daily.ready(db()) and stock_import.has_import(db()):
+            if tab in ('movement', 'stock') and daily.ready(db()) and (
+                    stock_import.has_import(db()) or (tab=='movement' and db().execute(
+                        'SELECT 1 FROM med_supply_daily_items LIMIT 1').fetchone())):
                 if request.args.get('import_id') and not db().execute('SELECT 1 FROM med_supply_stock_imports WHERE id=?', (integer(request.args['import_id']),)).fetchone():
                     abort(404)
                 return daily.render(db(), rights(), csrf_token(), period, error, status)
@@ -303,7 +307,8 @@ def register(app, db, permission_required, require_csrf, csrf_token, user_permis
                     event['summary'] = f"{event['month']}: {old} → {movement_label(after)}"
                 else:
                     labels = {'classify':'Распределение по папкам', 'pieces':'Количество штук в единице',
-                              'day_in':'Приход за день', 'day_out':'Расход за день'}
+                              'day_in':'Приход за день', 'day_out':'Расход за день',
+                              'document_receipt':'Приход из документа', 'document_item_create':'Материал из документа'}
                     event['summary'] = labels.get(event['action'], 'Создание материала' if before is None else 'Изменение карточки материала')
                     if event['action'] in labels:
                         if event['action'] == 'classify':
@@ -311,6 +316,10 @@ def register(app, db, permission_required, require_csrf, csrf_token, user_permis
                             event['summary'] += ': ' + (f['name'] if f else 'Папка')
                         elif event['action'] == 'pieces':
                             event['summary'] += ': ' + str(after.get('pieces_per_unit') or 'не указано')
+                        elif event['action'] == 'document_receipt':
+                            event['summary'] += ': документ № ' + str(after['document_id']) + ', ' + after['day'] + ', количество ' + after['quantity']
+                        elif event['action'] == 'document_item_create':
+                            event['summary'] += ': документ № ' + str(after['document_id'])
                         else:
                             event['summary'] += ': ' + after['day'] + ', количество ' + after['qty_'+event['action'][4:]]
 

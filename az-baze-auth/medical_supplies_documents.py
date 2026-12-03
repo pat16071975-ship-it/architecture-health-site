@@ -460,6 +460,8 @@ def update_details(conn, doc_id, form, actor):
     now = _now()
     conn.execute("BEGIN IMMEDIATE")
     try:
+        from medical_supplies_receipts import require_open
+        require_open(conn,doc_id)
         old = conn.execute(
             "SELECT id,document_type,counterparty,document_number,"
             "document_date,note,status,version FROM med_supply_documents "
@@ -488,7 +490,7 @@ def update_details(conn, doc_id, form, actor):
         raise
 
 
-def list_documents(conn, q="", status="", kind="", page=1):
+def list_documents(conn, q="", status="", kind="", page=1, *, workflow=None, stage=None):
     """No original_bytes in listing; search both Cyrillic and Latin casefolded."""
     if status and status not in STATUS_KEYS:
         raise ValueError("Неизвестный фильтр статуса.")
@@ -503,6 +505,11 @@ def list_documents(conn, q="", status="", kind="", page=1):
             "uploaded_at,uploaded_by FROM med_supply_documents ORDER BY id DESC"
         )
     ]
+    if workflow is not None:
+        for r in rows:
+            r["workflow"]=workflow.get(r["id"],"queue")
+        if stage:
+            rows=[r for r in rows if r["workflow"]==stage]
     if status:
         rows = [r for r in rows if r["status"] == status]
     if kind:
@@ -525,6 +532,7 @@ def _document(conn, doc_id):
 
 
 def register(app, db, permission_required, require_csrf, csrf_token, user_permissions):
+    import medical_supplies_receipts as receipts
     def can_manage():
         permissions = user_permissions(g.user)
         return bool(permissions & {
@@ -546,13 +554,21 @@ def register(app, db, permission_required, require_csrf, csrf_token, user_permis
             page_num = request.args.get("page", "1")
             if not re.fullmatch(r"\d{1,5}", page_num):
                 raise ValueError("Неверная страница.")
-            rows, count = list_documents(conn, q, filter_status, kind, int(page_num))
+            workflow=receipts.stages(conn)
+            stage=request.args.get("stage","queue")
+            if stage not in ("queue","ready","archive"):
+                raise ValueError("Неизвестный раздел документов.")
             chosen = request.args.get("id", "")
             if chosen and not re.fullmatch(r"\d{1,12}", chosen):
                 abort(404)
             selected = _document(conn, int(chosen)) if chosen else None
             if chosen and not selected:
                 abort(404)
+            selected_stage=workflow.get(selected["id"],"queue") if selected else None
+            if selected_stage:
+                stage=selected_stage
+            rows,count=list_documents(conn,q,filter_status,kind,int(page_num),workflow=workflow,stage=stage)
+            stage_counts={key:sum(value==key for value in workflow.values()) for key in ("queue","ready","archive")}
             ocr_started = ocr_complete = False
             if selected and selected["content_type"]=="application/pdf":
                 # Only small OCR progress metadata is needed for the action label.
@@ -590,6 +606,8 @@ def register(app, db, permission_required, require_csrf, csrf_token, user_permis
                 title="Входящие документы — Медрасходка",
                 setup_pending=False, documents=rows, selected=selected,
                 ocr_started=ocr_started,ocr_complete=ocr_complete,
+                stage=stage,stage_counts=stage_counts,selected_stage=selected_stage,
+                receipt_ready=receipts.ready(conn),
                 events=events, count=count, page_num=int(page_num),
                 can_manage=can_manage(), csrf=csrf_token(), error=error,
                 types=TYPES, statuses=STATUSES, q=q,
@@ -704,3 +722,4 @@ def register(app, db, permission_required, require_csrf, csrf_token, user_permis
     import medical_supplies_ocr
     medical_supplies_ocr.register(app, db, permission_required, require_csrf,
                                   csrf_token, can_manage)
+    receipts.register(app,db,permission_required,require_csrf,csrf_token,user_permissions,can_manage)
