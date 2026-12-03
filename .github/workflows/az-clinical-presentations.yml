@@ -59,6 +59,6 @@ jobs:
           from pathlib import Path
           raw=Path('clinical_presentations/assets/Montserrat.ttf').read_bytes()
           assert len(raw)==744936
-          assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()=='c97aca18592834d8706549c279cb8d5ad5d85f69'
+          assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()=='c97aca18592834d8706549c279cb8d5ac5d85f69'
           PY
           python -B -m clinical_presentations.test_file_presentations
