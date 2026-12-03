@@ -5,6 +5,22 @@ using System.Text.Json;
 
 internal static class AutonomousLab
 {
+    internal static void FinanceCadence()
+    {
+        var zone=Guard.Zone("Asia/Novosibirsk");
+        // 23:30 local, so the 12-hour wait crosses midnight.
+        var observed=new DateTimeOffset(2026,12,3,16,30,0,TimeSpan.Zero);
+        var end=Guard.LocalDay(observed,zone).AddDays(1);
+        Guard.Require(Journal.FinanceIntervalMinutes==720,"LAB_INTERVAL");
+        Guard.Require(Journal.FinanceRefreshDue(end.AddDays(-31),observed,observed,zone),"LAB_HISTORY_IMMEDIATE");
+        Guard.Require(Journal.FinanceRefreshDue(end.AddDays(-1),observed,observed,zone),"LAB_HISTORY_LAST_DAY");
+        Guard.Require(!Journal.FinanceRefreshDue(end,observed,observed.AddMinutes(30),zone),"LAB_MIDNIGHT_NOT_EARLY");
+        Guard.Require(!Journal.FinanceRefreshDue(end,observed,observed.AddHours(12).AddTicks(-1),zone),"LAB_BEFORE_12H");
+        Guard.Require(Journal.FinanceRefreshDue(end,observed,observed.AddHours(12),zone),"LAB_AT_12H");
+        Guard.Require(Journal.FinanceRefreshDue(end,observed,observed.AddDays(3),zone),"LAB_OFFLINE_CATCHUP");
+        Console.WriteLine("FINANCE_CADENCE=PASS; INTERVAL=720; HISTORY_CATCHUP=IMMEDIATE; MIDNIGHT=PASS; CASES=6");
+    }
+
     internal static SecureString Password()
     {
         var p=new SecureString();foreach(char c in "SYNTHETIC-LAB-ONLY")p.AppendChar(c);p.MakeReadOnly();return p;
@@ -67,6 +83,7 @@ internal static class AutonomousLab
         var cycle=HistoryQueueBridge.BindExistingCycle(id,cfg,j,remote,(_,_,_)=>throw new Blocked("LAB_NO_SQL"),()=>DateTimeOffset.UtcNow);
         if(j.HasPending)Guard.Require(await cycle.Tick(ct).ConfigureAwait(false)=="ACK_PERSISTED","LAB_ACK");
         Guard.Require(j.LastSequence==1&&j.Acked==1,"LAB_DURABLE_FIRST_ACK");
+        Guard.Require(j.Plan(DateTimeOffset.UtcNow) is not null,"LAB_HISTORICAL_PLAN_IMMEDIATE");
         try{await Task.Delay(Timeout.Infinite,ct).ConfigureAwait(false);}
         catch(OperationCanceledException) when(ct.IsCancellationRequested){}
         return 0;

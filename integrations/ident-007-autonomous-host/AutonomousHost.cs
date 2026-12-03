@@ -206,6 +206,15 @@ internal static class AutonomousHost
         try
         {
             Guard.Require(OperatingSystem.IsWindows()&&Environment.Is64BitProcess,"WINDOWS_X64_REQUIRED");
+            if(args.Length==1&&args[0]=="--cadence")
+            {
+                Console.WriteLine("FINANCE_INTERVAL_MINUTES="+Journal.FinanceIntervalMinutes+"; HISTORY_CATCHUP=IMMEDIATE");
+                return 0;
+            }
+#if IDENT007_AUTONOMOUS_LAB
+            if(args.Length==1&&args[0]=="--lab-finance-cadence")
+            {AutonomousLab.FinanceCadence();return 0;}
+#endif
             if(args.Length==1&&args[0]=="--version")
             {
 #if IDENT007_AUTONOMOUS_LAB
