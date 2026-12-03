@@ -171,7 +171,7 @@ internal static class AutonomousHost
                 // The original Runner is the actual long-running IDENT-006C
                 // sender: identical Journal/Cycle/SQL/Receiver, status,
                 // bounded retries, one-pending rule and durable ACK.
-                return await Runner.Run(ct).ConfigureAwait(false);
+                return await CrmHost.Run(cfg,ct).ConfigureAwait(false);
 #endif
             }
             if(Exists(PrivateStore.ConfigPath))
@@ -214,6 +214,8 @@ internal static class AutonomousHost
 #if IDENT007_AUTONOMOUS_LAB
             if(args.Length==1&&args[0]=="--lab-finance-cadence")
             {AutonomousLab.FinanceCadence();return 0;}
+            if(args.Length==1&&args[0]=="--lab-crm")
+            {CrmLab.Run().GetAwaiter().GetResult();return 0;}
 #endif
             if(args.Length==1&&args[0]=="--version")
             {
@@ -227,6 +229,16 @@ internal static class AutonomousHost
             if(args.Length==1&&args[0]=="--service")
             {PrivateStore.AssertService();return Scm.Dispatch(Workload);}
             PrivateStore.AssertAdmin();PrivateStore.VerifyDirectoryLayout();
+            if((args.Length==2&&args[0]=="--crm-prepare")||(args.Length==1&&args[0]=="--crm-authorize-delivery"))
+            {
+                var id=ReadIdentity();var cfg=Provision.CheckLocal();HistoryQueueBridge.RequireIdentity(id,cfg);
+#if IDENT007_AUTONOMOUS_LAB
+                AutonomousLab.RequireSynthetic(cfg);
+#endif
+                if(args[0]=="--crm-prepare")CrmCredentials.Prepare(cfg,args[1]);
+                else CrmCredentials.Authorize(cfg);
+                return 0;
+            }
             if(args.Length==2&&args[0]=="--begin"){Begin(args[1]);return 0;}
             if(args.Length==1&&args[0]=="--resume"){Resume();return 0;}
 #if IDENT007_AUTONOMOUS_LAB
