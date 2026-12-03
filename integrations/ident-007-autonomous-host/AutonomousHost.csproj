@@ -11,7 +11,7 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <DefineConstants>$(DefineConstants);IDENT007_SQL_ENCRYPTED</DefineConstants>
+    <DefineConstants>$(DefineConstants);IDENT007_SQL_ENCRYPTED;IDENT007_FINANCE_12H</DefineConstants>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <NuGetAudit>true</NuGetAudit>
     <NuGetAuditMode>all</NuGetAuditMode>

@@ -131,13 +131,28 @@ internal sealed class Journal
         Guard.Require(remote>=acked&&remote<=LastSequence,"REMOTE_HISTORY_CONFLICT");
     }
 
+#if IDENT007_FINANCE_12H
+    // Keep the original encrypted configuration bytes and all DPAPI purposes.
+    // The autonomous build uses the owner-approved cadence only after the
+    // historical prefix has reached the local day of the last observation.
+    internal const int FinanceIntervalMinutes=720;
+    internal static bool FinanceRefreshDue(DateOnly coveredEnd,DateTimeOffset observed,
+        DateTimeOffset now,TimeZoneInfo zone)
+        => coveredEnd<Guard.LocalDay(observed,zone).AddDays(1) ||
+           now-observed>=TimeSpan.FromMinutes(FinanceIntervalMinutes);
+#endif
+
     internal (DateOnly From,DateOnly End)? Plan(DateTimeOffset now)
     {
         Guard.Require(!HasPending,"PENDING_MUST_ACK_FIRST");
         Guard.Require(now.AddMinutes(5)>=Last.Observed,"CLOCK_REGRESSION");
         var todayEnd=Guard.LocalDay(now,cfg.Zone).AddDays(1);
         Guard.Require(todayEnd>=CoveredEnd,"LOCAL_DATE_REGRESSION");
+#if IDENT007_FINANCE_12H
+        if(!FinanceRefreshDue(CoveredEnd,Last.Observed,now,cfg.Zone))return null;
+#else
         if(todayEnd==CoveredEnd && now-Last.Observed<TimeSpan.FromMinutes(cfg.Interval))return null;
+#endif
         // If a gap is longer than 31 days, catch up in contiguous chunks.
         // Re-read the previous observed day at chunk boundaries; re-read the
         // configured rolling window after catch-up. Older edits need backfill.

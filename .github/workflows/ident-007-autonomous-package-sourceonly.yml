@@ -1,7 +1,7 @@
 name: IDENT-007 autonomous collector package
 on:
   push:
-    branches: ['feat/ident-007-encrypted-sql-20261203']
+    branches: ['feat/ident-007-encrypted-sql-20261203', 'feat/ident-007-finance-12h-20261203']
     paths:
       - 'integrations/ident-007-autonomous-host/**'
       - '.github/workflows/ident-007-autonomous-package-sourceonly.yml'
@@ -53,6 +53,16 @@ jobs:
             if($LASTEXITCODE -ne 0 -or $actual -cne $expected){throw 'WRONG_BINARY'}
             Write-Host "$expected; BUILD=PASS; FILES=$($manifest.Count)"
           }
+      - name: Verify the owner-approved finance cadence
+        shell: pwsh
+        run: |
+          $prod=Join-Path $env:RUNNER_TEMP 'ident007-production/runtime/AzIdentSender.exe'
+          $lab=Join-Path $env:RUNNER_TEMP 'ident007-lab/runtime/AzIdentSender.exe'
+          $cadence=& $prod --cadence
+          if($LASTEXITCODE -ne 0 -or $cadence -cne 'FINANCE_INTERVAL_MINUTES=720; HISTORY_CATCHUP=IMMEDIATE'){throw 'FINANCE_CADENCE_BUILD'}
+          Write-Host $cadence
+          & $lab --lab-finance-cadence
+          if($LASTEXITCODE -ne 0){throw 'FINANCE_CADENCE_LAB'}
       - name: Exercise automatic installation and collection on disposable synthetic runner
         shell: pwsh
         run: |
