@@ -8,6 +8,7 @@ import re
 from flask import Blueprint,abort,flash,g,redirect,render_template,request,send_file,url_for
 from .file_project import ProjectStore,MAX_UPLOAD,GEOMETRY,TITLES,cell,day
 
+CLINICAL_PERMISSION="clinical_presentations_create"
 ROOT=Path("/var/lib/az-baze/clinical-presentations")
 FONT=Path(__file__).parent/"assets"/"Montserrat.ttf"
 
@@ -21,7 +22,9 @@ def register(app,core,*,root=ROOT,font=FONT):
 
     def allowed():
         u=getattr(g,"user",None)
-        return bool(u and core.is_owner(u) and u["active"]==1 and u["must_change_password"]==0)
+        if not u or u["active"]!=1 or u["must_change_password"]!=0:
+            return False
+        return bool(core.is_owner(u) or CLINICAL_PERMISSION in core.explicit_permissions(u["id"]))
 
     def actor():
         if not allowed():abort(403)

@@ -21,12 +21,14 @@ class PresentationTest(unittest.TestCase):
         self.app.config.update(TESTING=True,SECRET_KEY="synthetic-only")
         self.user={"id":7,"active":1,"must_change_password":0}
         self.owner=True
+        self.clinical_grants=set()
         @self.app.before_request
         def user():g.user=self.user
         @self.app.get("/")
         def home():return '<nav><a href="/reports/">Отчёты</a></nav>'
         class Core:
             def is_owner(_,u):return bool(u and self.owner and u["id"]==7)
+            def explicit_permissions(_,uid):return {"clinical_presentations_create"} if uid in self.clinical_grants else set()
             def csrf_token(_):return "synthetic-csrf"
             def require_csrf(_):
                 if request.form.get("csrf")!="synthetic-csrf":abort(403)
@@ -84,6 +86,22 @@ class PresentationTest(unittest.TestCase):
             self.assertEqual(self.client.get(u).status_code,403)
         self.user=None
         self.assertEqual(self.client.get("/clinical-presentations/").status_code,403)
+
+    def test_grant_and_revoke_section_without_sharing_cases(self):
+        old=self.client.post("/clinical-presentations/create",data={"title":"Owner case","csrf":"synthetic-csrf"}).location
+        self.user={"id":8,"active":1,"must_change_password":0}
+        self.owner=False
+        self.assertEqual(self.client.get("/clinical-presentations/").status_code,403)
+        self.clinical_grants.add(8)
+        self.assertIn(b'id="az-clinical-menu"',self.client.get("/").data)
+        self.assertEqual(self.client.get("/clinical-presentations/").status_code,200)
+        self.assertEqual(self.client.get(old).status_code,404)
+        own=self.client.post("/clinical-presentations/create",data={"title":"Staff case","csrf":"synthetic-csrf"})
+        self.assertEqual(own.status_code,303)
+        self.assertEqual(self.client.get(own.location).status_code,200)
+        self.clinical_grants.clear()
+        self.assertEqual(self.client.get(own.location).status_code,403)
+        self.assertNotIn(b'az-clinical-menu',self.client.get("/").data)
 
     def test_invalid_images_and_paths(self):
         with self.assertRaises(ValueError):optimize_photo(b"<html>not an image</html>")
