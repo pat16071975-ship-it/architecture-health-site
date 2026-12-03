@@ -21,6 +21,9 @@ PERM="clinical_presentations_create"
 APP="app.py"
 FORM="templates/user_form.html"
 SITE="clinical_presentations/file_site.py"
+MENU="menu_order.py"
+MENU_ANCHOR="        ('control', 'Контроль', '/control/'),\n"
+MENU_ENTRY="        ('clinical-presentations', 'Клинические презентации', '/clinical-presentations/'),\n"
 ORIGIN="https://raw.githubusercontent.com/pat16071975-ship-it/architecture-health-site/4dde85e95dd0c69f9efb0d03ecbab18d6a6393c6/az-baze-auth/"
 OLD={
     APP:("sha256","e263691ad7b4f8722b25b5fef4eead551f9298f970ac5f637ce2cbfbd35aba4f"),
@@ -181,6 +184,15 @@ def main():
     new={APP:patch(old[APP],APP_EDITS),FORM:patch(old[FORM],FORM_EDITS)}
     compile(new[APP],APP,"exec")
     verify_rights(new[APP],new[FORM])
+    # Also finish the previously requested order-list fix if not applied yet.
+    menu=read_regular(ROOT/MENU)
+    if menu.count(MENU_ENTRY.encode())==0:
+        need(b"'clinical-presentations'" not in menu,"MENU_CATALOG_CONFLICT")
+        old[MENU]=menu
+        new[MENU]=patch(menu,[(MENU_ANCHOR,MENU_ANCHOR+MENU_ENTRY)])
+        compile(new[MENU],MENU,"exec")
+    else:
+        need(menu.count(MENU_ENTRY.encode())==1,"MENU_CATALOG_DUPLICATE")
     with tempfile.TemporaryDirectory(prefix="azcp-perm-check-") as directory:
         stage=Path(directory)
         new[SITE]=fetch(stage,SITE,"8d81d4cd8d18f8b9ee40fab3a6b49581fdff7cd2")
@@ -209,13 +221,14 @@ def main():
     print("BACKUP="+str(backup),flush=True)
     attempted=[]
     try:
-        for name in (APP,FORM,SITE):
-            attempted.append(name);replace(ROOT/name,new[name])
+        for name in (APP,FORM,SITE,MENU):
+            if name in new:
+                attempted.append(name);replace(ROOT/name,new[name])
         run(["systemctl","restart",UNIT])
         need(healthy(),"RESTART_HEALTH")
         for name in new:
             need(read_regular(ROOT/name)==new[name],"READBACK_"+name)
-        print("CLINICAL_PERMISSION=PASS; SERVICE=ACTIVE; NO_GRANTS_CHANGED; NO_DB_MIGRATION")
+        print("CLINICAL_PERMISSION=PASS; CLINICAL_MENU_ORDER=PASS; SERVICE=ACTIVE; NO_GRANTS_CHANGED; NO_DB_MIGRATION")
     except BaseException:
         for name in reversed(attempted):
             observed=read_regular(ROOT/name)
