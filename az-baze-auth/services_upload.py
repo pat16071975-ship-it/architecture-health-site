@@ -6,6 +6,7 @@ from flask import abort, g, jsonify, request
 import advertising_mis_bridge
 import cash_payments
 import daily_upload
+import ident_service_compare
 import daily_upload_core as core
 import upload_reconcile
 import mis_source_archive
@@ -340,6 +341,7 @@ def _preview():
     )
     return {
         "status": "preview",
+        "ident_comparison": ident_service_compare.compare_prepared(prepared, conn),
         "period": {
             "from": prepared["dates"][0],
             "to": prepared["dates"][-1],
@@ -465,6 +467,7 @@ def _commit(
             "status": "duplicate",
             "message": "«Выручка по направлениям» совпадает; ничего не изменено.",
             "backup": None,
+            "ident_comparison": ident_service_compare.compare_prepared(prepared, conn),
         }
 
     backup = upload_reconcile.create_db_backup("services-split-upload")
@@ -684,6 +687,7 @@ def _commit(
     )
     return {
         "status": "replaced" if decision == "use_new" and has_conflict else "imported",
+        "ident_comparison": ident_service_compare.compare_prepared(prepared, conn),
         "message": (
             "«Выручка по направлениям» загружена отдельно. "
             "Данные услуг, врачей и аналитики услуг пересчитаны; "
@@ -694,6 +698,15 @@ def _commit(
 
 
 def register_services_upload(app):
+    @app.get("/api/uploads/ident-services-status")
+    def ident_services_status():
+        # Existing report/upload rights only; no new roles and no SQL writes.
+        if not ({"section5", "reports"} & set(user_permissions(g.user))):
+            abort(403)
+        response = jsonify(ident_service_compare.service_health())
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
     @app.post("/api/uploads/services/preview")
     @permission_required("section5")
     def services_upload_preview():
