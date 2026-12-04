@@ -198,6 +198,10 @@ class AdministratorsTests(unittest.TestCase):
             w.close()
         self.assertEqual(self.snapshot(), before)
 
+    def test_excel_guarded_installer_smoke(self):
+        from deploy import install_administrators_excel as installer
+        installer.smoke(Path(adm.__file__).read_bytes())
+
     def test_excel_empty_leap_month_and_legacy_snapshot_precision(self):
         from io import BytesIO
         from openpyxl import load_workbook
@@ -566,6 +570,10 @@ class AdministratorsTests(unittest.TestCase):
         self.assertIn("12", closed)
 
     def test_az_admin_settings_history_readonly_all_actions_and_pagination(self):
+        # The existing expected November timestamp must not depend on today's month.
+        clock = patch.object(adm, "now", return_value="2026-11-24T10:00:00+07:00")
+        clock.start()
+        self.addCleanup(clock.stop)
         sid = self.staff()
         self.save_batch(changes={(sid, 4): "8", (sid, 5): "9"})
         self.post(5, "payroll", staff_id=str(sid),
