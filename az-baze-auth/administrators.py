@@ -3,11 +3,12 @@ import calendar
 import hashlib
 import json
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
+from io import BytesIO
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
-from flask import abort, g, redirect, render_template, request, session
+from flask import abort, g, redirect, render_template, request, send_file, session
 
 import app as core
 
@@ -462,6 +463,161 @@ def month_page_snapshot(conn, month):
         conn.rollback()
 
 
+def export_day_minutes(value):
+    """Recover exact integer minutes, including pre-258 closed snapshots."""
+    if value is None or value == "":
+        return None
+    text = str(value)
+    if ":" in text:
+        hours, minute = text.split(":")
+        if not hours.isdecimal() or not minute.isdecimal() or int(minute) >= 60:
+            raise ValueError("Invalid saved duration")
+        minutes = int(hours) * 60 + int(minute)
+    else:
+        exact = Decimal(text) * 60
+        nearest = exact.to_integral_value(rounding=ROUND_HALF_UP)
+        # Old snapshots used decimal division by 60, including repeating decimals.
+        if not exact.is_finite() or abs(exact - nearest) > Decimal("1e-20"):
+            raise ValueError("Invalid saved duration")
+        minutes = int(nearest)
+    if not 0 <= minutes <= 1440:
+        raise ValueError("Invalid saved duration")
+    return minutes
+
+
+def administrators_workbook(month, state, rows, tab):
+    """Export the saved page model, never calculate payroll a second time."""
+    from openpyxl import Workbook
+    from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+    from openpyxl.utils import get_column_letter
+
+    if tab not in ("table", "payroll"):
+        raise ValueError("Invalid export")
+    wb = Workbook()
+    ws = wb.active
+    is_table = tab == "table"
+    ws.title = "Табель" if is_table else "ФОТ"
+    day_count = calendar.monthrange(*map(int, month.split("-")))[1]
+    if is_table:
+        headers = ["Администратор", "Итого, ч"] + list(range(1, day_count + 1))
+        widths = [36, 12] + [7] * day_count
+        note = ("Сохранённые часы. Пустая ячейка — нет часов. "
+                "Длительности Excel: целые часы или ч:мм; числовые часы = длительность × 24.")
+    else:
+        headers = ["ФИО администратора", "Ставка, ₽/ч",
+                   "Стандарты при 180 ч, ₽", "Конверсия при 180 ч, ₽",
+                   "Категория, ₽", "План, ₽", "Допначисления, ₽",
+                   "Часов", "Оплата часов, ₽", "Стандарты начислено, ₽",
+                   "Конверсия начислено, ₽", "Итого на руки, ₽"]
+        widths = [36, 15, 17, 17, 15, 15, 17, 12, 16, 18, 18, 19]
+        note = ("Сохранённый расчёт без налогов и удержаний. Стандарты и конверсия пропорциональны 180 ч. "
+                "Числовые часы = длительность Excel × 24.")
+    last = len(headers)
+    for n, value in (
+        (1, ("Табель рабочего времени" if is_table else "ФОТ администраторов") + " — " + month_title(month)),
+        (2, "Месяц закрыт — зафиксированный расчёт" if state["closed"] else "Месяц открыт — сохранённые данные"),
+        (3, note),
+    ):
+        ws.merge_cells(start_row=n, start_column=1, end_row=n, end_column=last)
+        ws.cell(n, 1, value)
+        ws.cell(n, 1).alignment = Alignment(vertical="center", wrap_text=True)
+    ws["A1"].font = Font(name="Arial", size=16, bold=True, color="FFFFFF")
+    ws["A1"].fill = PatternFill("solid", fgColor="44634F")
+    ws["A2"].font = Font(name="Arial", size=11, bold=True, color="44634F")
+    ws["A3"].font = Font(name="Arial", size=10, color="5F695F")
+    ws.row_dimensions[1].height = 30
+    ws.row_dimensions[2].height = 22
+    ws.row_dimensions[3].height = 30
+    ws.row_dimensions[4].height = 8
+
+    def day_fill(day, header=False):
+        if (int(month[-2:]), day) in HOLIDAYS:
+            return "966832" if header else "FFF0D9"
+        if calendar.weekday(*map(int, month.split("-")), day) >= 5:
+            return "64736D" if header else "F2F0F7"
+        return None
+
+    for col, header in enumerate(headers, 1):
+        cell = ws.cell(5, col, header)
+        cell.font = Font(name="Arial", size=10, bold=True, color="FFFFFF")
+        color = day_fill(col - 2, True) if is_table and col >= 3 else None
+        cell.fill = PatternFill("solid", fgColor=color or "44634F")
+        cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
+        ws.column_dimensions[get_column_letter(col)].width = widths[col - 1]
+    ws.row_dimensions[5].height = 36 if not is_table else 24
+
+    def duration(cell, minutes):
+        if minutes is not None:
+            cell.value = timedelta(minutes=minutes)
+            cell.number_format = "[h]" if minutes % 60 == 0 else "[h]:mm"
+
+    def money(cell, kopecks):
+        cell.value = Decimal(kopecks) / 100
+        cell.number_format = '#,##0.00;[Red]-#,##0.00;0.00'
+
+    totals = [0] * day_count
+    for index, row in enumerate(rows, 6):
+        cell = ws.cell(index, 1, row["name"] + ("" if row["active"] else " (неактивен)"))
+        cell.data_type = "s"  # Never interpret a name as an Excel formula.
+        if is_table:
+            duration(ws.cell(index, 2), row["minutes"])
+            minutes = [export_day_minutes(row["days"].get(day))
+                       for day in range(1, day_count + 1)]
+            if sum(v or 0 for v in minutes) != row["minutes"]:
+                raise ValueError("Saved timesheet total mismatch")
+            for day, value in enumerate(minutes):
+                duration(ws.cell(index, day + 3), value)
+                totals[day] += value or 0
+        else:
+            bonus, calc = row["bonus"], row["calculated"]
+            for col, value in enumerate([row["rate"], *(bonus[key] for key in BONUS_FIELDS)], 2):
+                money(ws.cell(index, col), value)
+            duration(ws.cell(index, 8), row["minutes"])
+            for col, value in enumerate(
+                [calc["base"], calc["standards"], calc["conversion"], row["total"]], 9
+            ):
+                money(ws.cell(index, col), value)
+        for col in range(1, last + 1):
+            cell = ws.cell(index, col)
+            cell.font = Font(name="Arial", size=10, color="293B30")
+            cell.alignment = Alignment(horizontal="left" if col == 1 else "right",
+                                       vertical="center", wrap_text=col == 1)
+            color = day_fill(col - 2) if is_table and col >= 3 else None
+            cell.fill = PatternFill("solid", fgColor=color or ("F6F3ED" if index % 2 == 0 else "FFFFFF"))
+        ws.row_dimensions[index].height = 30
+
+    end = 6 + len(rows)
+    ws.cell(end, 1, "ИТОГО")
+    if is_table:
+        duration(ws.cell(end, 2), sum(row["minutes"] for row in rows))
+        for day, value in enumerate(totals, 3):
+            duration(ws.cell(end, day), value)
+    else:
+        for col, field in enumerate(BONUS_FIELDS, 3):
+            money(ws.cell(end, col), sum(row["bonus"][field] for row in rows))
+        duration(ws.cell(end, 8), sum(row["minutes"] for row in rows))
+        for col, field in enumerate(("base", "standards", "conversion"), 9):
+            money(ws.cell(end, col), sum(row["calculated"][field] for row in rows))
+        money(ws.cell(end, 12), sum(row["total"] for row in rows))
+    for cell in ws[end]:
+        cell.font = Font(name="Arial", size=10, bold=True, color="293B30")
+        cell.fill = PatternFill("solid", fgColor="E3EADF")
+        cell.border = Border(top=Side(style="thin", color="9EAE9E"))
+    ws.row_dimensions[end].height = 24
+    ws.freeze_panes = "C6" if is_table else "B6"
+    ws.sheet_view.showGridLines = False
+    ws.print_title_rows = "1:5"
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.orientation = "landscape"
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+    data = BytesIO()
+    wb.save(data)
+    data.seek(0)
+    return data
+
+
 def checked_staff(conn, staff_id):
     try:
         sid = int(staff_id)
@@ -554,6 +710,28 @@ def register(app):
             total_fot=sum(row["total"] for row in rows),
             csrf=core.csrf_token(), view_revision=view_revision,
         )
+
+    @app.get("/administrators/export/<tab>.xlsx")
+    @core.login_required
+    def administrators_export(tab):
+        if not can_view(g.user):
+            abort(403)
+        if tab not in ("table", "payroll"):
+            abort(404)
+        month = month_value(request.args.get("month"))
+        conn = core.db()
+        require_ready(conn)
+        state, rows, _ = month_page_snapshot(conn, month)
+        data = administrators_workbook(month, state, rows, tab)
+        label = "Табель администраторов" if tab == "table" else "ФОТ администраторов"
+        response = send_file(
+            data, as_attachment=True, download_name=f"{label} {month}.xlsx",
+            mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            max_age=0,
+        )
+        response.headers["Cache-Control"] = "private, no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
 
     @app.post("/administrators/hours")
     @core.login_required

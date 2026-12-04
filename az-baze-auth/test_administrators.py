@@ -128,6 +128,93 @@ class AdministratorsTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=1) as pool:
             return pool.submit(write_http).result(timeout=10)
 
+
+    def test_excel_separate_exports_and_saved_closed_month(self):
+        from datetime import timedelta
+        from io import BytesIO
+        from openpyxl import load_workbook
+        sid = self.staff(name="=1+1")
+        self.assertEqual(self.post(4, "hours", staff_id=str(sid),
+                                   work_date="2026-11-04", value="12").status_code, 303)
+        self.conn.execute("INSERT INTO az_admin_days VALUES(?,?,?)",
+                          (sid, "2026-11-05", 67))
+        self.conn.commit()
+        self.assertEqual(self.post(5, "payroll", staff_id=str(sid),
+                                   standards="1800", conversion="3600",
+                                   category="50", plan="25", extras="10").status_code, 303)
+        before = self.snapshot()
+        for tab in ("table", "payroll"):
+            url = f"/administrators/export/{tab}.xlsx?month=2026-11"
+            for uid, code in ((None,302),(2,403),(3,200),(4,200),(5,200),(1,200)):
+                res = self.client(uid).get(url)
+                self.assertEqual(res.status_code, code)
+                if code == 200:
+                    self.assertIn("attachment;", res.headers["Content-Disposition"])
+                    self.assertIn("no-store", res.headers["Cache-Control"])
+                    w = load_workbook(BytesIO(res.data), data_only=False)
+                    self.assertEqual(w.sheetnames, ["Табель" if tab == "table" else "ФОТ"])
+                    s = w.active
+                    self.assertEqual(s["A6"].value, "=1+1")
+                    self.assertEqual(s["A6"].data_type, "s")
+                    if tab == "table":
+                        self.assertEqual(s["B6"].value, timedelta(minutes=787))
+                        self.assertEqual(s["F6"].value, timedelta(hours=12))
+                        self.assertEqual(s["G6"].value, timedelta(minutes=67))
+                        self.assertIsNone(s["C6"].value)
+                        self.assertEqual(s.max_column, 32)
+                        self.assertEqual(s["B7"].value, timedelta(minutes=787))
+                    else:
+                        row = adm.model(self.conn, "2026-11")[1][0]
+                        self.assertEqual(s["H6"].value, timedelta(minutes=787))
+                        self.assertEqual(s["I6"].value, row["calculated"]["base"]/100)
+                        self.assertEqual(s["J6"].value, row["calculated"]["standards"]/100)
+                        self.assertEqual(s["K6"].value, row["calculated"]["conversion"]/100)
+                        self.assertEqual(s["L6"].value, row["total"]/100)
+                        self.assertEqual(s["L7"].value, row["total"]/100)
+                    w.close()
+            page = self.client(3).get(f"/administrators/?tab={tab}&month=2026-11")
+            self.assertIn(url, page.text)
+            self.assertEqual(page.text.count("data-admin-excel"), 1)
+        self.assertEqual(self.snapshot(), before)
+        self.assertNotIn("data-admin-excel", self.client(3).get(
+            "/administrators/?tab=settings&month=2026-11").text)
+        self.assertEqual(self.client(1).get("/administrators/export/table.xlsx?month=bad").status_code, 400)
+        self.assertEqual(self.client(1).get("/administrators/export/other.xlsx?month=2026-11").status_code, 404)
+        self.assertEqual(self.post(5, "month", action="close").status_code, 303)
+        frozen = adm.model(self.conn, "2026-11")[1][0]
+        self.conn.execute("UPDATE az_admin_rates SET kopecks=1 WHERE staff_id=?", (sid,))
+        self.conn.execute("UPDATE az_admin_days SET minutes=60 WHERE staff_id=?", (sid,))
+        self.conn.commit()
+        before = self.snapshot()
+        for tab in ("table", "payroll"):
+            res = self.client(3).get(f"/administrators/export/{tab}.xlsx?month=2026-11")
+            self.assertEqual(res.status_code, 200)
+            w = load_workbook(BytesIO(res.data))
+            self.assertIn("Месяц закрыт", w.active["A2"].value)
+            if tab == "table":
+                self.assertEqual(w.active["B6"].value, timedelta(minutes=787))
+            else:
+                self.assertEqual(w.active["L6"].value, frozen["total"]/100)
+            w.close()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_excel_empty_leap_month_and_legacy_snapshot_precision(self):
+        from io import BytesIO
+        from openpyxl import load_workbook
+        before = self.snapshot()
+        for month, count in (("2028-02",29),("2026-12",31)):
+            res = self.client(3).get(f"/administrators/export/table.xlsx?month={month}")
+            self.assertEqual(res.status_code, 200)
+            w = load_workbook(BytesIO(res.data))
+            self.assertEqual(w.active.max_column, count + 2)
+            self.assertEqual(w.active["A6"].value, "ИТОГО")
+            w.close()
+        self.assertEqual(adm.export_day_minutes("0.1166666666666666666666666667"),7)
+        self.assertEqual(adm.export_day_minutes("1:07"),67)
+        self.assertEqual(adm.export_day_minutes("1.05"),63)
+        self.assertIsNone(adm.export_day_minutes(""))
+        self.assertEqual(self.snapshot(), before)
+
     def test_access_and_permissions_explicit_for_system_admin(self):
         for uid, code in ((None, 302), (1, 200), (2, 403), (3, 200), (4, 200), (5, 200)):
             self.assertEqual(self.client(uid).get("/administrators/").status_code, code)
