@@ -17,6 +17,8 @@ import doctor_service_totals
 import paid_period_confirmation
 import management_lab
 import management_lab_recovery
+import ident_az_v2
+import ident_az_reports
 
 MANAGEMENT_KEY = "az-management-report-v1"
 MANAGEMENT_STAFF_LAYOUT_KEY = "az-management-staff-layout-v1"
@@ -1244,6 +1246,7 @@ def _management_rows_from_backup(raw_value):
 def register_report_storage(app):
     _ensure_schema()
     advertising_report.register_advertising_report(app)
+    ident_az_v2.register(app)
 
     @app.before_request
     def serve_report_pages():
@@ -1330,11 +1333,16 @@ def register_report_storage(app):
             response.headers["Cache-Control"] = "no-store"
             return response
         lab_paid, lab_days = management_lab_recovery.project(db(), _paid_report_sources(db()))
+        mappings, ignored = _management_doctor_provider_mappings(db())
+        doctor_days = doctor_service_totals.service_days(db(), mappings, ignored)
+        doctor_days, lab_days, ident_status = ident_az_reports.project(
+            db(), doctor_days, lab_days, mappings, ignored
+        )
         return jsonify(
             data=data,
             doctorPaidSnapshots=_management_doctor_paid_snapshots(db()),
             doctorPaidPeriods=_management_doctor_paid_periods(db()),
-            doctorServiceDays=doctor_service_totals.service_days(db(), *_management_doctor_provider_mappings(db())),
+            doctorServiceDays=doctor_days,
             laboratoryPaidPeriods=lab_paid,
             laboratoryServiceDays=lab_days,
             paidPatientsMonthly=_management_paid_patients_monthly(db(), payer_intervals),
@@ -1342,6 +1350,7 @@ def register_report_storage(app):
             managementStaffLayout=_load_management_staff_layout(db())[0],
             canEditManagementStaffLayout=_current_user_is_admin(),
             csrf=csrf_token(),
+            **({"identIntegration": ident_status} if ident_status is not None else {}),
         )
 
     @app.put("/api/reports/management-staff-layout")
