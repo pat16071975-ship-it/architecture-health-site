@@ -1,0 +1,32 @@
+name: AZ IDENT v2 receiver and service projection
+on:
+  pull_request:
+    paths:
+      - 'az-baze-auth/ident_az_v2.py'
+      - 'az-baze-auth/ident_az_reports.py'
+      - 'az-baze-auth/test_ident_az_v2.py'
+      - 'az-baze-auth/deploy/install_ident_az_v2.py'
+      - 'az-baze-auth/report_storage.py'
+      - '.github/workflows/az-ident-v2-receiver.yml'
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    env:
+      AZBAZE_SECRET_KEY: synthetic-ident-v2-test-only
+      AZBAZE_DB: /tmp/az-ident-v2-test.db
+      AZBAZE_SITE_ROOT: /tmp/az-ident-v2-site
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r az-baze-auth/requirements.txt
+      - name: Synthetic v2 HTTP, storage and report source regressions
+        working-directory: az-baze-auth
+        run: |
+          python -B -m py_compile ident_az_v2.py ident_az_reports.py report_storage.py deploy/install_ident_az_v2.py
+          python -B -m unittest -v test_ident_az_v2 test_paid_cash_timeline test_doctor_service_totals test_paid_history_reporting test_report_consistency_preservation
