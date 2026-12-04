@@ -292,8 +292,20 @@ class ReceiverTests(unittest.TestCase):
             with self.store.connect() as c, self.assertRaises(v2.Rejected):
                 projection.merge_services(manual,c,self.store,wrong,doctors,lab,mappings,set())
 
+    def test_unregistered_https_routes_are_closed(self):
+        app=Flask(__name__)
+        v2.register(app)
+        with patch.object(v2,"configured_store",return_value=None):
+            client=app.test_client()
+            url=v2.ROUTE+"/status"
+            self.assertEqual(client.get(url,base_url="https://az-baze.ru").json,{"error":"UNAUTHORIZED"})
+            response=client.get(url,base_url="https://az-baze.ru",headers={"Authorization":"Bearer "+"0"*64})
+            self.assertEqual(response.status_code,503)
+            self.assertEqual(response.json,{"error":"V2_NOT_CONFIGURED"})
+            self.assertEqual(client.get(url).status_code,400)
+
     def test_disabled_projection_leaves_original_payload(self):
-        with patch.dict("os.environ",{"AZ_IDENT_V2_CONFIG":"","AZ_IDENT_V2_STORE":""}):
+        with patch.dict("os.environ",{"AZ_IDENT_V2_CONFIG":"","AZ_IDENT_V2_STORE":""}), patch.object(v2,"DEFAULT_CONFIG",self.root/"absent.json"):
             d=[{"date":D}];l=[{"date":D}]
             a,b,meta=projection.project(None,d,l,{},set())
             self.assertIs(a,d);self.assertIs(b,l);self.assertIsNone(meta)

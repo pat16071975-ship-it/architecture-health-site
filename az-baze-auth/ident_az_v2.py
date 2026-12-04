@@ -67,6 +67,9 @@ TS = re.compile(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,7}))?Z\Z")
 DAY = re.compile(r"\d{4}-\d\d-\d\d\Z")
 TOKEN = re.compile(r"Bearer ([0-9a-f]{64})\Z")
 ROUTE = "/api/ident-bridge/v2"
+DEFAULT_CONFIG = Path("/etc/az-ident007-az-v2/config.json")
+DEFAULT_STORE = Path("/var/lib/az-ident007-az-v2/state/az-v2.sqlite3")
+DEFAULT_POLICY = Path("/etc/az-ident007-az-v2/service-policy.json")
 FULL = "full_window"
 
 
@@ -664,10 +667,14 @@ class Store:
 def configured_store():
     config=os.environ.get("AZ_IDENT_V2_CONFIG")
     store=os.environ.get("AZ_IDENT_V2_STORE")
-    if not config and not store:
+    if config or store:
+        need(bool(config and store),"V2_NOT_CONFIGURED",503)
+        return Store(Path(store),Registration(private_config(config)))
+    # Registration is published last, atomically, after the private store is
+    # initialized. No systemd environment edit or restart is needed to enable it.
+    if not os.path.lexists(DEFAULT_CONFIG):
         return None
-    need(bool(config and store),"V2_NOT_CONFIGURED",503)
-    return Store(Path(store),Registration(private_config(config)))
+    return Store(DEFAULT_STORE,Registration(private_config(DEFAULT_CONFIG)))
 
 
 def register(app, receiver=None, clock=None):
@@ -678,12 +685,14 @@ def register(app, receiver=None, clock=None):
 
     def handle(is_status):
         try:
-            store=receiver or configured_store()
-            need(store is not None,"V2_NOT_CONFIGURED",503)
             # HTTPS must be provided by the trusted local reverse proxy/WSGI
             # configuration, not an arbitrary client-supplied forwarding header.
             need(request.is_secure,"HTTPS_REQUIRED",400)
-            sid=store.reg.authenticate(request.headers.get("Authorization"))
+            header=request.headers.get("Authorization")
+            need(TOKEN.fullmatch(header or ""),"UNAUTHORIZED",401)
+            store=receiver or configured_store()
+            need(store is not None,"V2_NOT_CONFIGURED",503)
+            sid=store.reg.authenticate(header)
             need(not request.headers.get("Content-Encoding") and not request.headers.get("Transfer-Encoding"),"TRANSPORT",400)
             if is_status:
                 need(set(request.args)=={"stream_id"} and request.args.getlist("stream_id")==[sid],

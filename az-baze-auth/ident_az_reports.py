@@ -216,12 +216,11 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
 
 def project(conn, doctor_days, lab_days, mappings, ignored):
     """Failure or unconfigured integration leaves the old API rows intact."""
-    if not os.environ.get("AZ_IDENT_V2_CONFIG") and not os.environ.get("AZ_IDENT_V2_STORE"):
-        return doctor_days,lab_days,None
     metadata={"service_state":"not_activated","automatic_days":[]}
     try:
         store=v2.configured_store()
-        v2.need(store is not None,"V2_NOT_CONFIGURED",503)
+        if store is None:
+            return doctor_days,lab_days,None
         with store.connect() as c:
             c.execute("BEGIN")
             streams=[]
@@ -238,7 +237,9 @@ def project(conn, doctor_days, lab_days, mappings, ignored):
             metadata["streams"]=streams
             path=os.environ.get("AZ_IDENT_V2_SERVICE_POLICY")
             if not path:
-                return doctor_days,lab_days,metadata
+                if not os.path.lexists(v2.DEFAULT_POLICY):
+                    return doctor_days,lab_days,metadata
+                path=v2.DEFAULT_POLICY
             d,l,proof=merge_services(conn,c,store,v2.private_config(path),
                                      doctor_days,lab_days,mappings,ignored)
             metadata.update(proof)
