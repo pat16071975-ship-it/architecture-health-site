@@ -438,7 +438,7 @@ class ReceiverTests(unittest.TestCase):
             different=ident_compare.compare_prepared(prepared,legacy,self.store)
             self.assertEqual(different["status"],"different")
             self.assertEqual(different["log"]["days"][0]["classification"],"amount_only")
-            self.assertEqual(different["log"]["days"][0]["delta"],"-40")
+            self.assertEqual(different["log"]["days"][0]["delta"],"-40.0000000000")
             self.assertEqual(different["log"]["days"][0]["manual_amount"],"130")
             self.assertEqual(different["log"]["days"][0]["ident_amount"],"90.0000000000")
             self.assertNotIn("patient_key",json.dumps(different))
