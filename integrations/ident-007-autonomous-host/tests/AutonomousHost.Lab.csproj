@@ -34,6 +34,7 @@
     <Compile Include="../az/AzReportSql.cs" Link="AzReportSql.cs" />
     <Compile Include="../az/AzReportHost.cs" Link="AzReportHost.cs" />
     <EmbeddedResource Include="../az/sql/service_lines_v1.sql" LogicalName="ident.az.service_lines_v1.sql" />
+    <EmbeddedResource Include="../az/sql/service_lines_v1_controls_r2.sql" LogicalName="ident.az.service_lines_v1_controls_r2.sql" />
     <EmbeddedResource Include="../az/sql/service_payment_allocations_v1.sql" LogicalName="ident.az.service_payment_allocations_v1.sql" />
     <EmbeddedResource Include="../az/sql/cash_operations_v1.sql" LogicalName="ident.az.cash_operations_v1.sql" />
     <EmbeddedResource Include="../az/sql/completed_visits_v1.sql" LogicalName="ident.az.completed_visits_v1.sql" />

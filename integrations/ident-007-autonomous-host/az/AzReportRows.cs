@@ -68,6 +68,7 @@ internal sealed record AzReportData(string Dataset,AzWindow Window,DateTimeOffse
     string Coverage,List<Dictionary<string,object?>> Rows,string[] Unavailable)
 {
     internal AzServiceDiagnostics? ServiceDiagnostics{get;init;}
+    internal bool ServiceControlsR2{get;init;}
 }
 // Local aggregate evidence only; never included in the v2 envelope. Amounts
 // are the existing emitted/control totals, NOT inferred payments or amounts
@@ -331,9 +332,78 @@ internal static class AzNormalize
     }
     internal static bool MatchesInvoiceControls(IReadOnlyList<Dictionary<string,object?>> rows,IReadOnlyList<AzRaw> control)
         =>DiagnoseInvoiceControls(rows,control).Matches;
-    internal static AzReportData Build(string dataset,AzWindow window,DateTimeOffset started,DateTimeOffset observed,
-        IReadOnlyList<IReadOnlyList<AzRaw>> sets,AzPatientKeys keys,TimeZoneInfo z,DateTime asOf)
+    // Independent invoice context is taken from the raw formed-bill cohort,
+    // never from the subset of successfully normalized/emitted rows.
+    private sealed record ServiceBillContext(DateTime Date,int Provider,bool HasCompany,BigInteger CompanyAmount);
+    private static Dictionary<int,ServiceBillContext> ServiceBillContexts(IReadOnlyList<AzRaw> source,AzWindow window)
     {
+        var bills=new Dictionary<int,ServiceBillContext>();
+        foreach(var r in source)
+        {
+            int id=r.NeedInt("order_id"),provider=r.NeedInt("ID_Staffs");
+            var date=r.NeedDate("DateTimeBill");
+            Guard.Require(r.Bit("IsBillFormed")&&window.Contains(DateOnly.FromDateTime(date)),"AZ_CONTROL_BILL_WINDOW");
+            bool company=r.Int("ID_Companies").HasValue;
+            // Only the empirically verified pending-company split (state=1)
+            // is supported. Confirmed/rejected/paid/warranty/coupon/deferred
+            // variants stay partial until their exact semantics are proven.
+            Guard.Require(company?r.Int("CompanyPaymentState")==1:r.Int("CompanyPaymentState") is null,
+                "AZ_CONTROL_COMPANY_STATE");
+            var (_,_,billed)=InvoiceMoney(r,detailed:true);
+            if(!bills.TryGetValue(id,out var previous))previous=new(date,provider,false,BigInteger.Zero);
+            Guard.Require(previous.Date==date&&previous.Provider==provider,"AZ_CONTROL_SOURCE_CONTEXT");
+            bills[id]=previous with{HasCompany=previous.HasCompany||company,
+                CompanyAmount=previous.CompanyAmount+(company?billed:BigInteger.Zero)};
+        }
+        return bills;
+    }
+    private static AzInvoiceControlDiagnostic DiagnoseCorrectedControl(
+        IReadOnlyList<Dictionary<string,object?>> rows,IReadOnlyList<AzRaw> source,
+        IReadOnlyList<AzRaw> control,AzWindow window,bool payments)
+    {
+        try
+        {
+            var bills=ServiceBillContexts(source,window);
+            var ids=new HashSet<int>();
+            var adjusted=new List<AzRaw>(control.Count);
+            foreach(var r in control)
+            {
+                int id=r.NeedInt("ID_Orders");
+                Guard.Require(bills.TryGetValue(id,out var context),"AZ_CONTROL_EXTRA_INVOICE");
+                var ctx=context??throw new Blocked("AZ_CONTROL_EXTRA_INVOICE");
+                Guard.Require(r.NeedDate("journal_date")==ctx.Date&&r.NeedInt("ID_Staffs")==ctx.Provider,
+                    "AZ_CONTROL_DATE_PROVIDER");
+                var gross=r.NeedMoney("Amount");var amount=r.NeedMoney("AmountWithDiscount");
+                Guard.Require(gross>=0&&amount>=0,"AZ_CONTROL_NEGATIVE");
+                if(payments)
+                {
+                    Guard.Require(ids.Add(id),"AZ_CONTROL_DUPLICATE_PAYMENT_INVOICE");
+                    Guard.Require(r.Bit("IsBillFormed")&&r.Bit("HasInsurance")==ctx.HasCompany&&
+                        !r.Bit("HasWarranty")&&!r.Bit("HasCoupon")&&r.Bit("HasNotWarranty"),"AZ_CONTROL_PAYMENT_FLAGS");
+                    foreach(string name in new[]{"InsuranceRejectedAmount","InsuranceConfirmedAmount","WarrantyAmount",
+                        "CouponAmount","CouponRejectedAmount","CouponConfirmedAmount","PaymentDeferredDiscount"})
+                        Guard.Require(r.NeedMoney(name).IsZero,"AZ_CONTROL_UNPROVEN_PAYMENT_SPLIT");
+                    var insurance=r.NeedMoney("InsuranceAmount");
+                    Guard.Require(insurance>=0&&insurance==ctx.CompanyAmount,"AZ_CONTROL_COMPANY_AMOUNT");
+                    // This is a control reconstruction only. The original
+                    // service-line amount is never increased by insurance.
+                    amount+=insurance;
+                }
+                adjusted.Add(new AzRaw(Obj(("ID_Orders",id),("Amount",gross),("AmountWithDiscount",amount))));
+            }
+            // Both views must still match each emitted invoice gross and
+            // billed amount exactly. Independently selected missing/extra
+            // invoices, even zero-valued ones, cannot be waived.
+            var result=DiagnoseInvoiceControls(rows,adjusted);
+            if(bills.Count!=result.expected_invoices)return result with{valid=false,error="AZ_CONTROL_SOURCE_INVOICE_COUNT"};
+            return result;
+        }
+        catch(Blocked ex){return new(false,null,null,null,null,null,null,null,null,null,DiagnosticCode(ex.Message));}
+    }
+    internal static AzReportData Build(string dataset,AzWindow window,DateTimeOffset started,DateTimeOffset observed,
+        IReadOnlyList<IReadOnlyList<AzRaw>> sets,AzPatientKeys keys,TimeZoneInfo z,DateTime asOf,bool correctedServiceControls=false)
+    {
+        Guard.Require(!correctedServiceControls||dataset=="service_lines_v1","AZ_CONTROL_REVISION_DATASET");
         Guard.Require(sets.Count==(dataset=="service_lines_v1"?4:dataset=="service_payment_allocations_v1"?2:1),"AZ_SQL_RESULTS");
         var rows=new List<Dictionary<string,object?>>();var ids=new HashSet<string>(StringComparer.Ordinal);
         bool complete=dataset is not ("service_payment_allocations_v1" or "cash_operations_v1" or "completed_visits_v1");
@@ -375,14 +445,14 @@ internal static class AzNormalize
         {
             // Evaluate both controls even if the first fails; the previous &&
             // short circuit hid the second cause. No gate is removed.
-            var rendered=DiagnoseInvoiceControls(rows,sets[2]);
-            var payments=DiagnoseInvoiceControls(rows,sets[3]);
+            var rendered=correctedServiceControls?DiagnoseCorrectedControl(rows,sets[0],sets[2],window,false):DiagnoseInvoiceControls(rows,sets[2]);
+            var payments=correctedServiceControls?DiagnoseCorrectedControl(rows,sets[0],sets[3],window,true):DiagnoseInvoiceControls(rows,sets[3]);
             complete&=rendered.Matches&&payments.Matches;
             diagnosis=new(sets[0].Count,rows.Count,sets[0].Count-rows.Count,reasons,rendered,payments);
         }
         string[] fields=rows.SelectMany(x=>(string[])x["unavailable_fields"]!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         // An empty partial result cannot be reinterpreted as a complete zero.
         return new(dataset,window,started,observed,complete?"full_window":"partial_window",
-            rows.OrderBy(x=>(string)x["external_id"]!,StringComparer.Ordinal).ToList(),fields){ServiceDiagnostics=diagnosis};
+            rows.OrderBy(x=>(string)x["external_id"]!,StringComparer.Ordinal).ToList(),fields){ServiceDiagnostics=diagnosis,ServiceControlsR2=correctedServiceControls};
     }
 }

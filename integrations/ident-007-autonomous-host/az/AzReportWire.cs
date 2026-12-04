@@ -216,6 +216,7 @@ internal static class AzReportWire
     }
     internal static IReadOnlyList<byte[]> Pack(AzV2Binding binding,AzReportData result,long first,DateTimeOffset now)
     {
+        Guard.Require(result.ServiceControlsR2==(binding.RevisionQueryHash is not null),"AZ_CONTROL_REVISION_WIRE");
         Guard.Require(binding.Dataset==result.Dataset&&first>=1,"AZ_PACK_BINDING");
         var rows=result.Rows.Select(r=>JsonSerializer.SerializeToElement(r)).ToArray();
         string snapshot=Guid.NewGuid().ToString("D");
@@ -225,7 +226,7 @@ internal static class AzReportWire
             ("contract_version",2),("dataset",binding.Dataset),("source_id",binding.Source),("stream_id",binding.Stream),
             ("batch_id",Guid.NewGuid().ToString("D")),("sequence",sequence),("source_timezone",binding.Zone),
             ("currency",IsMoney(binding.Dataset)?"RUB":null),("date_from",from),("date_to_exclusive",end),
-            ("query_started_at",AzNormalize.Utc(result.Started)),("observed_at",AzNormalize.Utc(result.Observed)),("query_sha256",binding.QueryHash),
+            ("query_started_at",AzNormalize.Utc(result.Started)),("observed_at",AzNormalize.Utc(result.Observed)),("query_sha256",binding.ActiveQueryHash),
             ("scope",binding.Scope),("coverage",result.Coverage),("snapshot_id",snapshot),("part_index",index),("part_count",count),
             ("schema",new{version=1,money_scale=IsMoney(binding.Dataset)?(int?)10:null,qty_scale=QtyScale(binding.Dataset)}),("rows",part),
             ("control",new{row_count=part.Length,totals=Totals(binding.Dataset,part,result.Coverage),snapshot_row_count=rows.Length,

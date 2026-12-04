@@ -14,4 +14,19 @@ internal static class AzReportQueries
         return sql;
     }
     internal static string Hash(string dataset)=>Guard.Hash(Encoding.UTF8.GetBytes(Read(dataset)));
+    // Keep the registered legacy resource and hash immutable for DPAPI binding
+    // and exact historical packet verification. Only the service profile has
+    // a separately pinned, corrected control-query revision.
+    internal static string ReadActive(AzV2Binding binding)
+    {
+        binding.Validate();
+        if(binding.RevisionQueryHash is null)return Read(binding.Dataset);
+        using var s=typeof(AzReportQueries).Assembly.GetManifestResourceStream("ident.az.service_lines_v1_controls_r2.sql")
+            ??throw new Blocked("AZ_SQL_REVISION_RESOURCE");
+        using var reader=new StreamReader(s,new UTF8Encoding(false,true));
+        string sql=reader.ReadToEnd().Replace("\r\n","\n").Replace("\r","\n");
+        Guard.Require(sql.EndsWith("\n",StringComparison.Ordinal)&&
+            Guard.Hash(Encoding.UTF8.GetBytes(sql))==binding.ActiveQueryHash,"AZ_SQL_REVISION_HASH");
+        return sql;
+    }
 }

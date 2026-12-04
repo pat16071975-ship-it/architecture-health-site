@@ -139,6 +139,10 @@ internal sealed class AzV2Outbox
         Guard.Require(items[0].Sequence==LastSequence+1&&!snapshotIds.Contains(items[0].SnapshotId)&&
             items.All(p=>!batchIds.Contains(p.BatchId))&&
             (Last is null||items[0].Observed>=Last.Observed),"V2_SEQUENCE_OR_CLOCK_CONFLICT");
+        // During recovery a prefix of old complete snapshots may precede r2.
+        // Once the corrected profile has been committed, it cannot downgrade.
+        if(binding.RevisionQueryHash is not null&&Last?.QueryHash==binding.ActiveQueryHash)
+            Guard.Require(items[0].QueryHash==binding.ActiveQueryHash,"V2_QUERY_DOWNGRADE");
     }
     private void Add(AzV2Packet[] items,string stage)
     {
@@ -150,6 +154,7 @@ internal sealed class AzV2Outbox
     {
         Guard.Require(!HasPending,"V2_PENDING_FIRST");
         var parsed=AzV2Packet.ReadSnapshot(raw,binding,now,validateProfile,validateSnapshot);CheckNew(parsed);
+        Guard.Require(parsed[0].QueryHash==binding.ActiveQueryHash,"V2_NEW_QUERY_REVISION");
         // Space for ciphertext overhead, ACKs and durable commit marker.
         long reserve=checked(raw.Sum(x=>(long)x.Length+65536+8192+65536)+65536);
         files.EnsureCapacity(reserve);

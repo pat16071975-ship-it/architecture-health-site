@@ -52,8 +52,8 @@ internal static class AzReportSql
         PrivateStore.AssertService();
         Guard.Require(cfg.Database=="PZ"&&binding.Source==cfg.Source&&binding.Zone==cfg.ZoneName&&
             binding.Origin==cfg.Origin&&binding.Scope=="whole_source_database","AZ_SQL_BINDING");
-        string sql=AzReportQueries.Read(binding.Dataset);
-        Guard.Require(Guard.Hash(Encoding.UTF8.GetBytes(sql))==binding.QueryHash,"AZ_SQL_QUERY_HASH");
+        string sql=AzReportQueries.ReadActive(binding);
+        Guard.Require(Guard.Hash(Encoding.UTF8.GetBytes(sql))==binding.ActiveQueryHash,"AZ_SQL_QUERY_HASH");
         var started=DateTimeOffset.UtcNow;var zone=cfg.Zone;
         if(!AzReportQueries.Dictionary(binding.Dataset))
             Guard.Require(window.From.HasValue&&window.End.HasValue&&window.End.Value.DayNumber-window.From.Value.DayNumber is >=1 and <=31&&
@@ -83,7 +83,7 @@ internal static class AzReportSql
             var sets=ReadSets(cmd,ct);
             // Normalize from the coherent snapshot. SQL failures never produce
             // an empty complete window. The transaction closes before HTTPS.
-            var result=AzNormalize.Build(binding.Dataset,window,started,DateTimeOffset.UtcNow,sets,keys,zone,asOf);
+            var result=AzNormalize.Build(binding.Dataset,window,started,DateTimeOffset.UtcNow,sets,keys,zone,asOf,correctedServiceControls:binding.RevisionQueryHash is not null);
             ct.ThrowIfCancellationRequested();tx.Commit();
             return result with{Observed=DateTimeOffset.UtcNow};
         }

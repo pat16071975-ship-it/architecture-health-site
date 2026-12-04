@@ -8,6 +8,13 @@ using System.Text.RegularExpressions;
 internal sealed record AzV2Binding(string Source,string Stream,string Dataset,string Zone,
     string Scope,string QueryHash,Uri Origin,string TokenHash)
 {
+    internal const string ServiceLegacyQuery="693693b886d1053b7cd875f4d864b37d547a29e5bd35a98bb1bba52183ef31d7";
+    internal const string ServiceControlsR2Query="320a56f29b917ab60b491a4c1cead6e0c77ff245c128157f7b24fce00d228ef0";
+    // QueryHash stays the immutable registered anchor used by old encrypted
+    // files. The explicit revision is the only additional permitted hash.
+    internal string? RevisionQueryHash{get;init;}
+    internal string ActiveQueryHash=>RevisionQueryHash??QueryHash;
+    internal bool AcceptsQuery(string query)=>query==QueryHash||query==ActiveQueryHash;
     internal static readonly HashSet<string> Datasets=new(StringComparer.Ordinal){
         "providers_v1","departments_v1","service_catalog_v1","cash_registers_v1","patient_analytics_v1",
         "cash_operations_v1","service_payment_allocations_v1","paid_services_period_v1","service_lines_v1",
@@ -18,6 +25,8 @@ internal sealed record AzV2Binding(string Source,string Stream,string Dataset,st
         Guard.Uuid(Source);Guard.Uuid(Stream);Guard.Zone(Zone);
         Guard.Require(Datasets.Contains(Dataset)&&Guard.Hex(QueryHash)&&Guard.Hex(TokenHash),
             "V2_PROFILE_BINDING");
+        Guard.Require(RevisionQueryHash is null||(Dataset=="service_lines_v1"&&QueryHash==ServiceLegacyQuery&&
+            RevisionQueryHash==ServiceControlsR2Query),"V2_QUERY_REVISION");
         Guard.Require(Scope is "whole_source_database" or "registered_branches","V2_SCOPE");
         Guard.Require(Origin.IsAbsoluteUri&&Origin.Scheme=="https"&&Origin.Port==443&&
             Origin.HostNameType==UriHostNameType.Dns&&Origin.IdnHost.Contains('.')&&
@@ -29,6 +38,7 @@ internal sealed record AzV2Packet(string BatchId,long Sequence,string SnapshotId
     long SnapshotRows,int RowCount,DateTimeOffset Observed,string SharedMetadata,string Digest,
     string Coverage,string[] RowIds)
 {
+    internal string QueryHash{get;init;}="";
     internal DateOnly? From{get;init;}
     internal DateOnly? End{get;init;}
     internal static DateTimeOffset Time(string s)
@@ -80,7 +90,7 @@ internal sealed record AzV2Packet(string BatchId,long Sequence,string SnapshotId
         string T(string k)=>Guard.Text(d,k);
         Guard.Require(Guard.Int(d,"contract_version",2,2)==2&&T("dataset")==b.Dataset&&
             T("source_id")==b.Source&&T("stream_id")==b.Stream&&T("source_timezone")==b.Zone&&
-            T("scope")==b.Scope&&T("query_sha256")==b.QueryHash,"V2_BINDING");
+            T("scope")==b.Scope&&b.AcceptsQuery(T("query_sha256")),"V2_BINDING");
         var started=Time(T("query_started_at"));var observed=Time(T("observed_at"));
         Guard.Require(started<=observed&&observed<=now.AddMinutes(5),"V2_OBSERVATION");
         Guard.Require(d["currency"].ValueKind==JsonValueKind.Null||T("currency")=="RUB","V2_CURRENCY");
@@ -129,7 +139,7 @@ internal sealed record AzV2Packet(string BatchId,long Sequence,string SnapshotId
             "snapshot_id","part_count","schema"}.Select(k=>d[k].GetRawText())
             .Concat(new[]{c["snapshot_row_count"].GetRawText(),c["snapshot_totals"].GetRawText(),c["unavailable_fields"].GetRawText()}));
         return new(Guard.Uuid(T("batch_id")),Guard.Int(d,"sequence",1),Guard.Uuid(T("snapshot_id")),
-            index,count,snapshotRows,rows,observed,shared,Guard.Hash(raw),coverage,ids.ToArray()) { From=d["date_from"].ValueKind==JsonValueKind.Null?null:Guard.Date(T("date_from")), End=d["date_to_exclusive"].ValueKind==JsonValueKind.Null?null:Guard.Date(T("date_to_exclusive")) };
+            index,count,snapshotRows,rows,observed,shared,Guard.Hash(raw),coverage,ids.ToArray()) { QueryHash=T("query_sha256"), From=d["date_from"].ValueKind==JsonValueKind.Null?null:Guard.Date(T("date_from")), End=d["date_to_exclusive"].ValueKind==JsonValueKind.Null?null:Guard.Date(T("date_to_exclusive")) };
     }
     internal static AzV2Packet[] ReadSnapshot(IReadOnlyList<byte[]> parts,AzV2Binding b,DateTimeOffset now,
         Action<JsonElement> validateProfile,Action<IReadOnlyList<byte[]>> validateSnapshot)

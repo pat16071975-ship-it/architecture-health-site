@@ -55,7 +55,8 @@ internal sealed class AzReportCredentials:IDisposable
                 {
                     string hash=Guard.Hash(bytes),query=AzReportQueries.Hash(dataset);
                     Guard.Require(hashes.Add(hash)&&query==Guard.Text(s,"query_sha256"),"AZ_STREAM_HASH");
-                    var b=new AzV2Binding(cfg.Source,stream,dataset,cfg.ZoneName,"whole_source_database",query,cfg.Origin,hash);
+                    var b=new AzV2Binding(cfg.Source,stream,dataset,cfg.ZoneName,"whole_source_database",query,cfg.Origin,hash)
+                    {RevisionQueryHash=dataset=="service_lines_v1"?AzV2Binding.ServiceControlsR2Query:null};
                     b.Validate();bindings.Add(dataset,b);tokens.Add(dataset,bytes);bytes=Array.Empty<byte>();
                 }
                 finally{CryptographicOperations.ZeroMemory(bytes);}
@@ -147,7 +148,7 @@ internal static class AzReportHost
         {
             string path=Path.Combine(PrivateStore.State,"az-v2-service-diagnostics-"+b.Stream+".json");
             if(File.Exists(path))_=PrivateStore.Read(path,16384,true);
-            byte[] raw=JsonSerializer.SerializeToUtf8Bytes(new{dataset=b.Dataset,query_sha256=b.QueryHash,
+            byte[] raw=JsonSerializer.SerializeToUtf8Bytes(new{dataset=b.Dataset,query_sha256=b.ActiveQueryHash,
                 date_from=result.Window.From is DateOnly from?Guard.Day(from):null,
                 date_to_exclusive=result.Window.End is DateOnly end?Guard.Day(end):null,
                 query_started_at=AzNormalize.Utc(result.Started),observed_at=AzNormalize.Utc(result.Observed),
@@ -181,7 +182,7 @@ internal static class AzReportHost
                         var receiver=new AzV2Receiver(b,()=>creds.Token(dataset));resources.Add(receiver);
                         var keys=creds.PatientKeys();resources.Add(keys);
                         AzWindow? plan=null;
-                        var cycle=new AzV2Cycle(box,receiver,(_,now)=>(plan=AzReportSchedule.Plan(dataset,AzReportSchedule.PriorityStart,box.History(),now,cfg.Zone)) is not null,
+                        var cycle=new AzV2Cycle(box,receiver,(_,now)=>(plan=AzReportSchedule.Plan(dataset,AzReportSchedule.PriorityStart,box.History().Where(p=>p.QueryHash==b.ActiveQueryHash).ToArray(),now,cfg.Zone)) is not null,
                             (seq,_,cancel)=>Task.Run<IReadOnlyList<byte[]>>(()=>{
                                 var window=plan??throw new Blocked("AZ_PLAN_MISSING");
                                 var result=AzReportSql.Extract(cfg,b,window,keys,cancel);
