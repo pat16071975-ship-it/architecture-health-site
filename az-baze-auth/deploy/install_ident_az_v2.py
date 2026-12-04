@@ -4,6 +4,7 @@ import argparse
 from contextlib import closing, contextmanager
 import fcntl
 import hashlib
+import http.client
 import importlib.util
 import json
 import os
@@ -139,7 +140,12 @@ def https(path,method="GET",synthetic=False,discard=False):
 def site_baseline():
     need(active(UNIT),"AZ_SERVICE_INACTIVE")
     need(active("az-ident006b.socket"),"V1_SOCKET_INACTIVE")
-    need(https("/health",discard=True)[0]==200,"AZ_HEALTH")
+    c=http.client.HTTPConnection("127.0.0.1",8001,timeout=5)
+    try:
+        c.request("GET","/health",headers={"Host":HOST})
+        need(c.getresponse().status==200,"AZ_HEALTH")
+    finally:
+        c.close()
     root=https("/",discard=True)[0]
     need(root in (200,301,302,303,307,308,401,403),"AZ_HOME")
     status,raw=https("/api/ident-bridge/v1/status")
@@ -324,7 +330,8 @@ print("V2_SYNTHETIC_CLOSED_SMOKE=PASS")
         replace_file(path,new[path],metadata[path])
         need(read_regular(path)==new[path],"READBACK_"+path.name)
     try:
-        run("systemctl","stop",UNIT);app_stopped=True
+        app_stopped=True
+        run("systemctl","stop",UNIT)
         need(not active(UNIT),"AZ_STOP_FAILED")
         for name,_,_,_ in FILES:
             apply(ROOT/name)
@@ -354,18 +361,30 @@ print("V2_SYNTHETIC_CLOSED_SMOKE=PASS")
     except BaseException:
         # Restore only our own exact targets. The original v1 configuration
         # and both v1 and business database files are never replaced.
-        if nginx_changed:
-            for p in reversed([p for p in changed if p not in [ROOT/f[0] for f in FILES]]):
-                restore(p,old[p],new[p],metadata[p])
-            capture("/usr/sbin/nginx","-t")
-            run("systemctl","reload","nginx.service")
-        if app_stopped or any(p in changed for p in [ROOT/f[0] for f in FILES]):
-            run("systemctl","stop",UNIT)
-            for p in reversed([p for p in changed if p in [ROOT/f[0] for f in FILES]]):
-                restore(p,old[p],new[p],metadata[p])
-            run("systemctl","start",UNIT)
-        await_site(root_status)
-        print("ROLLBACK=PASS; BACKUP_PRESERVED",flush=True)
+        errors=[]
+        try:
+            if nginx_changed:
+                for p in reversed([p for p in changed if p not in [ROOT/f[0] for f in FILES]]):
+                    restore(p,old[p],new[p],metadata[p])
+                capture("/usr/sbin/nginx","-t")
+                run("systemctl","reload","nginx.service")
+        except Exception:
+            errors.append("NGINX")
+        try:
+            if app_stopped or any(p in changed for p in [ROOT/f[0] for f in FILES]):
+                run("systemctl","stop",UNIT)
+                try:
+                    for p in reversed([p for p in changed if p in [ROOT/f[0] for f in FILES]]):
+                        restore(p,old[p],new[p],metadata[p])
+                finally:
+                    run("systemctl","start",UNIT)
+            await_site(root_status)
+        except Exception:
+            errors.append("AZ")
+        if errors:
+            print("ROLLBACK=STOP; COMPONENTS="+",".join(errors)+"; BACKUP="+str(backup),flush=True)
+        else:
+            print("ROLLBACK=PASS; BACKUP_PRESERVED",flush=True)
         raise
 
 def restore(path,old,new,metadata):
