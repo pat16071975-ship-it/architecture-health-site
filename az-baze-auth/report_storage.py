@@ -592,7 +592,40 @@ def _cash_paid_patients_by_date(conn, intervals):
                 evidence.append((day, ev))
                 if ev["coverageFrom"] <= month_start and ev["coverageTo"] >= as_of:
                     coverage_ok = True
-        if incomplete_positive_day or not coverage_ok:
+        if incomplete_positive_day:
+            continue
+
+        # Preserve the already supported single-window path. Only previously
+        # uncovered months may use the union of complete imported intervals.
+        combined_coverage = not coverage_ok
+        if combined_coverage:
+            ranges = []
+            for day, ev in evidence:
+                start, end = ev["coverageFrom"], ev["coverageTo"]
+                try:
+                    if not DATE_RE.fullmatch(start) or not DATE_RE.fullmatch(end):
+                        raise ValueError("Invalid coverage dates")
+                    first_day = calendar_date.fromisoformat(start)
+                    last_day = calendar_date.fromisoformat(end)
+                    observed_day = calendar_date.fromisoformat(day)
+                    if not first_day <= observed_day <= last_day:
+                        raise ValueError("Observation outside coverage")
+                    ranges.append((first_day, last_day))
+                except (TypeError, ValueError):
+                    ranges = []
+                    break
+            cursor = calendar_date.fromisoformat(month_start)
+            target = calendar_date.fromisoformat(as_of)
+            for first_day, last_day in sorted(ranges):
+                if last_day < cursor:
+                    continue
+                if first_day > cursor:
+                    break
+                if last_day >= target:
+                    coverage_ok = True
+                    break
+                cursor = last_day + timedelta(days=1)
+        if not coverage_ok:
             continue
 
         mis = membership["sets"]
@@ -657,6 +690,13 @@ def _cash_paid_patients_by_date(conn, intervals):
         ):
             continue
 
+        if combined_coverage:
+            # Newly enabled reconstruction only fills gaps. Retain every
+            # previously available exact MIS endpoint (including doctor counts).
+            snapshots = {
+                day: row for day, row in snapshots.items()
+                if not _cover_paid_patient_range(intervals, month_start, day)
+            }
         result.update(snapshots)
     return result
 
