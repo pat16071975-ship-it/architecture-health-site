@@ -212,6 +212,107 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(self.store.status(sid)["max_sequence"],1)
         self.assertIsNone(self.store.status(sid)["last_applied_snapshot_id"])
 
+    def r2(self, *args, **kwargs):
+        packets=self.parts("service_lines_v1",*args,**kwargs)
+        for packet in packets:
+            packet["query_sha256"]=v2.SERVICE_QUERY_R2
+        return packets
+
+    def test_query_revision_preserves_binding_raw_receipts_and_restart(self):
+        ds="service_lines_v1";sid=self.sids[ds]
+        old=self.parts(ds,[[service()],[service("osr:2")]],coverage="partial_window")
+        ack=[self.send(p) for p in old]
+        provider_packet=self.parts("providers_v1",[[provider()]])[0]
+        provider_ack=self.send(provider_packet)
+        with self.store.connect() as c:
+            binding=c.execute("SELECT digest FROM binding").fetchone()[0]
+            schema=c.execute("SELECT type,name,sql FROM sqlite_master ORDER BY type,name").fetchall()
+            schema=[tuple(x) for x in schema]
+            before=[tuple(x) for x in c.execute("SELECT * FROM batches ORDER BY stream_id,sequence")]
+        updated=self.r2([[service(amount=500)],[service("osr:2",amount=100)]],seq=3)
+        first_ack=self.send(updated[0])
+        self.assertIsNone(self.store.status(sid)["last_applied_snapshot_id"])
+        self.assertEqual(self.store.status(sid)["max_sequence"],3)
+        # Reopen the very same SQLite file; no new registration or metadata.
+        self.store=v2.Store(self.store.path,self.reg)
+        self.assertEqual(self.send(updated[0]),{**first_ack,"status":"already_accepted"})
+        self.send(updated[1])
+        self.assertEqual(self.store.status(sid)["last_applied_snapshot_id"],updated[0]["snapshot_id"])
+        self.assertEqual(self.store.status(sid)["max_sequence"],4)
+        for p,a in zip(old,ack):
+            self.assertEqual(self.send(p),{**a,"status":"already_accepted"})
+        changed=copy.deepcopy(old[0]);changed["batch_id"]=str(uuid.uuid4())
+        self.rejected(changed,"SEQUENCE_CONFLICT")
+        self.rejected(self.parts(ds,[[service()]],seq=5)[0],"QUERY_REVISION_DOWNGRADE")
+        self.assertEqual(self.send(provider_packet),{**provider_ack,"status":"already_accepted"})
+        with self.store.connect() as c:
+            self.assertEqual(c.execute("SELECT digest FROM binding").fetchone()[0],binding)
+            self.assertEqual([tuple(x) for x in c.execute("SELECT type,name,sql FROM sqlite_master ORDER BY type,name")],schema)
+            preserved=[tuple(x) for x in c.execute("SELECT * FROM batches WHERE stream_id!=? OR sequence<=2 ORDER BY stream_id,sequence",(sid,))]
+            self.assertEqual(preserved,before)
+            self.assertEqual(c.execute("SELECT count(*) FROM snapshots WHERE stream_id=?",(sid,)).fetchone()[0],2)
+
+    def test_query_revision_waits_for_pending_legacy_and_forbids_mixed_parts(self):
+        ds="service_lines_v1";sid=self.sids[ds]
+        old=self.parts(ds,[[service()],[service("osr:2")]])
+        self.send(old[0])
+        self.rejected(self.r2([[service()]],seq=2)[0],"PENDING_SNAPSHOT")
+        mixed=copy.deepcopy(old[1]);mixed["query_sha256"]=v2.SERVICE_QUERY_R2
+        self.rejected(mixed,"SNAPSHOT_CONFLICT")
+        self.send(old[1])
+        new=self.r2([[service()],[service("osr:2")]],seq=3)
+        self.send(new[0])
+        mixed=copy.deepcopy(new[1]);mixed["query_sha256"]=v2.DATASET_HASHES[ds]
+        self.rejected(mixed,"SNAPSHOT_CONFLICT")
+        self.rejected(self.parts(ds,[[service()]],seq=4)[0],"PENDING_SNAPSHOT")
+        self.send(new[1])
+        self.rejected(self.parts(ds,[[service()]],seq=5)[0],"QUERY_REVISION_DOWNGRADE")
+        self.assertEqual(self.store.status(sid)["max_sequence"],4)
+
+    def test_query_revision_partial_locks_revision_not_report_projection(self):
+        ds="service_lines_v1";sid=self.sids[ds]
+        full=self.parts(ds,[[service()]])[0]
+        self.send(full)
+        partial=self.r2([[service(amount=200)]],seq=2,coverage="partial_window")[0]
+        self.send(partial)
+        self.rejected(self.parts(ds,[[service()]],seq=3)[0],"QUERY_REVISION_DOWNGRADE")
+        self.assertEqual(self.store.status(sid)["last_applied_snapshot_id"],full["snapshot_id"])
+        self.assertEqual(self.store.status(sid)["max_sequence"],2)
+        next_full=self.r2([[service(amount=300)]],seq=3)[0]
+        self.send(next_full)
+        self.assertEqual(self.store.status(sid)["last_applied_snapshot_id"],next_full["snapshot_id"])
+
+    def test_rejected_r2_does_not_consume_sequence_or_transition(self):
+        ds="service_lines_v1";sid=self.sids[ds]
+        self.send(self.parts(ds,[[service()]])[0])
+        invalid=self.r2([[service()]],seq=2)[0]
+        invalid["control"]["snapshot_totals"]["billed_amount"]="0.0000000000"
+        self.rejected(invalid,"CONTROL_TOTALS")
+        self.assertEqual(self.store.status(sid)["max_sequence"],1)
+        self.send(self.parts(ds,[[service()]],seq=2)[0])
+        self.send(self.r2([[service()]],seq=3)[0])
+        self.rejected(self.parts(ds,[[service()]],seq=4)[0],"QUERY_REVISION_DOWNGRADE")
+
+    def test_r2_hash_is_exclusive_to_service_and_registration_anchor_is_unchanged(self):
+        for ds in DS:
+            if ds=="service_lines_v1":
+                continue
+            with self.subTest(dataset=ds):
+                p=self.parts(ds,[[sample(ds)]])[0]
+                p["query_sha256"]=v2.SERVICE_QUERY_R2
+                self.rejected(p,"PACKET_BINDING")
+        self.assertNotEqual(v2.DATASET_HASHES["service_lines_v1"],v2.SERVICE_QUERY_R2)
+        obj={"organization_id":self.reg.org,"source_id":self.reg.source,
+             "source_timezone":self.reg.zone_name,"scope":"whole_source_database",
+             "max_store_bytes":self.reg.maximum,"min_free_bytes":self.reg.reserve,
+             "streams":[dict(s) for s in self.reg.streams.values()]}
+        self.assertEqual(v2.Registration(obj).binding,self.reg.binding)
+        for stream in obj["streams"]:
+            if stream["dataset"]=="service_lines_v1":
+                stream["query_sha256"]=v2.SERVICE_QUERY_R2
+        with self.assertRaises(v2.Rejected):
+            v2.Registration(obj)
+
     def test_correction_moves_id_and_invalidates_old_day(self):
         ds="service_lines_v1";sid=self.sids[ds]
         first=self.parts(ds,[[service()]],start=D,end="2026-12-03")[0]

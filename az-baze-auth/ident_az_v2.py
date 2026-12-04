@@ -32,6 +32,9 @@ DATASET_HASHES = {
     "departments_v1": "94d0eb069dec99bdb41016bc7ba20c73c7f377184ef273b90a3a0f3a9b4b1d14",
     "cash_registers_v1": "5add9dd8935e59f300b476c47d9476e16e580903e2385fff5c6aa88ea2b53ade",
 }
+# The registration anchor is immutable. Only this explicitly approved query
+# revision is additional; do not change DATASET_HASHES or the store binding.
+SERVICE_QUERY_R2 = "320a56f29b917ab60b491a4c1cead6e0c77ff245c128157f7b24fce00d228ef0"
 DATA = {
     "providers_v1": "display_name active specialty department_ids source_role",
     "departments_v1": "name parent_id branch_id active",
@@ -403,13 +406,23 @@ class Registration:
         return found[0]
 
 
+def query_allowed(dataset, registered, supplied):
+    return supplied == registered or (
+        dataset == "service_lines_v1"
+        and registered == DATASET_HASHES["service_lines_v1"]
+        and supplied == SERVICE_QUERY_R2
+    )
+
+
 def validate(raw, reg, sid, now):
     need(type(raw) is bytes and 0<len(raw)<=MAX_PAYLOAD,"BODY_SIZE",413)
     p=fields(json_value(raw),ENVELOPE)
     ds=reg.streams[sid]["dataset"]
     need(type(p["contract_version"]) is int and p["contract_version"]==2
-         and (p["dataset"],p["stream_id"],p["source_id"],p["source_timezone"],p["scope"],p["query_sha256"])
-         ==(ds,sid,reg.source,reg.zone_name,"whole_source_database",DATASET_HASHES[ds]),"PACKET_BINDING")
+         and (p["dataset"],p["stream_id"],p["source_id"],p["source_timezone"],p["scope"])
+         ==(ds,sid,reg.source,reg.zone_name,"whole_source_database")
+         and query_allowed(ds,reg.streams[sid]["query_sha256"],p["query_sha256"]),
+         "PACKET_BINDING")
     uid(p["batch_id"]);uid(p["snapshot_id"]);uint(p["sequence"],1)
     observed=ticks(p["observed_at"])
     need(ticks(p["query_started_at"])<=observed<=ticks(utc(now+timedelta(minutes=5))),"OBSERVATION_TIME")
@@ -587,6 +600,18 @@ class Store:
                 need(last is None or observed>=last["observed"],"OBSERVATION_REGRESSION",409)
                 if idx==1:
                     need(last is None or last["part_index"]==last["part_count"],"PENDING_SNAPSHOT",409)
+                    if last is not None and p["dataset"] == "service_lines_v1":
+                        # Check at a new snapshot boundary, inside the same
+                        # write transaction as the sequence and durable ACK.
+                        # Exact old retries already returned above. Pending
+                        # parts must match all shared metadata, including hash.
+                        previous_query = json.loads(last["shared"])["query_sha256"]
+                        need(query_allowed(p["dataset"],
+                             self.reg.streams[sid]["query_sha256"],previous_query),
+                             "STORED_QUERY_BINDING",503)
+                        need(previous_query != SERVICE_QUERY_R2
+                             or p["query_sha256"] == SERVICE_QUERY_R2,
+                             "QUERY_REVISION_DOWNGRADE",409)
                     need(c.execute("SELECT 1 FROM batches WHERE stream_id=? AND snapshot_id=?",(sid,snap)).fetchone() is None,
                          "SNAPSHOT_REUSE",409)
                 else:
