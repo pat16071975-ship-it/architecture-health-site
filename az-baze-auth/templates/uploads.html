@@ -312,7 +312,10 @@
     <p id="uploadResultFiles"></p>
     <p id="uploadResultPeriod"></p>
   </div>
-  <div class="upload-result-foot"><button type="button" class="btn primary" id="uploadResultOk">ОК</button></div>
+  <div class="upload-result-foot">
+    <button type="button" class="btn" id="identComparisonDownload" hidden>Скачать журнал расхождений</button>
+    <button type="button" class="btn primary" id="uploadResultOk">ОК</button>
+  </div>
 </dialog>
 <script>
 (()=>{
@@ -419,8 +422,48 @@
   function showUploadResult(payload, fileNames, fallbackPeriod){
     const details=uploadResultDetails(payload,fileNames,fallbackPeriod);
     const dialog=document.getElementById('uploadResultDialog');
-    document.getElementById('uploadResultTitle').textContent=details.title;
-    document.getElementById('uploadResultMessage').textContent=details.message;
+    const comparison=payload.ident_comparison;
+    const title=document.getElementById('uploadResultTitle');
+    const message=document.getElementById('uploadResultMessage');
+    const download=document.getElementById('identComparisonDownload');
+    title.textContent=details.title;
+    message.textContent=details.message;
+    download.hidden=true;
+    download.onclick=null;
+    if(comparison&&typeof comparison==='object'){
+      const titles={
+        identical:'Данные совпадают',
+        different:'Обнаружены расхождения',
+        impossible:'Сравнение невозможно'
+      };
+      const state=String(comparison.status||'impossible');
+      title.textContent=titles[state]||titles.impossible;
+      if(state==='identical'){
+        message.textContent=details.message+'\nРучная выгрузка совпадает с полным снимком IDENT за те же даты.';
+      }else if(state==='different'){
+        const differences=(comparison.log?.days||[]).filter(day=>day.classification!=='exact');
+        message.textContent=details.message+'\nРазличаются данные в '+differences.length+
+          ' дн. Подробный журнал содержит суммы, позиции услуг, врачей и источник каждого сравнения.';
+        download.hidden=false;
+        download.onclick=()=>{
+          // Do not export patient identities, tokens, provider registry or raw DB records.
+          const journal=comparison.log||{};
+          const blob=new Blob([JSON.stringify(journal,null,2)],{type:'application/json;charset=utf-8'});
+          const url=URL.createObjectURL(blob);
+          const link=document.createElement('a');
+          const first=(comparison.dates||[])[0]||'date';
+          link.href=url;
+          link.download='AZ-IDENT-services-comparison-'+first+'.json';
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          URL.revokeObjectURL(url);
+        };
+      }else{
+        message.textContent=details.message+'\n'+
+          (comparison.reason||'Не удалось сопоставить источники за одинаковый период.');
+      }
+    }
     document.getElementById('uploadResultFiles').textContent=details.files;
     document.getElementById('uploadResultPeriod').textContent=details.period;
     const button=document.getElementById('uploadResultOk');
