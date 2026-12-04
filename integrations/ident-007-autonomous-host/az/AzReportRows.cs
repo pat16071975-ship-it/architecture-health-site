@@ -65,7 +65,21 @@ internal sealed record AzWindow(DateOnly? From,DateOnly? End)
     internal static AzWindow Dictionary()=>new(null,null);
 }
 internal sealed record AzReportData(string Dataset,AzWindow Window,DateTimeOffset Started,DateTimeOffset Observed,
-    string Coverage,List<Dictionary<string,object?>> Rows,string[] Unavailable);
+    string Coverage,List<Dictionary<string,object?>> Rows,string[] Unavailable)
+{
+    internal AzServiceDiagnostics? ServiceDiagnostics{get;init;}
+}
+// Local aggregate evidence only; never included in the v2 envelope. Amounts
+// are the existing emitted/control totals, NOT inferred payments or amounts
+// of omitted corrections. Null means a malformed control could not be summed.
+internal sealed record AzInvoiceControlDiagnostic(bool valid,int? expected_invoices,int? control_invoices,
+    int? missing_invoices,int? extra_invoices,int? mismatched_invoices,
+    string? emitted_gross,string? emitted_billed,string? control_gross,string? control_billed,string? error)
+{
+    internal bool Matches=>valid&&missing_invoices==0&&extra_invoices==0&&mismatched_invoices==0;
+}
+internal sealed record AzServiceDiagnostics(int source_rows,int emitted_rows,int rejected_rows,
+    IReadOnlyDictionary<string,int> rejection_counts,AzInvoiceControlDiagnostic rendered,AzInvoiceControlDiagnostic payments);
 internal sealed record AzPlacement(int Id,int Folder,int? Parent,DateTime From,DateTime? To,string Name)
 {
     internal bool At(DateTime when)=>From<=when&&(!To.HasValue||when<To.Value);
@@ -148,13 +162,17 @@ internal static class AzNormalize
             ("source_version",version),("unavailable_fields",missing.Order(StringComparer.Ordinal).ToArray()),
             ("data",data),("tombstone",null));
     }
-    private static (BigInteger Gross,BigInteger Discount,BigInteger Billed) InvoiceMoney(AzRaw r)
+    private static (BigInteger Gross,BigInteger Discount,BigInteger Billed) InvoiceMoney(AzRaw r,bool detailed=false)
     {
         // This formula reconciled every bill in the 02.12 evidence. Returns,
         // warranty and deferred discounts are not guessed by this profile:
         // their unsupported rows make the affected window partial.
-        Guard.Require(r.Bit("IsBillFormed")&&!r.Bit("IsWarranty")&&r.Int("ID_Returns") is null&&
-            (r.Money("DeferredDiscountSum")??BigInteger.Zero).IsZero,"AZ_UNPROVEN_CORRECTION");
+        // Preserve the original short-circuit rejection and money formula.
+        // More specific reasons are exposed for the service profile only.
+        Guard.Require(r.Bit("IsBillFormed"),detailed?"AZ_SERVICE_UNFORMED":"AZ_UNPROVEN_CORRECTION");
+        Guard.Require(!r.Bit("IsWarranty"),detailed?"AZ_SERVICE_WARRANTY":"AZ_UNPROVEN_CORRECTION");
+        Guard.Require(r.Int("ID_Returns") is null,detailed?"AZ_SERVICE_RETURN":"AZ_UNPROVEN_CORRECTION");
+        Guard.Require((r.Money("DeferredDiscountSum")??BigInteger.Zero).IsZero,detailed?"AZ_SERVICE_DEFERRED_DISCOUNT":"AZ_UNPROVEN_CORRECTION");
         int quantity=r.NeedInt("CountService");
         Guard.Require(quantity>0,"AZ_QUANTITY");
         var price=r.NeedMoney("Price");var gross=price*quantity;
@@ -166,7 +184,7 @@ internal static class AzNormalize
     {
         var date=DateOnly.FromDateTime(r.NeedDate("DateTimeBill"));
         Guard.Require(w.Contains(date),"AZ_SERVICE_WINDOW");
-        var (gross,discount,billed)=InvoiceMoney(r);var (path,group,placement)=groups.Path(r);
+        var (gross,discount,billed)=InvoiceMoney(r,detailed:true);var (path,group,placement)=groups.Path(r);
         string name=r.NeedText("service_name");
         var data=Obj(("invoice_id","ord:"+Id(r.NeedInt("order_id"))),("report_date",Guard.Day(date)),
             ("service_date",null),("patient_key",keys.Get(r.NeedInt("ID_Patients"))),("visit_id",Id(r.Int("ID_Receptions"))),
@@ -280,25 +298,39 @@ internal static class AzNormalize
         return Row("kkm:"+Id(r.NeedInt("ID")),Obj(("registration_number",registration),("legal_entity_id",null),
             ("name",Text(r.Str("Label"))),("branch_id",null),("active",null)),new[]{"legal_entity_id","branch_id","active"});
     }
-    internal static bool MatchesInvoiceControls(IReadOnlyList<Dictionary<string,object?>> rows,IReadOnlyList<AzRaw> control)
+    private static string DiagnosticCode(string reason)=>Regex.IsMatch(reason,@"\A[A-Z0-9_]{1,80}\z",
+        RegexOptions.CultureInvariant)?reason:"AZ_DIAGNOSTIC_OTHER";
+    internal static AzInvoiceControlDiagnostic DiagnoseInvoiceControls(IReadOnlyList<Dictionary<string,object?>> rows,
+        IReadOnlyList<AzRaw> control)
     {
-        // Exact per-invoice sums in both independent source views, not just
-        // one daily total. Zero-cost invoices are retained.
-        var expected=new Dictionary<string,(BigInteger Gross,BigInteger Billed)>(StringComparer.Ordinal);
-        foreach(var row in rows)
+        try
         {
-            var d=(Dictionary<string,object?>)row["data"]!;
-            string id=(string)d["invoice_id"]!;expected.TryGetValue(id,out var old);
-            expected[id]=(old.Gross+Guard.Money((string)d["gross_amount"]!,10),old.Billed+Guard.Money((string)d["billed_amount"]!,10));
+            // Exact existing per-invoice sums in both independent source views.
+            // Neither equality of totals nor success of the other view suffices.
+            var expected=new Dictionary<string,(BigInteger Gross,BigInteger Billed)>(StringComparer.Ordinal);
+            foreach(var row in rows)
+            {
+                var d=(Dictionary<string,object?>)row["data"]!;
+                string id=(string)d["invoice_id"]!;expected.TryGetValue(id,out var old);
+                expected[id]=(old.Gross+Guard.Money((string)d["gross_amount"]!,10),old.Billed+Guard.Money((string)d["billed_amount"]!,10));
+            }
+            var actual=new Dictionary<string,(BigInteger Gross,BigInteger Billed)>(StringComparer.Ordinal);
+            foreach(var r in control)
+            {
+                string id="ord:"+Id(r.NeedInt("ID_Orders"));actual.TryGetValue(id,out var old);
+                actual[id]=(old.Gross+r.NeedMoney("Amount"),old.Billed+r.NeedMoney("AmountWithDiscount"));
+            }
+            int missing=expected.Keys.Count(k=>!actual.ContainsKey(k)),extra=actual.Keys.Count(k=>!expected.ContainsKey(k)),
+                mismatched=expected.Count(k=>actual.TryGetValue(k.Key,out var a)&&a!=k.Value);
+            string Sum(IEnumerable<(BigInteger Gross,BigInteger Billed)> values,bool gross)
+                =>AzMoney.Format(values.Aggregate(BigInteger.Zero,(n,v)=>n+(gross?v.Gross:v.Billed)));
+            return new(true,expected.Count,actual.Count,missing,extra,mismatched,
+                Sum(expected.Values,true),Sum(expected.Values,false),Sum(actual.Values,true),Sum(actual.Values,false),null);
         }
-        var actual=new Dictionary<string,(BigInteger Gross,BigInteger Billed)>(StringComparer.Ordinal);
-        foreach(var r in control)
-        {
-            string id="ord:"+Id(r.NeedInt("ID_Orders"));actual.TryGetValue(id,out var old);
-            actual[id]=(old.Gross+r.NeedMoney("Amount"),old.Billed+r.NeedMoney("AmountWithDiscount"));
-        }
-        return actual.Count==expected.Count&&expected.All(x=>actual.TryGetValue(x.Key,out var a)&&a==x.Value);
+        catch(Blocked e){return new(false,null,null,null,null,null,null,null,null,null,DiagnosticCode(e.Message));}
     }
+    internal static bool MatchesInvoiceControls(IReadOnlyList<Dictionary<string,object?>> rows,IReadOnlyList<AzRaw> control)
+        =>DiagnoseInvoiceControls(rows,control).Matches;
     internal static AzReportData Build(string dataset,AzWindow window,DateTimeOffset started,DateTimeOffset observed,
         IReadOnlyList<IReadOnlyList<AzRaw>> sets,AzPatientKeys keys,TimeZoneInfo z,DateTime asOf)
     {
@@ -308,6 +340,14 @@ internal static class AzNormalize
         // For those three streams the observed facts are usable, but the
         // complete old report semantics are not yet established.
         var groups=sets.Count>1?new AzGroups(sets[1]):null;
+        var reasons=new Dictionary<string,int>(StringComparer.Ordinal);
+        void Reject(string reason)
+        {
+            complete=false;
+            if(dataset!="service_lines_v1")return;
+            reason=DiagnosticCode(reason);
+            reasons.TryGetValue(reason,out int n);reasons[reason]=checked(n+1);
+        }
         void Add(Func<Dictionary<string,object?>> normalize)
         {
             try
@@ -315,9 +355,9 @@ internal static class AzNormalize
                 var row=normalize();
                 Guard.Require(ids.Add((string)row["external_id"]!),"AZ_DUPLICATE_SOURCE_PK");rows.Add(row);
             }
-            catch(Blocked){complete=false;}
-            catch(OverflowException){complete=false;}
-            catch(ArgumentException){complete=false;}
+            catch(Blocked e){Reject(e.Message);}
+            catch(OverflowException){Reject("AZ_NORMALIZATION_OVERFLOW");}
+            catch(ArgumentException){Reject("AZ_NORMALIZATION_ARGUMENT");}
         }
         if(dataset=="cash_operations_v1")
         {
@@ -330,14 +370,19 @@ internal static class AzNormalize
                 "completed_visits_v1"=>Visit(r,keys,window,z,asOf),
                 "providers_v1"=>Provider(r),"departments_v1"=>Department(r),"cash_registers_v1"=>Register(r),
                 _=>throw new Blocked("AZ_DATASET")});
+        AzServiceDiagnostics? diagnosis=null;
         if(dataset=="service_lines_v1")
         {
-            try{complete&=MatchesInvoiceControls(rows,sets[2])&&MatchesInvoiceControls(rows,sets[3]);}
-            catch(Blocked){complete=false;}
+            // Evaluate both controls even if the first fails; the previous &&
+            // short circuit hid the second cause. No gate is removed.
+            var rendered=DiagnoseInvoiceControls(rows,sets[2]);
+            var payments=DiagnoseInvoiceControls(rows,sets[3]);
+            complete&=rendered.Matches&&payments.Matches;
+            diagnosis=new(sets[0].Count,rows.Count,sets[0].Count-rows.Count,reasons,rendered,payments);
         }
         string[] fields=rows.SelectMany(x=>(string[])x["unavailable_fields"]!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         // An empty partial result cannot be reinterpreted as a complete zero.
         return new(dataset,window,started,observed,complete?"full_window":"partial_window",
-            rows.OrderBy(x=>(string)x["external_id"]!,StringComparer.Ordinal).ToList(),fields);
+            rows.OrderBy(x=>(string)x["external_id"]!,StringComparer.Ordinal).ToList(),fields){ServiceDiagnostics=diagnosis};
     }
 }

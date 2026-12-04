@@ -137,6 +137,26 @@ internal static class AzReportHost
         }
         catch{}
     }
+    private static void ReportServiceDiagnostics(AzV2Binding b,AzReportData result)
+    {
+        if(result.ServiceDiagnostics is not { } diagnosis)return;
+        // Local protected aggregate evidence. No patient IDs, raw SQL rows,
+        // bearer, credentials or changes to registered packet/schema/hash.
+        // Failure to write diagnostics must not interrupt delivery or finance.
+        try
+        {
+            string path=Path.Combine(PrivateStore.State,"az-v2-service-diagnostics-"+b.Stream+".json");
+            if(File.Exists(path))_=PrivateStore.Read(path,16384,true);
+            byte[] raw=JsonSerializer.SerializeToUtf8Bytes(new{dataset=b.Dataset,query_sha256=b.QueryHash,
+                date_from=result.Window.From is DateOnly from?Guard.Day(from):null,
+                date_to_exclusive=result.Window.End is DateOnly end?Guard.Day(end):null,
+                query_started_at=AzNormalize.Utc(result.Started),observed_at=AzNormalize.Utc(result.Observed),
+                coverage=result.Coverage,diagnosis});
+            Guard.Require(raw.Length<=16384,"AZ_DIAGNOSTIC_SIZE");
+            PrivateStore.Publish(path,raw,replace:true);
+        }
+        catch{}
+    }
     private static async Task Pause(CancellationToken ct)
     {try{await Task.Delay(Timeout.Infinite,ct).ConfigureAwait(false);}catch(OperationCanceledException) when(ct.IsCancellationRequested){}}
     private static async Task RunAz(Settings cfg,CancellationToken ct)
@@ -165,6 +185,7 @@ internal static class AzReportHost
                             (seq,_,cancel)=>Task.Run<IReadOnlyList<byte[]>>(()=>{
                                 var window=plan??throw new Blocked("AZ_PLAN_MISSING");
                                 var result=AzReportSql.Extract(cfg,b,window,keys,cancel);
+                                ReportServiceDiagnostics(b,result);
                                 return AzReportWire.Pack(b,result,seq,DateTimeOffset.UtcNow);
                             },cancel),()=>DateTimeOffset.UtcNow);
                         workers.Add(new IndependentStreams.Worker(b.Stream,cancel=>{

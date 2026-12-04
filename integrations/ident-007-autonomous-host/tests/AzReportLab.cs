@@ -59,15 +59,40 @@ internal static class AzReportLab
         AzRaw[] b={Control(101,"200.50","180"),Control(101,"100.25","100.25"),Control(102,"300","300")};
         var result=Build("service_lines_v1",keys,lines,Groups,a,b);
         Check(result.Coverage=="full_window"&&result.Rows.Count==3,"SERVICE_FULL");
+        var diag=result.ServiceDiagnostics??throw new Blocked("LAB_AZ_DIAG_MISSING");
+        Check(diag.source_rows==3&&diag.emitted_rows==3&&diag.rejected_rows==0&&diag.rejection_counts.Count==0&&
+            diag.rendered.Matches&&diag.payments.Matches&&diag.rendered.emitted_billed=="580.2500000000","FULL_DIAGNOSIS");
         Check(Field(result.Rows[0],"billed_amount")=="180.0000000000"&&
             Data(result.Rows[0]).GetProperty("group_path").GetArrayLength()==1&&Field(result.Rows[2],"line_kind")=="lab","SERVICE_DETAIL");
         var bad=Build("service_lines_v1",keys,lines,Groups,a,new[]{Control(101,"300","300"),Control(102,"300.75","280.25")});
         Check(bad.Coverage=="partial_window","SAME_TOTAL_WRONG_PROVIDER_OR_BILL");
+        diag=bad.ServiceDiagnostics??throw new Blocked("LAB_AZ_DIAG_MISSING");
+        Check(diag.rendered.Matches&&diag.payments.mismatched_invoices==2&&
+            diag.payments.control_billed==diag.payments.emitted_billed,"SAME_TOTAL_DIAGNOSIS");
+        bad=Build("service_lines_v1",keys,lines,Groups,new[]{Control(101,"300.75","280.25"),Control(999,"300","300")},
+            new[]{Control(101,"300.75","279.25"),Control(102,"300","300")});
+        diag=bad.ServiceDiagnostics??throw new Blocked("LAB_AZ_DIAG_MISSING");
+        Check(bad.Coverage=="partial_window"&&diag.rendered.missing_invoices==1&&diag.rendered.extra_invoices==1&&
+            diag.payments.mismatched_invoices==1&&!diag.rendered.Matches&&!diag.payments.Matches,"BOTH_CONTROLS_DIAGNOSED");
+        bad=Build("service_lines_v1",keys,lines,Groups,new[]{Raw(("ID_Orders",101),("Amount",null),("AmountWithDiscount",Money("280.25")))},b);
+        diag=bad.ServiceDiagnostics??throw new Blocked("LAB_AZ_DIAG_MISSING");
+        Check(bad.Coverage=="partial_window"&&!diag.rendered.valid&&diag.rendered.error=="AZ_SQL_NULL_MONEY"&&
+            diag.payments.Matches,"MALFORMED_CONTROL_DIAGNOSIS");
         bad=Build("service_lines_v1",keys,new[]{lines[0],Line(2,101,201,71,"100",1,returns:11),Line(3,102,202,72,"300",1,deferred:"1")},Groups,a,b);
         Check(bad.Coverage=="partial_window"&&bad.Rows.Count==1,"CORRECTION_UNPROVEN");
+        diag=bad.ServiceDiagnostics??throw new Blocked("LAB_AZ_DIAG_MISSING");
+        Check(diag.rejected_rows==2&&diag.rejection_counts["AZ_SERVICE_RETURN"]==1&&
+            diag.rejection_counts["AZ_SERVICE_DEFERRED_DISCOUNT"]==1,"CORRECTION_REASON_COUNTS");
         var ambiguous=Groups.Append(Placement(12,10,null,"Another lab parent")).ToArray();
         bad=Build("service_lines_v1",keys,lines,ambiguous,a,b);
         Check(bad.Coverage=="partial_window"&&bad.Rows.Count==2,"HISTORICAL_PATH_AMBIGUITY");
+        diag=bad.ServiceDiagnostics??throw new Blocked("LAB_AZ_DIAG_MISSING");
+        Check(diag.rejected_rows==1&&diag.rejection_counts["AZ_GROUP_PARENT_AMBIGUOUS"]==1,"GROUP_REASON_COUNTS");
+        // Diagnostics do not add fields to existing transmitted data.
+        var wire=AzReportWire.Pack(Bind(result.Dataset),result,1,Now).Single();
+        using(var doc=Guard.Parse(wire))
+            Check(!doc.RootElement.TryGetProperty("diagnosis",out _)&&!doc.RootElement.GetProperty("control").TryGetProperty("diagnosis",out _),"NO_WIRE_CHANGE");
+        Console.WriteLine("AZ_SERVICE_DIAGNOSTICS=PASS; BOTH_CONTROLS=INDEPENDENT; REJECTION_COUNTS=PASS; COVERAGE_GATE=UNCHANGED; WIRE=UNCHANGED");
         return result;
     }
     private sealed class Files:IAzV2Files
