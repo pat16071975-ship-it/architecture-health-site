@@ -391,7 +391,7 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(b,[lab[0],{"date":"2026-12-03","services":120.0,"orders":1},
                                 {"date":"2026-12-04","services":500.0,"orders":1}])
             self.assertEqual(meta["service_state"],"automatic_ready")
-            self.assertEqual([x["date"] for x in meta["automatic_days"]],["2026-12-03"])
+            self.assertEqual([x["date"] for x in meta["automatic_days"]],["2026-12-03","2026-12-04"])
             self.assertEqual([x["date"] for x in meta["comparison_days"]],[D,"2026-12-03","2026-12-04"])
             self.assertEqual(meta["comparison_days"][0]["manual_doctors"],doctors[0])
             self.assertEqual(meta["comparison_days"][0]["automatic_doctors"]["dentists"],{"Dent Doctor":90.0})
