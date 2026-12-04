@@ -12,7 +12,7 @@
 .upload-result-body{padding:12px 18px;font-size:13px;line-height:1.5}
 .upload-result-body p{margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .upload-result-foot{display:flex;justify-content:flex-end;padding:12px 18px;border-top:1px solid #e3dacd;background:#faf7f1}
-.upload-result-foot .btn{min-width:96px;min-height:44px}
+.upload-result-foot .btn{min-width:96px;min-height:44px}.upload-result-foot [hidden]{display:none!important}
 </style>
 <div class="card">
   <div class="upload-head">
@@ -457,7 +457,7 @@
           document.body.appendChild(link);
           link.click();
           link.remove();
-          URL.revokeObjectURL(url);
+          window.setTimeout(()=>URL.revokeObjectURL(url),1500);
         };
       }else{
         message.textContent=details.message+'\n'+
