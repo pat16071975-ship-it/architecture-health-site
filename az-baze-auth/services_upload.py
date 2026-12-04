@@ -701,7 +701,9 @@ def register_services_upload(app):
     @app.get("/api/uploads/ident-services-status")
     def ident_services_status():
         # Existing report/upload rights only; no new roles and no SQL writes.
-        if not ({"section5", "reports"} & set(user_permissions(g.user))):
+        if not getattr(g, "user", None) or not (
+            {"section5", "reports"} & set(user_permissions(g.user))
+        ):
             abort(403)
         response = jsonify(ident_service_compare.service_health())
         response.headers["Cache-Control"] = "no-store"
