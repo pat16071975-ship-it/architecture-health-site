@@ -23,6 +23,23 @@
     <Compile Include="../AutonomousHost.cs" Link="AutonomousHost.cs" />
     <Compile Include="AutonomousLab.cs" />
     <Compile Include="CrmLab.cs" />
+    <Compile Include="AzReportLab.cs" />
+    <Compile Include="../IndependentStreams.cs" Link="IndependentStreams.cs" />
+    <Compile Include="../AzV2Wire.cs" Link="AzV2Wire.cs" />
+    <Compile Include="../AzV2Outbox.cs" Link="AzV2Outbox.cs" />
+    <Compile Include="../AzV2Receiver.cs" Link="AzV2Receiver.cs" />
+    <Compile Include="../az/AzReportQueries.cs" Link="AzReportQueries.cs" />
+    <Compile Include="../az/AzReportRows.cs" Link="AzReportRows.cs" />
+    <Compile Include="../az/AzReportWire.cs" Link="AzReportWire.cs" />
+    <Compile Include="../az/AzReportSql.cs" Link="AzReportSql.cs" />
+    <Compile Include="../az/AzReportHost.cs" Link="AzReportHost.cs" />
+    <EmbeddedResource Include="../az/sql/service_lines_v1.sql" LogicalName="ident.az.service_lines_v1.sql" />
+    <EmbeddedResource Include="../az/sql/service_payment_allocations_v1.sql" LogicalName="ident.az.service_payment_allocations_v1.sql" />
+    <EmbeddedResource Include="../az/sql/cash_operations_v1.sql" LogicalName="ident.az.cash_operations_v1.sql" />
+    <EmbeddedResource Include="../az/sql/completed_visits_v1.sql" LogicalName="ident.az.completed_visits_v1.sql" />
+    <EmbeddedResource Include="../az/sql/providers_v1.sql" LogicalName="ident.az.providers_v1.sql" />
+    <EmbeddedResource Include="../az/sql/departments_v1.sql" LogicalName="ident.az.departments_v1.sql" />
+    <EmbeddedResource Include="../az/sql/cash_registers_v1.sql" LogicalName="ident.az.cash_registers_v1.sql" />
     <Compile Include="../crm/CrmWire.cs" Link="CrmWire.cs" />
     <Compile Include="../crm/CrmProfiles.cs" Link="CrmProfiles.cs" />
     <Compile Include="../crm/CrmRows.cs" Link="CrmRows.cs" />

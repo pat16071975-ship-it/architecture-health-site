@@ -21,6 +21,22 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.SqlClient" Version="[7.1.2]" />
     <Compile Include="AutonomousHost.cs" />
+    <Compile Include="IndependentStreams.cs" />
+    <Compile Include="AzV2Wire.cs" />
+    <Compile Include="AzV2Outbox.cs" />
+    <Compile Include="AzV2Receiver.cs" />
+    <Compile Include="az/AzReportQueries.cs" />
+    <Compile Include="az/AzReportRows.cs" />
+    <Compile Include="az/AzReportWire.cs" />
+    <Compile Include="az/AzReportSql.cs" />
+    <Compile Include="az/AzReportHost.cs" />
+    <EmbeddedResource Include="az/sql/service_lines_v1.sql" LogicalName="ident.az.service_lines_v1.sql" />
+    <EmbeddedResource Include="az/sql/service_payment_allocations_v1.sql" LogicalName="ident.az.service_payment_allocations_v1.sql" />
+    <EmbeddedResource Include="az/sql/cash_operations_v1.sql" LogicalName="ident.az.cash_operations_v1.sql" />
+    <EmbeddedResource Include="az/sql/completed_visits_v1.sql" LogicalName="ident.az.completed_visits_v1.sql" />
+    <EmbeddedResource Include="az/sql/providers_v1.sql" LogicalName="ident.az.providers_v1.sql" />
+    <EmbeddedResource Include="az/sql/departments_v1.sql" LogicalName="ident.az.departments_v1.sql" />
+    <EmbeddedResource Include="az/sql/cash_registers_v1.sql" LogicalName="ident.az.cash_registers_v1.sql" />
     <Compile Include="crm/CrmWire.cs" />
     <Compile Include="crm/CrmProfiles.cs" />
     <Compile Include="crm/CrmRows.cs" />

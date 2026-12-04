@@ -1,0 +1,292 @@
+// Exact v2 envelopes and dataset-specific closed schemas, with control totals
+// checked on both the individual part and the assembled logical snapshot.
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Numerics;
+using System.Security.Cryptography;
+
+internal static class AzReportWire
+{
+    private static readonly Dictionary<string,string> DataKeys=new(StringComparer.Ordinal){
+        ["providers_v1"]="display_name active specialty department_ids source_role",
+        ["departments_v1"]="name parent_id branch_id active",
+        ["cash_registers_v1"]="registration_number legal_entity_id name branch_id active",
+        ["cash_operations_v1"]="operation_date occurred_at operation_kind source_kind amount due_amount payment_method kkm_id kkm_number legal_entity_id patient_key invoice_id provider_id department_id original_operation_id status",
+        ["service_lines_v1"]="invoice_id report_date service_date patient_key visit_id provider_id department_id service_id service_name group_path quantity unit gross_amount discount_amount billed_amount line_kind status service_item_id group_id group_placement_id",
+        ["service_payment_allocations_v1"]="payment_id invoice_id service_line_id patient_key provider_id group_id group_path payment_date recognition_date service_date allocation_kind amount source_kind status",
+        ["completed_visits_v1"]="visit_date patient_key provider_id department_id visit_kind source_kind status starts_at ends_at actual_seconds appointment_id plan_starts_at plan_ends_at"};
+    private static bool IsMoney(string dataset)=>dataset is "service_lines_v1" or "cash_operations_v1" or "service_payment_allocations_v1";
+    private static int? QtyScale(string dataset)=>dataset=="service_lines_v1"?0:dataset=="completed_visits_v1"?7:null;
+    private static bool Null(JsonElement x)=>x.ValueKind==JsonValueKind.Null;
+    private static void Nullable(JsonElement v,Action<JsonElement> check){if(!Null(v))check(v);}
+    private static string Text(JsonElement v,int max=128)
+    {
+        Guard.Require(v.ValueKind==JsonValueKind.String,"AZ_WIRE_STRING");
+        string s=v.GetString()!;
+        Guard.Require(s.Length>0&&s.Length<=max&&!string.IsNullOrWhiteSpace(s)&&!s.Any(char.IsControl),"AZ_WIRE_TEXT");return s;
+    }
+    private static void Key(JsonElement v)=>_ = Text(v);
+    private static void Prefixed(JsonElement v,string prefix)
+    {
+        string s=Text(v);Guard.Require(s.StartsWith(prefix,StringComparison.Ordinal),"AZ_WIRE_PREFIX");
+        var tail=s[prefix.Length..];
+        Guard.Require(int.TryParse(tail,System.Globalization.NumberStyles.AllowLeadingSign,Guard.Inv,out var n)&&AzNormalize.Id(n)==tail,"AZ_WIRE_PK");
+    }
+    private static void Code(JsonElement v,params string[] allowed)=>Guard.Require(allowed.Contains(Text(v),StringComparer.Ordinal),"AZ_WIRE_ENUM");
+    private static void Date(JsonElement v)=>_ = Guard.Date(Text(v,10));
+    private static void Time(JsonElement v)=>_ = AzV2Packet.Time(Text(v,40));
+    private static void Bool(JsonElement v)=>Guard.Require(v.ValueKind is JsonValueKind.True or JsonValueKind.False,"AZ_WIRE_BOOLEAN");
+    private static BigInteger Money(JsonElement v,int scale=10)=>Guard.Money(Text(v,80),scale);
+    private static void Patient(JsonElement v)=>Guard.Require(Regex.IsMatch(Text(v),@"\Ap-[0-9a-f]{64}\z"),"AZ_WIRE_PATIENT");
+    private static void Path(JsonElement v)
+    {
+        Guard.Require(v.ValueKind==JsonValueKind.Array&&v.GetArrayLength()>0,"AZ_WIRE_PATH");
+        foreach(var x in v.EnumerateArray())_ = Text(x,32768);
+    }
+    private static void Unknown(JsonElement row,Dictionary<string,JsonElement> data,string dataset)
+    {
+        var allowed=DataKeys[dataset].Split(' ').Append("source_updated_at").Append("source_version").Append("source_status").ToHashSet(StringComparer.Ordinal);
+        foreach(var field in row.GetProperty("unavailable_fields").EnumerateArray())Guard.Require(allowed.Contains(Text(field)),"AZ_WIRE_UNAVAILABLE");
+        if(row.GetProperty("source_version").ValueKind!=JsonValueKind.Null)
+            Guard.Require(Regex.IsMatch(Text(row.GetProperty("source_version"),16),@"\A[0-9a-f]{16}\z"),"AZ_WIRE_VERSION");
+        _=data;
+    }
+    private static void Row(JsonElement row,string dataset,AzWindow window)
+    {
+        var data=Crm.Fields(row.GetProperty("data"),DataKeys[dataset],"source_status");
+        string id=Text(row.GetProperty("external_id"));
+        Unknown(row,data,dataset);
+        if(data.TryGetValue("source_status",out var sourceStatus))_ = Text(sourceStatus);
+        void Required(string field,Action<JsonElement> validator)=>validator(data[field]);
+        void Optional(string field,Action<JsonElement> validator)=>Nullable(data[field],validator);
+        void Ref(string field,string prefix)=>Optional(field,v=>Prefixed(v,prefix));
+        void RowDate(string field)
+        {
+            var date=Guard.Date(Text(data[field],10));Guard.Require(window.Contains(date),"AZ_WIRE_WINDOW");
+        }
+        if(dataset=="providers_v1")
+        {
+            Prefixed(row.GetProperty("external_id"),"");Required("display_name",v=>_ = Text(v,32768));
+            Optional("active",Bool);Optional("specialty",v=>_ = Text(v,32768));Optional("source_role",v=>_ = Text(v,32768));
+            Optional("department_ids",v=>{Guard.Require(v.ValueKind==JsonValueKind.Array,"AZ_WIRE_DEPARTMENTS");foreach(var x in v.EnumerateArray())Prefixed(x,"branch:");});
+            return;
+        }
+        if(dataset=="departments_v1")
+        {
+            Prefixed(row.GetProperty("external_id"),"branch:");Required("name",v=>_ = Text(v,32768));
+            Required("branch_id",v=>Guard.Require(Text(v)==id,"AZ_WIRE_BRANCH"));
+            Ref("parent_id","branch:");Optional("active",Bool);return;
+        }
+        if(dataset=="cash_registers_v1")
+        {
+            Prefixed(row.GetProperty("external_id"),"kkm:");Required("registration_number",Key);
+            Optional("legal_entity_id",Key);Optional("name",v=>_ = Text(v,32768));Ref("branch_id","branch:");Optional("active",Bool);return;
+        }
+        Optional("patient_key",Patient);Optional("provider_id",v=>Prefixed(v,""));
+        if(dataset!="service_payment_allocations_v1")Ref("department_id","branch:");
+        if(dataset=="service_lines_v1")
+        {
+            Prefixed(row.GetProperty("external_id"),"osr:");Required("invoice_id",v=>Prefixed(v,"ord:"));
+            RowDate("report_date");Optional("service_date",Date);Optional("visit_id",v=>Prefixed(v,""));
+            Ref("service_id","sic:");Ref("group_id","sf:");Ref("group_placement_id","sfc:");Optional("service_item_id",v=>Prefixed(v,""));
+            Required("service_name",v=>_ = Text(v,32768));Required("group_path",Path);
+            Guard.Require(Money(data["quantity"],0)>0,"AZ_WIRE_QUANTITY");Optional("unit",Key);
+            Optional("gross_amount",v=>_ = Money(v));Optional("discount_amount",v=>_ = Money(v));var billed=Money(data["billed_amount"]);
+            if(!Null(data["gross_amount"])&&!Null(data["discount_amount"]))
+                Guard.Require(Money(data["gross_amount"])-Money(data["discount_amount"])==billed,"AZ_WIRE_BILLED");
+            Code(data["line_kind"],"clinical","lab","retail","other","unknown");
+            Code(data["status"],"posted","void","corrected","unknown");
+        }
+        else if(dataset=="cash_operations_v1")
+        {
+            Prefixed(row.GetProperty("external_id"),"pi:");RowDate("operation_date");
+            Optional("occurred_at",Time);Code(data["operation_kind"],"receipt","unknown");
+            Code(data["source_kind"],"PaymentsIn");_ = Money(data["amount"]);
+            Guard.Require(Null(data["due_amount"]),"AZ_WIRE_DUE_UNAVAILABLE");
+            Optional("payment_method",v=>Code(v,"cash","card","bank","qr","other","unknown"));
+            Ref("kkm_id","kkm:");Optional("kkm_number",Key);Optional("legal_entity_id",Key);
+            Ref("invoice_id","ord:");Optional("original_operation_id",Key);
+            Code(data["status"],"posted","unknown");
+            Guard.Require(Null(data["kkm_id"])==Null(data["kkm_number"]),"AZ_WIRE_REGISTER_LINK");
+            if(!Null(data["kkm_number"]))Guard.Require(Text(data["operation_kind"])=="receipt"&&Text(data["status"])=="posted"&&Money(data["amount"])>0,"AZ_WIRE_FISCAL");
+        }
+        else if(dataset=="service_payment_allocations_v1")
+        {
+            Prefixed(row.GetProperty("external_id"),"company:osr:");Optional("payment_id",Key);
+            Ref("invoice_id","ord:");Ref("service_line_id","osr:");Ref("group_id","sf:");Optional("group_path",Path);
+            Optional("payment_date",Date);RowDate("recognition_date");Optional("service_date",Date);
+            Guard.Require(!Null(data["service_line_id"])&&id=="company:"+Text(data["service_line_id"]),"AZ_WIRE_COMPANY_LINE");
+            Code(data["allocation_kind"],"direct","debt_payment");_ = Money(data["amount"]);
+            Code(data["source_kind"],"OrderServiceRelation");Code(data["status"],"posted");
+        }
+        else if(dataset=="completed_visits_v1")
+        {
+            Prefixed(row.GetProperty("external_id"),"");RowDate("visit_date");
+            Code(data["visit_kind"],"unknown");Code(data["source_kind"],"Receptions");Code(data["status"],"completed");
+            var start=AzV2Packet.Time(Text(data["starts_at"],40));var end=AzV2Packet.Time(Text(data["ends_at"],40));
+            Guard.Require(end>start&&Money(data["actual_seconds"],7)==new BigInteger((end-start).Ticks),"AZ_WIRE_DURATION");
+            Optional("plan_starts_at",Time);Optional("plan_ends_at",Time);
+            Guard.Require(Null(data["plan_starts_at"])==Null(data["plan_ends_at"]),"AZ_WIRE_PLAN");
+            if(!Null(data["plan_starts_at"]))Guard.Require(AzV2Packet.Time(Text(data["plan_ends_at"],40))>AzV2Packet.Time(Text(data["plan_starts_at"],40)),"AZ_WIRE_PLAN");
+            Guard.Require(Text(data["appointment_id"])==id,"AZ_WIRE_APPOINTMENT");
+        }
+        else throw new Blocked("AZ_WIRE_DATASET");
+    }
+    internal static Dictionary<string,object?> Totals(string dataset,IReadOnlyList<JsonElement> rows,string coverage)
+    {
+        var total=AzNormalize.Obj();
+        string? Sum(string field,int scale)
+        {
+            BigInteger n=0;
+            foreach(var r in rows)
+            {
+                var value=r.GetProperty("data").GetProperty(field);
+                if(Null(value))return null;
+                n+=Money(value,scale);
+            }
+            string formatted=AzMoney.Format(n,scale);_=Guard.Money(formatted,scale);return formatted;
+        }
+        if(coverage=="unavailable")return total;
+        if(dataset=="service_lines_v1")
+            foreach(string k in new[]{"billed_amount","gross_amount","discount_amount"})total[k]=coverage=="full_window"?Sum(k,10):null;
+        else if(dataset=="cash_operations_v1"){total["amount"]=Sum("amount",10);total["due_amount"]=null;}
+        else if(dataset=="service_payment_allocations_v1")total["amount"]=Sum("amount",10);
+        else if(dataset=="completed_visits_v1")
+        {
+            total["completed_count"]=rows.Count;
+            total["actual_seconds"]=Sum("actual_seconds",7);
+        }
+        return total;
+    }
+    private static void CompareTotals(JsonElement got,Dictionary<string,object?> expected)
+    {
+        var fields=Guard.Object(got,expected.Keys.ToArray());
+        foreach(var (k,v) in expected)
+        {
+            var canonical=JsonSerializer.SerializeToElement(v);
+            Guard.Require(fields[k].GetRawText()==canonical.GetRawText(),"AZ_CONTROL_TOTAL_MISMATCH");
+        }
+    }
+    internal static void ValidatePart(JsonElement root,AzV2Binding binding)
+    {
+        string dataset=binding.Dataset,coverage=Text(root.GetProperty("coverage"));
+        Guard.Require(DataKeys.ContainsKey(dataset)&&binding.Scope=="whole_source_database","AZ_PROFILE_BINDING");
+        var currency=root.GetProperty("currency");
+        Guard.Require(IsMoney(dataset)?Text(currency)=="RUB":Null(currency),"AZ_PROFILE_CURRENCY");
+        var schema=root.GetProperty("schema");
+        var money=schema.GetProperty("money_scale");var qty=schema.GetProperty("qty_scale");
+        Guard.Require(IsMoney(dataset)?Guard.Int(money,10,10)==10:Null(money),"AZ_PROFILE_MONEY_SCALE");
+        int? q=QtyScale(dataset);
+        Guard.Require(q.HasValue?Guard.Int(qty,q.Value,q.Value)==q.Value:Null(qty),"AZ_PROFILE_QTY_SCALE");
+        var from=root.GetProperty("date_from");var end=root.GetProperty("date_to_exclusive");
+        AzWindow window;
+        if(AzReportQueries.Dictionary(dataset)){Guard.Require(Null(from)&&Null(end),"AZ_DICTIONARY_WINDOW");window=AzWindow.Dictionary();}
+        else
+        {
+            var a=Guard.Date(Text(from,10));var b=Guard.Date(Text(end,10));
+            Guard.Require(b.DayNumber-a.DayNumber is >=1 and <=31&&b<=Guard.LocalDay(AzV2Packet.Time(Text(root.GetProperty("observed_at"),40)),Guard.Zone(binding.Zone)).AddDays(1),"AZ_FACT_WINDOW");
+            window=new(a,b);
+        }
+        // Known incomplete report profiles cannot silently become full reports.
+        if(dataset is "cash_operations_v1" or "service_payment_allocations_v1" or "completed_visits_v1")
+            Guard.Require(coverage!="full_window","AZ_UNPROVEN_FULL_REPORT");
+        var rows=root.GetProperty("rows").EnumerateArray().ToArray();
+        foreach(var r in rows)Row(r,dataset,window);
+        CompareTotals(root.GetProperty("control").GetProperty("totals"),Totals(dataset,rows,coverage));
+    }
+    internal static void ValidateSnapshot(IReadOnlyList<byte[]> parts,AzV2Binding binding)
+    {
+        var rows=new List<JsonElement>();JsonElement? expected=null;string? coverage=null;var missing=new HashSet<string>(StringComparer.Ordinal);
+        foreach(byte[] raw in parts)
+        {
+            using var doc=Guard.Parse(raw);var r=doc.RootElement;
+            ValidatePart(r,binding);
+            expected??=r.GetProperty("control").GetProperty("snapshot_totals").Clone();
+            coverage??=Text(r.GetProperty("coverage"));
+            foreach(var field in r.GetProperty("control").GetProperty("unavailable_fields").EnumerateArray())missing.Add(Text(field));
+            rows.AddRange(r.GetProperty("rows").EnumerateArray().Select(x=>x.Clone()));
+        }
+        Guard.Require(expected.HasValue&&coverage is not null,"AZ_EMPTY_SNAPSHOT");
+        foreach(var r in rows)foreach(var field in r.GetProperty("unavailable_fields").EnumerateArray())
+            Guard.Require(missing.Contains(Text(field)),"AZ_UNAVAILABLE_CONTROL");
+        CompareTotals(expected!.Value,Totals(binding.Dataset,rows,coverage!));
+    }
+    internal static IReadOnlyList<byte[]> Pack(AzV2Binding binding,AzReportData result,long first,DateTimeOffset now)
+    {
+        Guard.Require(binding.Dataset==result.Dataset&&first>=1,"AZ_PACK_BINDING");
+        var rows=result.Rows.Select(r=>JsonSerializer.SerializeToElement(r)).ToArray();
+        string snapshot=Guid.NewGuid().ToString("D");
+        var total=Totals(result.Dataset,rows,result.Coverage);
+        string? from=result.Window.From is DateOnly a?Guard.Day(a):null,end=result.Window.End is DateOnly b?Guard.Day(b):null;
+        byte[] Serialize(JsonElement[] part,int index,int count,long sequence)=>JsonSerializer.SerializeToUtf8Bytes(AzNormalize.Obj(
+            ("contract_version",2),("dataset",binding.Dataset),("source_id",binding.Source),("stream_id",binding.Stream),
+            ("batch_id",Guid.NewGuid().ToString("D")),("sequence",sequence),("source_timezone",binding.Zone),
+            ("currency",IsMoney(binding.Dataset)?"RUB":null),("date_from",from),("date_to_exclusive",end),
+            ("query_started_at",AzNormalize.Utc(result.Started)),("observed_at",AzNormalize.Utc(result.Observed)),("query_sha256",binding.QueryHash),
+            ("scope",binding.Scope),("coverage",result.Coverage),("snapshot_id",snapshot),("part_index",index),("part_count",count),
+            ("schema",new{version=1,money_scale=IsMoney(binding.Dataset)?(int?)10:null,qty_scale=QtyScale(binding.Dataset)}),("rows",part),
+            ("control",new{row_count=part.Length,totals=Totals(binding.Dataset,part,result.Coverage),snapshot_row_count=rows.Length,
+                snapshot_totals=total,unavailable_fields=result.Unavailable})));
+        var groups=new List<JsonElement[]>();
+        void Split(JsonElement[] items)
+        {
+            // Reserve enough digits for final sequence/part numbers before
+            // computing part_count. Never truncate a field to fit a packet.
+            byte[] sample=Serialize(items,int.MaxValue,int.MaxValue,Guard.MaxSequence);
+            bool fits=sample.Length<=Guard.MaxPayload;CryptographicOperations.ZeroMemory(sample);
+            if(fits){groups.Add(items);return;}
+            Guard.Require(items.Length>1,"AZ_SINGLE_ROW_TOO_LARGE");
+            int half=items.Length/2;Split(items[..half]);Split(items[half..]);
+        }
+        if(rows.Length==0)Split(rows);else foreach(var chunk in rows.Chunk(500))Split(chunk);
+        var resultBytes=new List<byte[]>(groups.Count);
+        try
+        {
+            for(int i=0;i<groups.Count;i++)resultBytes.Add(Serialize(groups[i],i+1,groups.Count,checked(first+i)));
+            _=AzV2Packet.ReadSnapshot(resultBytes,binding,now,r=>ValidatePart(r,binding),p=>ValidateSnapshot(p,binding));
+            return resultBytes;
+        }
+        catch{foreach(var bytes in resultBytes)CryptographicOperations.ZeroMemory(bytes);throw;}
+    }
+}
+
+internal static class AzReportSchedule
+{
+    // The existing finance v1 interval remains independent. Each new stream
+    // refreshes the recent 31-day window every 720 minutes and immediately
+    // catches up older priority history. Coverage is never inferred from an
+    // attempted (partial) snapshot.
+    internal static readonly DateOnly PriorityStart=new(2026,1,1);
+    internal static AzWindow? Plan(string dataset,DateOnly start,AzV2Packet[] history,DateTimeOffset now,TimeZoneInfo zone)
+    {
+        if(AzReportQueries.Dictionary(dataset))
+            return IndependentStreams.Due(now,history.LastOrDefault()?.Observed,IndependentStreams.AzPeriod,false)?AzWindow.Dictionary():null;
+        DateOnly todayEnd=Guard.LocalDay(now,zone).AddDays(1);
+        Guard.Require(start<todayEnd,"AZ_HISTORY_START");
+        DateOnly recentStart=todayEnd.AddDays(-31);if(recentStart<start)recentStart=start;
+        var recent=history.LastOrDefault(p=>p.From is DateOnly f&&p.End is DateOnly e&&
+            e==Guard.LocalDay(p.Observed,zone).AddDays(1)&&f==(e.AddDays(-31)<start?start:e.AddDays(-31)));
+        if(IndependentStreams.Due(now,recent?.Observed,IndependentStreams.AzPeriod,false))return new(recentStart,todayEnd);
+        // Initial catch-up includes incomplete attempts as attempts, not as
+        // full coverage. The receiver records gaps; a partial range must not
+        // block unrelated ranges or streams indefinitely.
+        DateOnly cursor=start;
+        foreach(var p in history.Where(p=>p.From.HasValue&&p.End.HasValue).OrderBy(p=>p.From))
+        {
+            if(p.End!.Value<=cursor)continue;
+            if(p.From!.Value>cursor)break;
+            cursor=p.End.Value;if(cursor>=recentStart)break;
+        }
+        if(cursor<recentStart)return new(cursor,cursor.AddDays(31)<recentStart?cursor.AddDays(31):recentStart);
+        // Revisit old windows after 30 days to pick up known historical
+        // corrections without calling every day on every regular cycle.
+        for(var from=start;from<recentStart;)
+        {
+            var to=from.AddDays(31)<recentStart?from.AddDays(31):recentStart;
+            var last=history.LastOrDefault(p=>p.From.HasValue&&p.End.HasValue&&p.From.Value<=from&&p.End.Value>=to);
+            if(last is null||now-last.Observed>=TimeSpan.FromDays(30))return new(from,to);
+            from=to;
+        }
+        return null;
+    }
+}
