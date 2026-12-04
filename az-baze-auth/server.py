@@ -229,7 +229,7 @@ IDENT_ATTENTION_BANNER = r"""
 def inject_ident_attention(html):
     if 'id="azIdentAttention"' in html:
         return html
-    return re.sub(r"(<body\\b[^>]*>)",lambda m:m.group(1)+"\\n"+IDENT_ATTENTION_BANNER,
+    return re.sub(r"(<body\b[^>]*>)",lambda m:m.group(1)+"\n"+IDENT_ATTENTION_BANNER,
                   html,count=1,flags=re.IGNORECASE)
 
 
