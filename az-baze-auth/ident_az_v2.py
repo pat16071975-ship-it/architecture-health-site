@@ -17,7 +17,7 @@ import sqlite3
 import stat
 import tempfile
 import uuid
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -447,6 +447,9 @@ def validate(raw, reg, sid, now):
                  "service_id","group_id","service_item_id","group_placement_id",
                  "gross_amount","discount_amount")) and data["status"]=="posted"
                  and data["line_kind"] in ("clinical","lab","retail"),"FULL_SERVICE_EVIDENCE")
+            gross=money(data["gross_amount"],10)
+            discount=money(data["discount_amount"],10)
+            need(0<=discount<=gross,"FULL_SERVICE_MONEY")
     same_totals(c["totals"],totals(ds,coverage,p["rows"]))
     shared=canonical({**{k:p[k] for k in ENVELOPE-{"batch_id","sequence","part_index","rows","control"}},
         "snapshot_row_count":c["snapshot_row_count"],"snapshot_totals":c["snapshot_totals"],
@@ -493,6 +496,9 @@ def safe_private(path, directory=False):
 def private_config(path):
     path=Path(path)
     need(path.is_absolute() and path.resolve(strict=True)==path,"CONFIG_PATH",503)
+    for parent in path.parents:
+        s=parent.lstat()
+        need(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022,"CONFIG_PARENT",503)
     fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW)
     with os.fdopen(fd,"rb") as f:
         s=os.fstat(f.fileno())
@@ -537,12 +543,13 @@ class Store:
         os.close(fd)
         temp=Path(name)
         try:
-            with sqlite3.connect(temp) as c:
+            with closing(sqlite3.connect(temp)) as c:
                 c.execute("PRAGMA synchronous=FULL")
                 c.executescript(SCHEMA)
                 c.execute("PRAGMA application_id="+str(APP_ID))
                 c.execute("PRAGMA user_version="+str(VERSION))
                 c.execute("INSERT INTO binding VALUES(1,?)",(self.reg.binding,))
+                c.commit()
             with temp.open("rb") as f:
                 os.fsync(f.fileno())
             os.link(temp,self.path)
@@ -663,7 +670,7 @@ def configured_store():
     return Store(Path(store),Registration(private_config(config)))
 
 
-def register(app, receiver=None):
+def register(app, receiver=None, clock=None):
     """Machine-only endpoints. The existing v1 routes are not registered here."""
     def respond(value,status=200):
         return Response(canonical(value),status=status,mimetype="application/json",
@@ -688,7 +695,7 @@ def register(app, receiver=None):
             need(0<request.content_length<=MAX_PAYLOAD,"BODY_SIZE",413)
             raw=request.stream.read(MAX_PAYLOAD+1)
             need(len(raw)==request.content_length,"BODY_LENGTH",400)
-            return respond(store.ingest(sid,raw))
+            return respond(store.ingest(sid,raw,clock() if clock else None))
         except Rejected as exc:
             return respond({"error":exc.code},exc.status)
         except (OSError,sqlite3.Error,ValueError,KeyError,TypeError,OverflowError,RecursionError):

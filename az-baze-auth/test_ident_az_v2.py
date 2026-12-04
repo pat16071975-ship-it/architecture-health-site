@@ -98,7 +98,7 @@ class ReceiverTests(unittest.TestCase):
         self.store=v2.Store(self.root/"az-v2.sqlite3",self.reg)
         self.store.initialize()
         app=Flask(__name__);app.config["TESTING"]=True
-        v2.register(app,self.store)
+        v2.register(app,self.store,clock=lambda:NOW)
         self.web=app.test_client()
 
     def parts(self,ds,groups,seq=1,coverage=None,start=D,end="2026-12-05",observed=OBSERVED):

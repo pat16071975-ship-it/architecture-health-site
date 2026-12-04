@@ -131,8 +131,8 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
     known_ids={r[0] for r in c.execute(
         "SELECT external_id FROM snapshot_rows WHERE stream_id=? AND snapshot_id=?",(providers,head[0]))}
     v2.need(set(links)<=known_ids,"PROVIDER_DICTIONARY_MISMATCH")
-    for source in links:
-        provider_name(links,known,source)
+    targets=[next(iter(known[provider_name(links,known,source)])) for source in links]
+    v2.need(len(set(targets))==len(targets),"AMBIGUOUS_PROVIDER_LINKS")
 
     reference=policy["reference_day"]
     control=conn.execute("""SELECT services_sha256,normalized_json FROM daily_uploads
