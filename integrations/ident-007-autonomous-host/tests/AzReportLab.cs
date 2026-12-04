@@ -1,0 +1,382 @@
+// Synthetic result rows only: no clinical patient names, actual source IDs,
+// report exports, real credentials or database connections are used here.
+using System.Net;
+using System.Net.Http.Headers;
+using System.Numerics;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Data.SqlTypes;
+
+internal static class AzReportLab
+{
+    private static readonly DateTimeOffset At=new(2026,12,3,7,30,0,TimeSpan.Zero);
+    private static readonly DateTimeOffset Now=At.AddSeconds(3);
+    private static readonly DateOnly Day=new(2026,12,2);
+    private static readonly AzWindow Window=new(Day,Day.AddDays(1));
+    private static readonly TimeZoneInfo Zone=Guard.Zone("Asia/Novosibirsk");
+    private const string Org="11111111-1111-4111-8111-111111111111",Source="22222222-2222-4222-8222-222222222222";
+    private static void Check(bool ok,string code)=>Guard.Require(ok,"LAB_AZ_"+code);
+    private static void Reject(Action a,string code)
+    {try{a();}catch(Blocked){return;}throw new Blocked("LAB_AZ_EXPECTED_REJECTION_"+code);}
+    private static AzRaw Raw(params (string,object?)[] fields)=>new(AzNormalize.Obj(fields));
+    private static BigInteger Money(string s)=>Guard.Money(s,10);
+    private static DateTime Local(int day=0,int hour=10,int minute=0)=>Day.AddDays(day).ToDateTime(new TimeOnly(hour,minute));
+    private static byte[] Token(string dataset)=>Encoding.ASCII.GetBytes(Guard.Hash(Encoding.UTF8.GetBytes("SYNTHETIC_AZ_"+dataset)));
+    private static AzV2Binding Bind(string dataset)=>new(Source,Guid.NewGuid().ToString("D"),dataset,"Asia/Novosibirsk",
+        "whole_source_database",AzReportQueries.Hash(dataset),new Uri("https://az.synthetic.invalid/"),Guard.Hash(Token(dataset)));
+    private static AzRaw Placement(int id,int folder,int? parent,string name,DateTime? from=null,DateTime? to=null)=>Raw(
+        ("ID",id),("ID_ServiceFolders",folder),("ID_ServiceFoldersParent",parent),("Name",name),
+        ("DateTimeFrom",from??new DateTime(2020,1,1)),("DateTimeTo",to));
+    private static readonly AzRaw[] Groups={Placement(1,1,null,"Основной"),Placement(2,2,1,"Synthetic clinical"),
+        Placement(10,10,null,"Зуботехническая лаборатория"),Placement(11,11,10,"Synthetic lab")};
+    private static AzRaw Line(int id,int order,int patient,int staff,string price,int count,string discount="0",
+        int placement=2,bool company=false,int? companyState=3,int? returns=null,string? deferred=null)
+        =>Raw(("line_id",id),("order_id",order),("DateTimeOrder",Local(company?-60:0,9)),("DateTimeBill",Local(company?-60:0,10)),
+            ("IsBillFormed",true),("ID_Patients",patient),("ID_Receptions",company?null:800),("ID_Staffs",staff),("ID_OwnCompanies",1),
+            ("ID_ServiceCodes",placement+500),("ID_ServiceItems",placement+300),("ID_ServiceGroups",placement),("ID_ServiceGroupCodes",placement),
+            ("service_name","Synthetic item "+placement),("CountService",count),("Price",Money(price)),("DiscountSum",Money(discount)),
+            ("DeferredDiscountSum",deferred is null?null:Money(deferred)),("IsWarranty",false),("ID_Returns",returns),
+            ("ID_Companies",company?61:null),("CompanyPaymentState",company?companyState:null),("DateTimeCompanyPaid",company?Local():null));
+    private static AzRaw Control(int order,string gross,string billed)=>Raw(("ID_Orders",order),("Amount",Money(gross)),("AmountWithDiscount",Money(billed)));
+    private static AzRaw Payment(int id,int patient,string amount,string checkAmount,int checkId,int? device=9)
+        =>Raw(("ID",id),("DatePayment",Local(0,0)),("DateTimePayment",Local()),("ID_Patients",patient),("ID_OwnCompanies",1),("ID_Staffs",null),
+            ("Payment",Money(amount)),("DateTimeChanged",Local()),("ID_CashDescs",1),("payment_type","Наличная"),("check_id",checkId),
+            ("CheckType",1),("reverse_check_id",null),("serial_number","SYNTHETIC-SERIAL"),("registration_number","SYNTHETIC-REGISTRATION"),
+            ("register_id",device),("payment_rows",1L),("check_amount",Money(checkAmount)));
+    private static AzRaw Visit(int id,int patient)=>Raw(("ID",id),("ID_Patients",patient),("ID_Staffs",71),("ID_OwnCompanies",1),
+        ("PlanStart",Local(0,9)),("PlanEnd",Local(0,11)),("PatientAppeared",Local(0,9,55)),
+        ("ReceptionStarted",Local().AddMilliseconds(123)),("ReceptionEnded",Local(0,10,30).AddMilliseconds(456)),
+        ("ReceptionCanceled",null),("ID_ReceptionCancelReasons",null),("DateTimeChanged",Local(0,11)),("RowVersion",new byte[]{0,0,0,0,0,0,0,1}));
+    private static AzReportData Build(string dataset,AzPatientKeys keys,params IReadOnlyList<AzRaw>[] sets)
+        =>AzNormalize.Build(dataset,AzReportQueries.Dictionary(dataset)?AzWindow.Dictionary():Window,At.AddSeconds(-1),At,sets,keys,Zone,Local(1,14));
+    private static JsonElement Data(Dictionary<string,object?> row)=>JsonSerializer.SerializeToElement(row).GetProperty("data");
+    private static string? Field(Dictionary<string,object?> row,string field)=>Data(row).GetProperty(field).GetString();
+    private static AzReportData Services(AzPatientKeys keys)
+    {
+        AzRaw[] lines={Line(1,101,201,71,"100.25",2,"20.50"),Line(2,101,201,71,"100.25",1),Line(3,102,202,72,"300",1,placement:11)};
+        AzRaw[] a={Control(101,"300.75","280.25"),Control(102,"300","300")};
+        AzRaw[] b={Control(101,"200.50","180"),Control(101,"100.25","100.25"),Control(102,"300","300")};
+        var result=Build("service_lines_v1",keys,lines,Groups,a,b);
+        Check(result.Coverage=="full_window"&&result.Rows.Count==3,"SERVICE_FULL");
+        var diag=result.ServiceDiagnostics??throw new Blocked("LAB_AZ_DIAG_MISSING");
+        Check(diag.source_rows==3&&diag.emitted_rows==3&&diag.rejected_rows==0&&diag.rejection_counts.Count==0&&
+            diag.rendered.Matches&&diag.payments.Matches&&diag.rendered.emitted_billed=="580.2500000000","FULL_DIAGNOSIS");
+        Check(Field(result.Rows[0],"billed_amount")=="180.0000000000"&&
+            Data(result.Rows[0]).GetProperty("group_path").GetArrayLength()==1&&Field(result.Rows[2],"line_kind")=="lab","SERVICE_DETAIL");
+        var bad=Build("service_lines_v1",keys,lines,Groups,a,new[]{Control(101,"300","300"),Control(102,"300.75","280.25")});
+        Check(bad.Coverage=="partial_window","SAME_TOTAL_WRONG_PROVIDER_OR_BILL");
+        diag=bad.ServiceDiagnostics??throw new Blocked("LAB_AZ_DIAG_MISSING");
+        Check(diag.rendered.Matches&&diag.payments.mismatched_invoices==2&&
+            diag.payments.control_billed==diag.payments.emitted_billed,"SAME_TOTAL_DIAGNOSIS");
+        bad=Build("service_lines_v1",keys,lines,Groups,new[]{Control(101,"300.75","280.25"),Control(999,"300","300")},
+            new[]{Control(101,"300.75","279.25"),Control(102,"300","300")});
+        diag=bad.ServiceDiagnostics??throw new Blocked("LAB_AZ_DIAG_MISSING");
+        Check(bad.Coverage=="partial_window"&&diag.rendered.missing_invoices==1&&diag.rendered.extra_invoices==1&&
+            diag.payments.mismatched_invoices==1&&!diag.rendered.Matches&&!diag.payments.Matches,"BOTH_CONTROLS_DIAGNOSED");
+        bad=Build("service_lines_v1",keys,lines,Groups,new[]{Raw(("ID_Orders",101),("Amount",null),("AmountWithDiscount",Money("280.25")))},b);
+        diag=bad.ServiceDiagnostics??throw new Blocked("LAB_AZ_DIAG_MISSING");
+        Check(bad.Coverage=="partial_window"&&!diag.rendered.valid&&diag.rendered.error=="AZ_SQL_NULL_MONEY"&&
+            diag.payments.Matches,"MALFORMED_CONTROL_DIAGNOSIS");
+        bad=Build("service_lines_v1",keys,new[]{lines[0],Line(2,101,201,71,"100",1,returns:11),Line(3,102,202,72,"300",1,deferred:"1")},Groups,a,b);
+        Check(bad.Coverage=="partial_window"&&bad.Rows.Count==1,"CORRECTION_UNPROVEN");
+        diag=bad.ServiceDiagnostics??throw new Blocked("LAB_AZ_DIAG_MISSING");
+        Check(diag.rejected_rows==2&&diag.rejection_counts["AZ_SERVICE_RETURN"]==1&&
+            diag.rejection_counts["AZ_SERVICE_DEFERRED_DISCOUNT"]==1,"CORRECTION_REASON_COUNTS");
+        var ambiguous=Groups.Append(Placement(12,10,null,"Another lab parent")).ToArray();
+        bad=Build("service_lines_v1",keys,lines,ambiguous,a,b);
+        Check(bad.Coverage=="partial_window"&&bad.Rows.Count==2,"HISTORICAL_PATH_AMBIGUITY");
+        diag=bad.ServiceDiagnostics??throw new Blocked("LAB_AZ_DIAG_MISSING");
+        Check(diag.rejected_rows==1&&diag.rejection_counts["AZ_GROUP_PARENT_AMBIGUOUS"]==1,"GROUP_REASON_COUNTS");
+        // Diagnostics do not add fields to existing transmitted data.
+        var wire=AzReportWire.Pack(Bind(result.Dataset),result,1,Now).Single();
+        using(var doc=Guard.Parse(wire))
+            Check(!doc.RootElement.TryGetProperty("diagnosis",out _)&&!doc.RootElement.GetProperty("control").TryGetProperty("diagnosis",out _),"NO_WIRE_CHANGE");
+        Console.WriteLine("AZ_SERVICE_DIAGNOSTICS=PASS; BOTH_CONTROLS=INDEPENDENT; REJECTION_COUNTS=PASS; COVERAGE_GATE=UNCHANGED; WIRE=UNCHANGED");
+        return result;
+    }
+    private static AzRaw R2Line(int id,int order,int patient,int staff,string price,int count,string discount="0",
+        bool company=false,int? companyState=1)
+        =>Raw(("line_id",id),("order_id",order),("DateTimeOrder",Local(-1,23)),("DateTimeBill",Local(0,10)),
+            ("IsBillFormed",true),("ID_Patients",patient),("ID_Receptions",800),("ID_Staffs",staff),("ID_OwnCompanies",1),
+            ("ID_ServiceCodes",502),("ID_ServiceItems",302),("ID_ServiceGroups",2),("ID_ServiceGroupCodes",2),
+            ("service_name","Synthetic item 2"),("CountService",count),("Price",Money(price)),("DiscountSum",Money(discount)),
+            ("DeferredDiscountSum",null),("IsWarranty",false),("ID_Returns",null),("ID_Companies",company?61:null),
+            ("CompanyPaymentState",company?companyState:null),("DateTimeCompanyPaid",null));
+    private static AzRaw R2Rendered(int id,string gross,string billed,int staff=71,DateTime? date=null)
+        =>Raw(("ID_Orders",id),("Amount",Money(gross)),("AmountWithDiscount",Money(billed)),
+            ("ID_Staffs",staff),("journal_date",date??Local()));
+    private static AzRaw R2Payment(int id,string gross,string ordinary,string company,bool hasCompany,
+        string confirmed="0",bool formed=true,int staff=71,DateTime? date=null)
+        =>Raw(("ID_Orders",id),("Amount",Money(gross)),("AmountWithDiscount",Money(ordinary)),("InsuranceAmount",Money(company)),
+            ("ID_Staffs",staff),("journal_date",date??Local()),("IsBillFormed",formed),("HasInsurance",hasCompany),
+            ("HasWarranty",false),("HasCoupon",false),("HasNotWarranty",true),("InsuranceRejectedAmount",Money("0")),
+            ("InsuranceConfirmedAmount",Money(confirmed)),("WarrantyAmount",Money("0")),("CouponAmount",Money("0")),
+            ("CouponRejectedAmount",Money("0")),("CouponConfirmedAmount",Money("0")),("PaymentDeferredDiscount",Money("0")));
+    private static AzReportData ServiceR2(AzPatientKeys keys)
+    {
+        AzRaw[] source={R2Line(1,101,201,71,"100.25",2,"20.50"),R2Line(2,101,201,71,"100.25",1,company:true),
+            R2Line(3,102,202,71,"0",1,company:true)};
+        AzRaw[] rendered={R2Rendered(101,"200.50","180"),R2Rendered(101,"100.25","100.25"),R2Rendered(102,"0","0")};
+        AzRaw[] payments={R2Payment(101,"300.75","180","100.25",true),R2Payment(102,"0","0","0",true)};
+        AzReportData BuildR2(AzRaw[] a,AzRaw[] r,AzRaw[] p)=>AzNormalize.Build("service_lines_v1",Window,At.AddSeconds(-1),At,
+            new IReadOnlyList<AzRaw>[]{a,Groups,r,p},keys,Zone,Local(1,14),correctedServiceControls:true);
+        var good=BuildR2(source,rendered,payments);
+        Check(good.Coverage=="full_window"&&good.Rows.Count==3&&Field(good.Rows[0],"billed_amount")=="180.0000000000"&&
+            Field(good.Rows[1],"billed_amount")=="100.2500000000"&&Field(good.Rows[2],"billed_amount")=="0.0000000000","R2_COMPANY_SPLIT");
+        var legacy=Build("service_lines_v1",keys,source,Groups,rendered,payments);
+        Check(legacy.Coverage=="partial_window"&&JsonSerializer.SerializeToUtf8Bytes(legacy.Rows).SequenceEqual(
+            JsonSerializer.SerializeToUtf8Bytes(good.Rows)),"R2_ROWS_IDENTICAL");
+        void Partial(AzRaw[] a,AzRaw[] r,AzRaw[] p,string why)
+            =>Check(BuildR2(a,r,p).Coverage=="partial_window",why);
+        Partial(source,rendered.Append(R2Rendered(999,"1","1")).ToArray(),payments,"R2_EXTRA_INVOICE");
+        Partial(source,rendered[..2],payments,"R2_MISSING_ZERO_INVOICE");
+        Partial(source,rendered,payments[..1],"R2_MISSING_PAYMENT");
+        Partial(source,rendered,payments.Append(payments[0]).ToArray(),"R2_DUPLICATE_PAYMENT");
+        Partial(source,rendered,new[]{R2Payment(101,"300.75","181","99.25",true),payments[1]},"R2_SAME_TOTAL_WRONG_SPLIT");
+        Partial(source,rendered,new[]{R2Payment(101,"300.75","180","100.25",true,confirmed:"1"),payments[1]},"R2_UNPROVEN_CONFIRMATION");
+        Partial(source,rendered,new[]{R2Payment(101,"300.75","180","100.25",true,formed:false),payments[1]},"R2_UNFORMED_PAYMENT");
+        Partial(source,new[]{R2Rendered(101,"200.50","180",date:Local(-1)),rendered[1],rendered[2]},payments,"R2_CONTROL_DATE");
+        Partial(source,rendered,new[]{R2Payment(101,"300.75","180","100.25",true,staff:72),payments[1]},"R2_CONTROL_PROVIDER");
+        Partial(source,rendered,new[]{payments[0],R2Payment(102,"0","0","0",false)},"R2_ZERO_COMPANY_FLAG");
+        Partial(new[]{source[0],R2Line(2,101,201,71,"100.25",1,company:true,companyState:3),source[2]},rendered,payments,"R2_UNKNOWN_COMPANY_STATE");
+        return good;
+    }
+    private static void TestServiceRevision(AzPatientKeys keys)
+    {
+        var corrected=ServiceR2(keys);
+        var legacy=corrected with{ServiceControlsR2=false,Coverage="partial_window"};
+        var old=Bind("service_lines_v1");
+        var revised=old with{RevisionQueryHash=AzV2Binding.ServiceControlsR2Query};
+        Check(Guard.Hash(Encoding.UTF8.GetBytes(AzReportQueries.ReadActive(revised)))==revised.ActiveQueryHash&&
+            old.QueryHash==AzV2Binding.ServiceLegacyQuery&&old.QueryHash!=revised.ActiveQueryHash,"R2_EXACT_HASH");
+        var store=new Files();
+        var box=Open(old,store,Now);
+        var prior=AzReportWire.Pack(old,legacy,1,Now);
+        box.Append(prior,Now);
+        // Existing pending bytes and ACK recover under the original DPAPI
+        // anchor. Neither the old packet nor its sequence is rewritten.
+        box=Open(revised,store,Now);
+        Check(box.PendingBytes(Now).SequenceEqual(prior[0])&&box.Last?.QueryHash==old.QueryHash,"R2_OLD_PENDING");
+        box.Ack(Ack(old,prior[0]),Now);
+        var next=AzReportWire.Pack(revised,corrected,2,Now);
+        Reject(()=>box.Append(AzReportWire.Pack(old,legacy,2,Now),Now),"R2_NEW_LEGACY_FORBIDDEN");
+        Reject(()=>AzReportWire.Pack(revised,legacy,2,Now),"R2_WRONG_RESULT_REVISION");
+        box.Append(next,Now);
+        box.Ack(Ack(revised,next[0]),Now);
+        box=Open(revised,store,Now);
+        Check(box.Acked==2&&box.History().Select(p=>p.QueryHash).SequenceEqual(new[]{old.QueryHash,revised.ActiveQueryHash}),"R2_MIXED_HISTORY");
+        Reject(()=>Read(old,next[0]),"R2_OLD_BINDING_REJECTS_NEW");
+        var tampered=JsonNode.Parse(next[0])!.AsObject();tampered["query_sha256"]=new string('a',64);
+        Reject(()=>Read(revised,JsonSerializer.SerializeToUtf8Bytes(tampered)),"R2_UNKNOWN_HASH");
+        Reject(()=>box.Append(AzReportWire.Pack(old,legacy,3,Now),Now),"R2_DOWNGRADE");
+        Console.WriteLine("AZ_SERVICE_CONTROLS_R2=PASS; IDENTICAL_ROWS=PASS; COHORT_DATE_PROVIDER=PASS; COMPANY_SPLIT=PASS; STRICT_NEGATIVE_CASES=11; LEGACY_PENDING_ACK=PASS; MIXED_HISTORY=PASS; DOWNGRADE=REJECTED; QUERY_SHA256="+revised.ActiveQueryHash);
+    }
+    private sealed class Files:IAzV2Files
+    {
+        internal readonly Dictionary<string,byte[]> Bytes=new(StringComparer.Ordinal);
+        internal bool Interrupt;
+        public string[] Names()=>Bytes.Keys.ToArray();
+        public byte[] Read(string name)=>Bytes[name].ToArray();
+        public void Publish(string name,byte[] raw)
+        {
+            if(Interrupt&&name.StartsWith("commit-",StringComparison.Ordinal))throw new Blocked("LAB_AZ_INTERRUPTED");
+            Check(Bytes.TryAdd(name,raw.ToArray()),"NO_OVERWRITE");
+        }
+        public void EnsureCapacity(long n)=>Check(n>0,"CAPACITY");
+    }
+    private static AzV2Outbox Open(AzV2Binding b,IAzV2Files f,DateTimeOffset now)
+        =>new(b,f,now,r=>AzReportWire.ValidatePart(r,b),p=>AzReportWire.ValidateSnapshot(p,b));
+    private static AzV2Packet Read(AzV2Binding b,byte[] raw)=>AzV2Packet.Read(raw,b,Now,r=>AzReportWire.ValidatePart(r,b));
+    private static byte[] Ack(AzV2Binding b,byte[] raw,string status="accepted")
+    {
+        var p=Read(b,raw);
+        return JsonSerializer.SerializeToUtf8Bytes(new{contract_version=2,dataset=b.Dataset,source_id=b.Source,
+            stream_id=b.Stream,batch_id=p.BatchId,sequence=p.Sequence,payload_sha256=p.Digest,accepted_at=AzNormalize.Utc(Now),status});
+    }
+    private sealed class SyntheticHttp(AzV2Binding b):HttpMessageHandler
+    {
+        internal readonly SortedDictionary<long,byte[]> Accepted=new();
+        private readonly List<byte[]> parts=new();
+        private string? applied;
+        internal bool LoseAck=true;
+        internal int Retries;
+        private static HttpResponseMessage Reply(byte[] raw)
+        {
+            var response=new HttpResponseMessage(HttpStatusCode.OK){Content=new ByteArrayContent(raw)};
+            response.Content.Headers.ContentType=new MediaTypeHeaderValue("application/json");return response;
+        }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken ct)
+        {
+            var auth=req.Headers.Authorization;var uri=req.RequestUri??throw new Blocked("LAB_AZ_URI");
+            Check(uri.Scheme=="https"&&uri.Host=="az.synthetic.invalid"&&auth is not null&&auth.Scheme=="Bearer"&&
+                auth.Parameter==Encoding.ASCII.GetString(Token(b.Dataset))&&req.Headers.Accept.Any(x=>x.MediaType=="application/json"),"HTTP_BINDING");
+            if(req.Method==HttpMethod.Get)
+            {
+                Check(uri.AbsolutePath=="/api/ident-bridge/v2/status"&&uri.Query=="?stream_id="+b.Stream&&req.Content is null,"STATUS_REQUEST");
+                return Reply(JsonSerializer.SerializeToUtf8Bytes(new{status="ready",dataset=b.Dataset,source_id=b.Source,stream_id=b.Stream,
+                    accepted_batches=Accepted.Count,max_sequence=Accepted.Count==0?(long?)null:Accepted.Count,last_accepted_at=Accepted.Count==0?null:AzNormalize.Utc(Now),
+                    mode="ingest_v2",last_applied_snapshot_id=applied,last_applied_at=applied is null?null:AzNormalize.Utc(Now),
+                    last_applied_coverage=applied is null?null:"full_window",last_error_code=(string?)null}));
+            }
+            Check(req.Method==HttpMethod.Post&&uri.AbsolutePath=="/api/ident-bridge/v2/batches"&&uri.Query==""&&req.Content is not null,"POST_REQUEST");
+            byte[] raw=await req.Content!.ReadAsByteArrayAsync(ct);
+            Check(req.Content.Headers.ContentType?.MediaType=="application/json"&&req.Content.Headers.ContentLength==raw.Length&&
+                req.Content.Headers.ContentEncoding.Count==0,"POST_FRAMING");
+            var p=Read(b,raw);
+            if(Accepted.TryGetValue(p.Sequence,out var old))
+            {Check(old.SequenceEqual(raw),"EXACT_RETRY");Retries++;return Reply(Ack(b,raw,"already_accepted"));}
+            Check(p.Sequence==Accepted.Count+1,"REMOTE_ORDER");
+            Accepted.Add(p.Sequence,raw.ToArray());parts.Add(raw.ToArray());
+            if(p.PartIndex==p.PartCount)
+            {
+                _=AzV2Packet.ReadSnapshot(parts,b,Now,r=>AzReportWire.ValidatePart(r,b),v=>AzReportWire.ValidateSnapshot(v,b));
+                if(p.Coverage=="full_window")applied=p.SnapshotId;parts.Clear();
+            }
+            if(LoseAck){LoseAck=false;throw new HttpRequestException("SYNTHETIC_ACK_LOST");}
+            return Reply(Ack(b,raw));
+        }
+    }
+    private static async Task Transfer(AzV2Binding b,AzReportData result)
+    {
+        var f=new Files();var box=Open(b,f,Now);
+        var remote=new SyntheticHttp(b);
+        using var receiver=AzV2Receiver.Synthetic(b,()=>Token(b.Dataset),remote);
+        int reads=0;
+        AzV2Cycle Cycle(AzV2Outbox q)=>new(q,receiver,(last,_)=>last is null,(seq,_,_)=>{
+            reads++;return Task.FromResult(AzReportWire.Pack(b,result,seq,Now));
+        },()=>Now);
+        var cycle=Cycle(box);
+        Check(await cycle.Tick(CancellationToken.None)==FlowStep.Progress,"SNAPSHOT_PERSISTED");
+        byte[] first=box.PendingBytes(Now);
+        try{await cycle.Tick(CancellationToken.None);throw new Blocked("LAB_AZ_EXPECTED_RETRY");}catch(Retry){}
+        Check(box.Acked==0&&remote.Accepted.Count==1,"ACK_NOT_INFERRED");
+        box=Open(b,f,Now);cycle=Cycle(box);Check(box.PendingBytes(Now).SequenceEqual(first),"RESTART_BYTES");
+        Reject(()=>box.VerifyRemote(box.LastSequence+1),"UNSENT_PREFIX");
+        while(box.HasPending)await cycle.Tick(CancellationToken.None);
+        box=Open(b,f,Now);Check(box.Acked==box.LastSequence&&remote.Retries==1&&reads==1,"DURABLE_EXACT_ACK");
+        Check(box.History().Length==1&&box.History()[0].Coverage==result.Coverage,"HISTORY");
+        Check(await Cycle(box).Tick(CancellationToken.None)==FlowStep.Idle,"NO_DUPLICATE_SNAPSHOT");
+    }
+    internal static async Task Run()
+    {
+        using var keys=new AzPatientKeys(Org,Source,Enumerable.Repeat((byte)7,32).ToArray());
+        var s=Services(keys);
+        TestServiceRevision(keys);
+        var company=Build("service_payment_allocations_v1",keys,new[]{Line(1,101,201,71,"1000",2,placement:11,company:true),
+            Line(2,102,202,72,"200",1,company:true),Line(3,103,203,72,"500",1,company:true,companyState:2)},Groups);
+        Check(company.Coverage=="partial_window"&&company.Rows.Count==2&&Field(company.Rows[0],"recognition_date")==Guard.Day(Day)&&
+            Field(company.Rows[0],"allocation_kind")=="debt_payment"&&Field(company.Rows[0],"amount")=="2000.0000000000"&&
+            Field(company.Rows[0],"company_id")=="company:61"&&Field(company.Rows[0],"payment_id") is null,"COMPANY_SETTLEMENT");
+        var companyBinding=Bind(company.Dataset);
+        byte[] companyBytes=AzReportWire.Pack(companyBinding,company,1,Now).Single();
+        byte[] AlterCompany(JsonNode? value,bool remove=false,bool unavailable=false)
+        {
+            var obj=JsonNode.Parse(companyBytes)!.AsObject();
+            var row=obj["rows"]!.AsArray()[0]!.AsObject();
+            var data=row["data"]!.AsObject();
+            if(remove)data.Remove("company_id");else data["company_id"]=value;
+            if(unavailable)
+            {
+                row["unavailable_fields"]!.AsArray().Add("company_id");
+                obj["control"]!["unavailable_fields"]!.AsArray().Add("company_id");
+            }
+            return JsonSerializer.SerializeToUtf8Bytes(obj);
+        }
+        void VerifyCompany(byte[] bytes)=>_ = AzV2Packet.ReadSnapshot(new[]{bytes},companyBinding,Now,
+            r=>AzReportWire.ValidatePart(r,companyBinding),p=>AzReportWire.ValidateSnapshot(p,companyBinding));
+        VerifyCompany(companyBytes);VerifyCompany(AlterCompany(null,remove:true));VerifyCompany(AlterCompany(null,unavailable:true));
+        VerifyCompany(AlterCompany(null,remove:true,unavailable:true));VerifyCompany(AlterCompany(JsonValue.Create("company:2147483647")));
+        foreach(string invalid in new[]{"61","ord:61","company:061","company:+61","company:2147483648","company:","company:61 ","company:1.0"})
+            Reject(()=>VerifyCompany(AlterCompany(JsonValue.Create(invalid))),"INVALID_COMPANY_ID");
+        Reject(()=>VerifyCompany(AlterCompany(JsonValue.Create(61))),"NUMERIC_COMPANY_ID");
+        // company_id is permitted only on the allocations profile, not services.
+        var svcBinding=Bind(s.Dataset);
+        var misplaced=JsonNode.Parse(AzReportWire.Pack(svcBinding,s,1,Now).Single())!.AsObject();
+        misplaced["rows"]![0]!["data"]!["company_id"]="company:61";
+        Reject(()=>Read(svcBinding,JsonSerializer.SerializeToUtf8Bytes(misplaced)),"COMPANY_ID_WRONG_DATASET");
+        Console.WriteLine("AZ_COMPANY_ID=PASS; SOURCE_PK=PASS; OPTIONAL_NULL_OMITTED=PASS; LEGACY_BYTES=PASS; INVALID_REJECTED=10/10; COVERAGE_UNCHANGED=YES");
+        var cash=Build("cash_operations_v1",keys,new[]{Payment(1,201,"200","200",31),Payment(2,202,"50","49",32),
+            Payment(3,203,"30","30",33),Payment(3,203,"30","30",34)});
+        Check(cash.Coverage=="partial_window"&&cash.Rows.Count==3&&Field(cash.Rows[0],"kkm_number")=="SYNTHETIC-SERIAL"&&
+            Field(cash.Rows[0],"invoice_id") is null&&Field(cash.Rows[0],"provider_id") is null&&Field(cash.Rows[1],"kkm_number") is null&&
+            Field(cash.Rows[2],"kkm_number") is null,"FISCAL_EXACT_NO_DUPLICATION");
+        var visits=Build("completed_visits_v1",keys,new[]{Visit(401,201)});
+        Check(visits.Coverage=="partial_window"&&visits.Rows.Count==1&&Field(visits.Rows[0],"visit_kind")=="unknown"&&
+            Field(visits.Rows[0],"actual_seconds")=="1800.3330000","VISIT_DURATION");
+        string? patient=Field(s.Rows[0],"patient_key");
+        Check(patient==Field(company.Rows[0],"patient_key")&&patient==Field(cash.Rows[0],"patient_key")&&patient==Field(visits.Rows[0],"patient_key")&&
+            patient is not null&&patient.Length==66,"STABLE_PSEUDONYM");
+        var exact=AzMoney.FromSql(SqlDecimal.Parse("1234567890123456789012345678.1234567890"));
+        Check(AzMoney.Format(exact)=="1234567890123456789012345678.1234567890","DECIMAL38");
+        var providers=Build("providers_v1",keys,new[]{Raw(("provider_id",71),("Surname","Synthetic"),("Name","Provider"),("Patronymic",""),("Archive",false))});
+        var branches=Build("departments_v1",keys,new[]{Raw(("ID",1),("Name","Synthetic"),("BranchName","Synthetic branch"))});
+        var registers=Build("cash_registers_v1",keys,new[]{Raw(("ID",9),("Label","Synthetic"),("SerialNumber","SYNTHETIC-SERIAL"),
+            ("MachineNumber","SYNTHETIC-REGISTRATION"),("fiscal_pair_observed",1))});
+        Check(Field(registers.Rows[0],"registration_number")=="SYNTHETIC-REGISTRATION","REGISTRATION_NOT_SERIAL");
+        var facts=new[]{s,company,cash,visits,providers,branches,registers};
+        foreach(var result in facts)
+        {
+            var b=Bind(result.Dataset);
+            Check(Guard.Hex(b.QueryHash)&&AzReportQueries.Read(b.Dataset).Length>0,"QUERY_RESOURCE");
+            Console.WriteLine("AZ_PROFILE_HASH="+b.Dataset+"; SHA256="+b.QueryHash);
+            await Transfer(b,result);
+        }
+        // Force a real multipart snapshot: same source day, distinct stable
+        // line IDs and independent invoice controls, not synthetic aggregate rows.
+        var many=Enumerable.Range(1,501).Select(i=>Line(i,1000+i,201,71,"100.01",1)).ToArray();
+        var controls=Enumerable.Range(1,501).Select(i=>Control(1000+i,"100.01","100.01")).ToArray();
+        var multi=Build("service_lines_v1",keys,many,Groups,controls,controls);
+        var binding=Bind(multi.Dataset);var parts=AzReportWire.Pack(binding,multi,1,Now);
+        Check(parts.Count>1&&parts.All(p=>p.Length<=Guard.MaxPayload),"MULTIPART");
+        var f=new Files();var q=Open(binding,f,Now);f.Interrupt=true;
+        Reject(()=>q.Append(parts,Now),"INTERRUPTED_COMMIT");f.Interrupt=false;q=Open(binding,f,Now);
+        Check(q.LastSequence==0&&!q.HasPending,"ORPHANS_NOT_DELIVERED");q.Append(parts,Now);
+        var wrong=JsonNode.Parse(Ack(binding,parts[0]))!.AsObject();wrong["payload_sha256"]=new string('a',64);
+        Reject(()=>q.Ack(JsonSerializer.SerializeToUtf8Bytes(wrong),Now),"ACK_HASH");
+        Reject(()=>AzV2Packet.ReadSnapshot(new[]{parts[0]},binding,Now,r=>AzReportWire.ValidatePart(r,binding),p=>AzReportWire.ValidateSnapshot(p,binding)),"PART_MISSING");
+        var changed=JsonNode.Parse(parts[0])!.AsObject();
+        changed["control"]!.AsObject()["totals"]!.AsObject()["billed_amount"]="0";
+        Reject(()=>Read(binding,JsonSerializer.SerializeToUtf8Bytes(changed)),"TOTAL_TAMPER");
+        await Transfer(binding,multi);
+        var plan=AzReportSchedule.Plan(s.Dataset,AzReportSchedule.PriorityStart,Array.Empty<AzV2Packet>(),Now,Zone)??throw new Blocked("LAB_AZ_PLAN");
+        Check(plan.End==Guard.LocalDay(Now,Zone).AddDays(1),"RECENT_FIRST");
+        var recent=Read(binding,parts[0]) with{From=plan.From,End=plan.End,Observed=Now};
+        var old=AzReportSchedule.Plan(s.Dataset,AzReportSchedule.PriorityStart,new[]{recent},Now.AddMinutes(1),Zone);
+        Check(old is not null&&old.From==AzReportSchedule.PriorityStart,"HISTORY_IMMEDIATE");
+        Check(AzReportSchedule.Plan(s.Dataset,AzReportSchedule.PriorityStart,new[]{recent},Now.AddHours(12),Zone)!.End==
+            Guard.LocalDay(Now.AddHours(12),Zone).AddDays(1),"720_MINUTES");
+        Console.WriteLine("AZ_REPORTS=PASS; FACT_PROFILES=4/4; SUPPORT_DICTIONARIES=3/3; QUERY_RESOURCES=7/7; EXACT_MONEY=PASS; GROUP_PATH=PASS; INVOICE_CONTROLS=PASS; COMPANY_ALLOCATION=PASS; VISITS_FACTS=PASS; FISCAL_LINKS=PASS; HMAC=PASS; SYNTHETIC_HTTP=7/7; MULTIPART=PASS; LOST_ACK=PASS; HISTORY_12H=PASS; SQL=NONE; HTTP_EXTERNAL=NONE");
+    }
+    internal static void Protected(Settings cfg)
+    {
+        PrivateStore.AssertService();AutonomousLab.RequireSynthetic(cfg);
+        using var creds=AzReportCredentials.Open(cfg);
+        Check(creds.Bindings.Count==7&&creds.Bindings.Values.Select(b=>b.Stream).Distinct().Count()==7,"PROTECTED_REGISTRATION");
+        var b=creds.Bindings["service_lines_v1"];creds.VerifyActivation(b.Dataset);
+        using var keys=creds.PatientKeys();var result=ServiceR2(keys);
+        var store=new AzV2PrivateFiles(Path.Combine(PrivateStore.State,"az-v2-"+b.Stream),b,creds.StoreBinding(b),cfg.MaxBytes,cfg.Reserve);
+        var box=Open(b,store,DateTimeOffset.UtcNow);
+        if(box.LastSequence==0)
+        {
+            var raw=AzReportWire.Pack(b,result,1,DateTimeOffset.UtcNow);box.Append(raw,DateTimeOffset.UtcNow);
+            box=Open(b,store,DateTimeOffset.UtcNow);
+            Check(box.PendingBytes(DateTimeOffset.UtcNow).SequenceEqual(raw[0]),"DPAPI_PENDING");
+            var part=store.Names().Single(x=>x.StartsWith("part-",StringComparison.Ordinal));
+            var cipher=PrivateStore.Read(Path.Combine(PrivateStore.State,"az-v2-"+b.Stream,part),Dpapi.PrivateStoreLimit,true);
+            Check(!cipher.SequenceEqual(raw[0]),"DPAPI_CIPHERTEXT");
+            box.Ack(Ack(b,raw[0]),DateTimeOffset.UtcNow);
+        }
+        box=Open(b,store,DateTimeOffset.UtcNow);
+        Check(box.Acked==1&&!box.HasPending&&box.History().Length==1,"DPAPI_ACK_RESTART");
+        // Verify the stable protected key against the already committed
+        // plaintext only inside service memory, never expose either in logs.
+        byte[] bytes=store.Read(store.Names().Single(x=>x.StartsWith("part-",StringComparison.Ordinal)));
+        try
+        {
+            using var doc=Guard.Parse(bytes);string expected=keys.Get(201);
+            Check(doc.RootElement.GetProperty("rows")[0].GetProperty("data").GetProperty("patient_key").GetString()==expected,"HMAC_RESTART");
+        }
+        finally{System.Security.Cryptography.CryptographicOperations.ZeroMemory(bytes);}
+    }
+}

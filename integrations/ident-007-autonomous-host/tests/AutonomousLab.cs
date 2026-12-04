@@ -79,6 +79,7 @@ internal static class AutonomousLab
         try{Guard.Require(CryptographicOperations.FixedTimeEquals(p,e)&&token.Length==64,"SYNTHETIC_PROVISION_CREDENTIALS");}
         finally{CryptographicOperations.ZeroMemory(p);CryptographicOperations.ZeroMemory(e);CryptographicOperations.ZeroMemory(token);}
         CrmLab.Protected(cfg);
+        AzReportLab.Protected(cfg);
         var j=new Journal(cfg,PrivateStore.JournalDir,DateTimeOffset.UtcNow);
         var remote=new FakeReceiver(cfg,j.Acked);
         var cycle=HistoryQueueBridge.BindExistingCycle(id,cfg,j,remote,(_,_,_)=>throw new Blocked("LAB_NO_SQL"),()=>DateTimeOffset.UtcNow);

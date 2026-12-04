@@ -3,7 +3,7 @@
 param([Parameter(Mandatory=$true)][string]$LabPackage,[switch]$Fresh)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cnotin @('refs/heads/feat/ident-007-encrypted-sql-20261203','refs/heads/feat/ident-007-finance-12h-20261203','refs/heads/feat/ident-007-crm-v11-20261203')){throw 'DISPOSABLE_ONLY'}
+if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cnotin @('refs/heads/feat/ident-007-encrypted-sql-20261203','refs/heads/feat/ident-007-finance-12h-20261203','refs/heads/feat/ident-007-crm-v11-20261203','refs/heads/feat/ident-007-az-reports-v11-20261204')){throw 'DISPOSABLE_ONLY'}
 $name='AzIdent006C'
 $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'AZ-IDENT006C'
 if((Test-Path -LiteralPath $root) -or (Get-Service -Name $name -ErrorAction SilentlyContinue)){throw 'LAB_TARGET_EXISTS'}
@@ -96,6 +96,14 @@ try{
     if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $crmSealed -Algorithm SHA256).Hash -cne $crmHash){throw 'LAB_CRM_REGISTRATION_CHANGED'}
     & $installed --crm-authorize-delivery
     if($LASTEXITCODE -ne 0){throw 'LAB_CRM_AUTHORIZE'}
+    & $installed --az-v2-prepare
+    if($LASTEXITCODE -ne 0){throw 'LAB_AZ_PREPARE'}
+    $azSealed=Join-Path $root 'ident007.az-v2.registration.bin'
+    $azHash=(Get-FileHash -LiteralPath $azSealed -Algorithm SHA256).Hash
+    & $installed --az-v2-prepare
+    if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $azSealed -Algorithm SHA256).Hash -cne $azHash){throw 'LAB_AZ_REGISTRATION_CHANGED'}
+    & $installed --az-v2-authorize-delivery service_lines_v1
+    if($LASTEXITCODE -ne 0){throw 'LAB_AZ_AUTHORIZE'}
     Run @('-Mode','Enable')
     WaitAck
     $progress=@(& $installed --progress)
@@ -105,14 +113,18 @@ try{
     $crmCheckpoint=@(Get-ChildItem -LiteralPath (Join-Path $root 'state') -Directory -Filter 'crm-*' | ForEach-Object {Join-Path $_.FullName 'checkpoint.bin'} | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf})
     if($crmCheckpoint.Count -ne 1){throw 'LAB_CRM_CHECKPOINT_MISSING'}
     $crmCheckpointHash=(Get-FileHash -LiteralPath $crmCheckpoint[0] -Algorithm SHA256).Hash
-    Write-Output 'AUTONOMOUS_LAB_FIRST_DELIVERY=PASS; REAL_DPAPI=YES; ORIGINAL_CYCLE=YES; RECEIVER=IN_PROCESS_FAKE; CRM_PROTECTED_CHECKPOINT=PASS'
+    $azAck=@(Get-ChildItem -LiteralPath (Join-Path $root 'state') -Directory -Filter 'az-v2-*' | ForEach-Object {Join-Path $_.FullName 'ack-0000000000000001.bin'} | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf})
+    if($azAck.Count -ne 1){throw 'LAB_AZ_ACK_MISSING'}
+    $azAckHash=(Get-FileHash -LiteralPath $azAck[0] -Algorithm SHA256).Hash
+    Write-Output 'AUTONOMOUS_LAB_FIRST_DELIVERY=PASS; REAL_DPAPI=YES; ORIGINAL_CYCLE=YES; RECEIVER=IN_PROCESS_FAKE; CRM_PROTECTED_CHECKPOINT=PASS; AZ_V2_PROTECTED_ACK=PASS'
     Run @('-Mode','Disable')
     Run @('-Mode','Enable')
     Start-Sleep -Seconds 2
     $progress=@(& $installed --progress)
     if($LASTEXITCODE -ne 0 -or 'LOCAL_SEQUENCE=1; ACKED_SEQUENCE=1' -cnotin $progress -or (Get-FileHash -LiteralPath $ack -Algorithm SHA256).Hash -cne $ackHash){throw 'LAB_RESTART_CHANGED_ACK'}
     if((Get-FileHash -LiteralPath $crmCheckpoint[0] -Algorithm SHA256).Hash -cne $crmCheckpointHash -or (Get-FileHash -LiteralPath $crmSealed -Algorithm SHA256).Hash -cne $crmHash){throw 'LAB_CRM_RESTART_CHANGED'}
-    Write-Output 'AUTONOMOUS_LAB_RESTART=PASS; ACK_UNCHANGED=YES; CRM_CHECKPOINT_UNCHANGED=YES'
+    if((Get-FileHash -LiteralPath $azAck[0] -Algorithm SHA256).Hash -cne $azAckHash -or (Get-FileHash -LiteralPath $azSealed -Algorithm SHA256).Hash -cne $azHash){throw 'LAB_AZ_RESTART_CHANGED'}
+    Write-Output 'AUTONOMOUS_LAB_RESTART=PASS; ACK_UNCHANGED=YES; CRM_CHECKPOINT_UNCHANGED=YES; AZ_V2_ACK_UNCHANGED=YES'
     Run @('-Mode','Disable')
     Write-Output 'AUTONOMOUS_LAB=PASS; REAL_IDENT=NONE; HTTP=NONE; SYSTEM_ACL_WRITES=NONE; EX18_4=UNTOUCHED'
 }finally{

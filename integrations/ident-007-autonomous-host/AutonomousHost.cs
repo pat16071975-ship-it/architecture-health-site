@@ -171,7 +171,7 @@ internal static class AutonomousHost
                 // The original Runner is the actual long-running IDENT-006C
                 // sender: identical Journal/Cycle/SQL/Receiver, status,
                 // bounded retries, one-pending rule and durable ACK.
-                return await CrmHost.Run(cfg,ct).ConfigureAwait(false);
+                return await AzReportHost.Run(cfg,ct).ConfigureAwait(false);
 #endif
             }
             if(Exists(PrivateStore.ConfigPath))
@@ -216,6 +216,8 @@ internal static class AutonomousHost
             {AutonomousLab.FinanceCadence();return 0;}
             if(args.Length==1&&args[0]=="--lab-crm")
             {CrmLab.Run().GetAwaiter().GetResult();return 0;}
+            if(args.Length==1&&args[0]=="--lab-az-reports")
+            {AzReportLab.Run().GetAwaiter().GetResult();return 0;}
 #endif
             if(args.Length==1&&args[0]=="--version")
             {
@@ -229,6 +231,25 @@ internal static class AutonomousHost
             if(args.Length==1&&args[0]=="--service")
             {PrivateStore.AssertService();return Scm.Dispatch(Workload);}
             PrivateStore.AssertAdmin();PrivateStore.VerifyDirectoryLayout();
+            if((args.Length==1&&args[0]=="--az-v2-prepare")||(args.Length==2&&args[0]=="--az-v2-authorize-delivery"))
+            {
+                var id=ReadIdentity();
+                // Registration-only preparation can run from a verified staged
+                // executable while the financial service owns its live journal.
+                // Bind to the original config; do not read/recover that journal,
+                // read the v1 secrets or change its service/activation state.
+                PrivateStore.VerifyLayout();
+                var cfg=args[0]=="--az-v2-prepare"
+                    ? Settings.Read(PrivateStore.Read(PrivateStore.ConfigPath,8192,false))
+                    : Provision.CheckLocal();
+                HistoryQueueBridge.RequireIdentity(id,cfg);
+#if IDENT007_AUTONOMOUS_LAB
+                AutonomousLab.RequireSynthetic(cfg);
+#endif
+                if(args[0]=="--az-v2-prepare")AzReportCredentials.Prepare(cfg);
+                else AzReportCredentials.Authorize(cfg,args[1]);
+                return 0;
+            }
             if((args.Length==2&&args[0]=="--crm-prepare")||(args.Length==1&&args[0]=="--crm-authorize-delivery"))
             {
                 var id=ReadIdentity();var cfg=Provision.CheckLocal();HistoryQueueBridge.RequireIdentity(id,cfg);
