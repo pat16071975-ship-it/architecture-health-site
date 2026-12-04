@@ -203,5 +203,76 @@ class CashPaidTimelineTests(unittest.TestCase):
         self.assertEqual(rows["2026-01-31"]["structure"], 2)
 
 
+    def test_fragmented_november_coverage_fills_only_missing_dates(self):
+        shared, other = self.f.store("2026-11-01", "2026-11-11")
+        self.f.store("2026-11-12", "2026-11-30")
+        self.f.store("2026-12-01", "2026-12-03")
+        self._put("2026-12-01", self._payload({"dent": {shared}},
+                                             "2026-12-01", "2026-12-03"))
+        intervals = report_storage._paid_patient_intervals(self.f.conn)
+        old = report_storage._management_paid_patients_by_date(self.f.conn, intervals)
+        self.assertNotIn("2026-11-03", old)
+        # Multiple saved imports, including overlapping declared dates, form
+        # one continuous calendar range. A shared patient counts once overall.
+        self._put("2026-11-01", self._payload({"dent": {shared}}, "2026-11-01", "2026-11-11"))
+        self._put("2026-11-02", self._payload({"structure": {shared}}, "2026-11-01", "2026-11-11"))
+        self._put("2026-11-03", self._payload({"structure": {other}}, "2026-11-01", "2026-11-11"))
+        self._put("2026-11-12", self._payload({"dent": {shared}}, "2026-11-12", "2026-11-15"))
+        self._put("2026-11-15", self._payload({"structure": {other}}, "2026-11-14", "2026-11-30"))
+        original = self.f.add_record("2026-11-03")
+        self.f.add_record("2026-11-30")
+        before = "\n".join(self.f.conn.iterdump())
+        self.f.conn.execute("PRAGMA query_only=ON")
+        rows = report_storage._management_paid_patients_by_date(self.f.conn, intervals)
+        self.assertEqual((rows["2026-11-03"]["medicine"], rows["2026-11-03"]["dent"],
+                          rows["2026-11-03"]["structure"]), (2, 1, 2))
+        for day, value in old.items():
+            self.assertEqual(rows[day], value, day)
+        self.assertNotIn("2026-12-04", rows)
+        response = self.f.client().get("/api/reports/data")
+        self.assertEqual(response.status_code, 200)
+        row = response.get_json()["data"]["2026-11-03"]
+        self.assertEqual((row["paidPatients"], row["paidDentPatients"], row["paidClinicPatients"]), (2, 1, 2))
+        for key, value in original.items():
+            self.assertEqual(row[key], value, key)
+        self.assertNotIn(shared, response.get_data(as_text=True))
+        self.assertNotIn(other, response.get_data(as_text=True))
+        self.assertEqual(before, "\n".join(self.f.conn.iterdump()))
+
+    def test_fragmented_coverage_rejects_calendar_gap(self):
+        token = "test-dent"
+        intervals = self._interval({token}, set())
+        self._put("2026-01-03", self._payload({"dent": {token}}, "2026-01-01", "2026-01-11"))
+        self._put("2026-01-13", self._payload({"dent": {token}}, "2026-01-13", "2026-01-31"))
+        rows = report_storage._management_paid_patients_by_date(self.f.conn, intervals)
+        self.assertNotIn("2026-01-03", rows)
+        self.assertEqual(rows["2026-01-31"]["medicine"], 1)
+
+    def test_fragmented_coverage_rejects_incomplete_positive_day(self):
+        token = "test-dent"
+        intervals = self._interval({token}, set())
+        self._put("2026-01-03", self._payload({"dent": {token}}, "2026-01-01", "2026-01-11"))
+        self._put("2026-01-12", self._payload({"dent": {token}}, "2026-01-12", "2026-01-31"))
+        bad = self._payload({"dent": {token}}, "2026-01-12", "2026-01-31")
+        bad["payerEvidenceComplete"] = False
+        self._put("2026-01-15", bad)
+        rows = report_storage._management_paid_patients_by_date(self.f.conn, intervals)
+        self.assertNotIn("2026-01-03", rows)
+        self.assertEqual(rows["2026-01-31"]["medicine"], 1)
+
+    def test_fragmented_coverage_rejects_invalid_or_foreign_observation_bounds(self):
+        token = "test-dent"
+        intervals = self._interval({token}, set())
+        self._put("2026-01-03", self._payload({"dent": {token}}, "2026-01-01", "2026-01-11"))
+        for start, end in (("2026-01-12", "2026-01-32"), ("2026-01-15", "2026-01-31"),
+                           ("2026-01-20", "2026-01-12")):
+            with self.subTest(start=start, end=end):
+                self.f.conn.execute("DELETE FROM cash_receipts_daily WHERE data_date='2026-01-12'")
+                self._put("2026-01-12", self._payload({"dent": {token}}, start, end))
+                rows = report_storage._management_paid_patients_by_date(self.f.conn, intervals)
+                self.assertNotIn("2026-01-03", rows)
+                self.assertEqual(rows["2026-01-31"]["medicine"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
