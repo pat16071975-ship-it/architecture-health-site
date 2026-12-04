@@ -235,8 +235,16 @@ def compare_prepared(prepared, conn=None, store=None):
                 result["log"]["days"].append(details)
                 if state == "different":
                     result["status"] = "different"
-    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as exc:
-        # Never disclose paths, tokens, SQL, patient keys or arbitrary exceptions.
+    except ValueError as exc:
+        # Only display curated diagnostic codes, never raw SQL or secrets.
+        reasons={
+            "UNSUPPORTED_AMOUNT": "Не удаётся сопоставить сумму услуги с точностью исходных данных.",
+            "PROVIDER_NOT_IN_DICTIONARY": "В справочнике IDENT отсутствует специалист, указанный в услугах.",
+            "SERVICE_NOT_POSTED": "В автоматическом снимке есть неподтверждённая услуга.",
+        }
+        return _unavailable(result, reasons.get(str(exc),
+                            "Не удаётся разобрать одну из позиций сравниваемых услуг."))
+    except (OSError, sqlite3.Error, TypeError, KeyError):
         return _unavailable(result, "Не удалось прочитать подтверждённые данные IDENT.")
     result["title"] = ("Данные совпадают" if result["status"] == "identical"
                        else "Обнаружены расхождения")
