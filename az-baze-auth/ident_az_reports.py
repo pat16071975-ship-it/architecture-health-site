@@ -136,22 +136,8 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
     targets=[next(iter(known[provider_name(links,known,source)])) for source in links]
     v2.need(len(set(targets))==len(targets),"AMBIGUOUS_PROVIDER_LINKS")
 
-    # Any existing manual or recovered source wins, even if its own result
-    # currently says incomplete. Do not repair a manual report by substitution.
-    protected={r["date"] for r in doctor_days} | {r["date"] for r in lab_days}
-    for d,source,raw in conn.execute(
-        "SELECT data_date,services_sha256,normalized_json FROM daily_uploads WHERE data_date>=?",
-        (policy.get("comparison_from",policy["activate_from"]),)):
-        if source:
-            protected.add(d)
-            continue
-        try:
-            old=json.loads(raw)
-            if old.get("items") or old.get("retail_items") or old.get("lab_invoices"):
-                protected.add(d)
-        except (ValueError,TypeError,AttributeError):
-            protected.add(d)
-
+    # Manual source is immutable; the full automatic source is primary in the
+    # reporting READ VIEW from activate_from. Never mutate stored daily_uploads.
     metadata={"service_state":"automatic_ready",
               "comparison_from":policy.get("comparison_from",policy["activate_from"]),
               "automatic_days":[],"blocked_days":[],"comparison_days":[]}
@@ -194,7 +180,7 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
                 comparison["automatic_doctors"]=doctors[0]
                 comparison["automatic_laboratory"]=laboratory[0]
                 comparison["status"]="complete"
-                if d>=policy["activate_from"] and d not in protected:
+                if d>=policy["activate_from"]:
                     new_doctors.extend(doctors)
                     new_lab.extend(laboratory)
                     comparison["used_in_report"]=True
@@ -213,8 +199,16 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
                 metadata["comparison_days"].append(comparison)
     finally:
         stage.close()
-    return sorted([*doctor_days,*new_doctors],key=lambda r:r["date"]), \
-           sorted([*lab_days,*new_lab],key=lambda r:r["date"]), metadata
+    # Only the read response prefers a complete IDENT day. Manual and IDENT
+    # original bytes, versions and calculations remain independently available.
+    doctors_by_day={r["date"]:r for r in doctor_days}
+    lab_by_day={r["date"]:r for r in lab_days}
+    for r in new_doctors:
+        doctors_by_day[r["date"]]=r
+    for r in new_lab:
+        lab_by_day[r["date"]]=r
+    return sorted(doctors_by_day.values(),key=lambda r:r["date"]), \
+           sorted(lab_by_day.values(),key=lambda r:r["date"]), metadata
 
 
 def project(conn, doctor_days, lab_days, mappings, ignored):
