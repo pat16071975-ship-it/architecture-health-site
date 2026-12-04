@@ -192,9 +192,10 @@ internal static class AzNormalize
             ("patient_key",keys.Get(r.NeedInt("ID_Patients"))),("provider_id",Id(r.NeedInt("ID_Staffs"))),
             ("group_id","sf:"+Id(group)),("group_path",path),("payment_date",null),
             ("recognition_date",Guard.Day(paid)),("service_date",null),("allocation_kind",bill<paid?"debt_payment":"direct"),
-            ("amount",AzMoney.Format(amount)),("source_kind","OrderServiceRelation"),("status","posted"),("source_status","3"));
-        // Company ID is read/required but the accepted allocation data schema
-        // has no company_id field. Do not hide it in an invented payment ID.
+            ("amount",AzMoney.Format(amount)),("source_kind","OrderServiceRelation"),("status","posted"),("source_status","3"),
+            ("company_id","company:"+Id(r.NeedInt("ID_Companies"))));
+        // Agreed optional company identity, distinct from payment_id and the
+        // stable allocation ID. The existing query already reads this FK.
         return Row("company:"+line,data,new[]{"payment_id","payment_date","service_date"});
     }
     internal static Dictionary<string,object?> Payment(IReadOnlyList<AzRaw> candidates,AzPatientKeys keys,AzWindow w,TimeZoneInfo z)

@@ -233,7 +233,16 @@ internal static class AutonomousHost
             PrivateStore.AssertAdmin();PrivateStore.VerifyDirectoryLayout();
             if((args.Length==1&&args[0]=="--az-v2-prepare")||(args.Length==2&&args[0]=="--az-v2-authorize-delivery"))
             {
-                var id=ReadIdentity();var cfg=Provision.CheckLocal();HistoryQueueBridge.RequireIdentity(id,cfg);
+                var id=ReadIdentity();
+                // Registration-only preparation can run from a verified staged
+                // executable while the financial service owns its live journal.
+                // Bind to the original config; do not read/recover that journal,
+                // read the v1 secrets or change its service/activation state.
+                PrivateStore.VerifyLayout();
+                var cfg=args[0]=="--az-v2-prepare"
+                    ? Settings.Read(PrivateStore.Read(PrivateStore.ConfigPath,8192,false))
+                    : Provision.CheckLocal();
+                HistoryQueueBridge.RequireIdentity(id,cfg);
 #if IDENT007_AUTONOMOUS_LAB
                 AutonomousLab.RequireSynthetic(cfg);
 #endif

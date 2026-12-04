@@ -46,6 +46,7 @@ internal static class AzReportWire
     private static void Unknown(JsonElement row,Dictionary<string,JsonElement> data,string dataset)
     {
         var allowed=DataKeys[dataset].Split(' ').Append("source_updated_at").Append("source_version").Append("source_status").ToHashSet(StringComparer.Ordinal);
+        if(dataset=="service_payment_allocations_v1")allowed.Add("company_id");
         foreach(var field in row.GetProperty("unavailable_fields").EnumerateArray())Guard.Require(allowed.Contains(Text(field)),"AZ_WIRE_UNAVAILABLE");
         if(row.GetProperty("source_version").ValueKind!=JsonValueKind.Null)
             Guard.Require(Regex.IsMatch(Text(row.GetProperty("source_version"),16),@"\A[0-9a-f]{16}\z"),"AZ_WIRE_VERSION");
@@ -53,7 +54,8 @@ internal static class AzReportWire
     }
     private static void Row(JsonElement row,string dataset,AzWindow window)
     {
-        var data=Crm.Fields(row.GetProperty("data"),DataKeys[dataset],"source_status");
+        var data=Crm.Fields(row.GetProperty("data"),DataKeys[dataset],
+            dataset=="service_payment_allocations_v1"?"source_status company_id":"source_status");
         string id=Text(row.GetProperty("external_id"));
         Unknown(row,data,dataset);
         if(data.TryGetValue("source_status",out var sourceStatus))_ = Text(sourceStatus);
@@ -116,6 +118,7 @@ internal static class AzReportWire
             Ref("invoice_id","ord:");Ref("service_line_id","osr:");Ref("group_id","sf:");Optional("group_path",Path);
             Optional("payment_date",Date);RowDate("recognition_date");Optional("service_date",Date);
             Guard.Require(!Null(data["service_line_id"])&&id=="company:"+Text(data["service_line_id"]),"AZ_WIRE_COMPANY_LINE");
+            if(data.TryGetValue("company_id",out var company))Nullable(company,v=>Prefixed(v,"company:"));
             Code(data["allocation_kind"],"direct","debt_payment");_ = Money(data["amount"]);
             Code(data["source_kind"],"OrderServiceRelation");Code(data["status"],"posted");
         }

@@ -163,7 +163,36 @@ internal static class AzReportLab
         var company=Build("service_payment_allocations_v1",keys,new[]{Line(1,101,201,71,"1000",2,placement:11,company:true),
             Line(2,102,202,72,"200",1,company:true),Line(3,103,203,72,"500",1,company:true,companyState:2)},Groups);
         Check(company.Coverage=="partial_window"&&company.Rows.Count==2&&Field(company.Rows[0],"recognition_date")==Guard.Day(Day)&&
-            Field(company.Rows[0],"allocation_kind")=="debt_payment"&&Field(company.Rows[0],"amount")=="2000.0000000000","COMPANY_SETTLEMENT");
+            Field(company.Rows[0],"allocation_kind")=="debt_payment"&&Field(company.Rows[0],"amount")=="2000.0000000000"&&
+            Field(company.Rows[0],"company_id")=="company:61"&&Field(company.Rows[0],"payment_id") is null,"COMPANY_SETTLEMENT");
+        var companyBinding=Bind(company.Dataset);
+        byte[] companyBytes=AzReportWire.Pack(companyBinding,company,1,Now).Single();
+        byte[] AlterCompany(JsonNode? value,bool remove=false,bool unavailable=false)
+        {
+            var obj=JsonNode.Parse(companyBytes)!.AsObject();
+            var row=obj["rows"]!.AsArray()[0]!.AsObject();
+            var data=row["data"]!.AsObject();
+            if(remove)data.Remove("company_id");else data["company_id"]=value;
+            if(unavailable)
+            {
+                row["unavailable_fields"]!.AsArray().Add("company_id");
+                obj["control"]!["unavailable_fields"]!.AsArray().Add("company_id");
+            }
+            return JsonSerializer.SerializeToUtf8Bytes(obj);
+        }
+        void VerifyCompany(byte[] bytes)=>_ = AzV2Packet.ReadSnapshot(new[]{bytes},companyBinding,Now,
+            r=>AzReportWire.ValidatePart(r,companyBinding),p=>AzReportWire.ValidateSnapshot(p,companyBinding));
+        VerifyCompany(companyBytes);VerifyCompany(AlterCompany(null,remove:true));VerifyCompany(AlterCompany(null,unavailable:true));
+        VerifyCompany(AlterCompany(null,remove:true,unavailable:true));VerifyCompany(AlterCompany(JsonValue.Create("company:2147483647")));
+        foreach(string invalid in new[]{"61","ord:61","company:061","company:+61","company:2147483648","company:","company:61 ","company:1.0"})
+            Reject(()=>VerifyCompany(AlterCompany(JsonValue.Create(invalid))),"INVALID_COMPANY_ID");
+        Reject(()=>VerifyCompany(AlterCompany(JsonValue.Create(61))),"NUMERIC_COMPANY_ID");
+        // company_id is permitted only on the allocations profile, not services.
+        var svcBinding=Bind(s.Dataset);
+        var misplaced=JsonNode.Parse(AzReportWire.Pack(svcBinding,s,1,Now).Single())!.AsObject();
+        misplaced["rows"]![0]!["data"]!["company_id"]="company:61";
+        Reject(()=>Read(svcBinding,JsonSerializer.SerializeToUtf8Bytes(misplaced)),"COMPANY_ID_WRONG_DATASET");
+        Console.WriteLine("AZ_COMPANY_ID=PASS; SOURCE_PK=PASS; OPTIONAL_NULL_OMITTED=PASS; LEGACY_BYTES=PASS; INVALID_REJECTED=10/10; COVERAGE_UNCHANGED=YES");
         var cash=Build("cash_operations_v1",keys,new[]{Payment(1,201,"200","200",31),Payment(2,202,"50","49",32),
             Payment(3,203,"30","30",33),Payment(3,203,"30","30",34)});
         Check(cash.Coverage=="partial_window"&&cash.Rows.Count==3&&Field(cash.Rows[0],"kkm_number")=="SYNTHETIC-SERIAL"&&
