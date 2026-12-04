@@ -370,28 +370,45 @@ class ReceiverTests(unittest.TestCase):
         with sqlite3.connect(":memory:") as manual:
             manual.execute("CREATE TABLE daily_uploads(data_date TEXT PRIMARY KEY,normalized_json TEXT,services_sha256 TEXT)")
             ref={"data_date":D,"items":[{"date":D,"staff":"Dent A.","invoice":"9876",
-                 "group":"Зуботехническая лаборатория","service":"Тестовая услуга","qty":1,"amount":90}],
+                 "group":"Зуботехническая лаборатория","service":"Тестовая услуга","qty":1,"amount":130}],
                  "retail_items":[]}
             manual.execute("INSERT INTO daily_uploads VALUES(?,?,?)",(D,json.dumps(ref),"a"*64))
             manual.execute("INSERT INTO daily_uploads VALUES(?,?,?)",("2026-12-04","{}","b"*64))
             manual.commit()
             original="\n".join(manual.iterdump())
             manual.execute("PRAGMA query_only=ON")
-            doctors=[{"date":D,"complete":True,"dentists":{"Dent Doctor":90},"clinicDocs":{}},
+            doctors=[{"date":D,"complete":True,"dentists":{"Dent Doctor":130},"clinicDocs":{}},
                      {"date":"2026-12-04","complete":True,"dentists":{"Dent Doctor":700},"clinicDocs":{}}]
-            lab=[{"date":D,"services":90,"orders":1},{"date":"2026-12-04","services":700,"orders":2}]
-            policy={"reference_day":D,"reference_snapshot_id":p["snapshot_id"],
-                    "manual_services_hash":"a"*64,"activate_from":"2026-12-03","provider_links":{"11":"Dent A."}}
+            lab=[{"date":D,"services":130,"orders":1},{"date":"2026-12-04","services":700,"orders":2}]
+            policy={"comparison_from":D,"activate_from":"2026-12-03",
+                    "provider_links":{"11":"Dent A."}}
             mappings={"dent":{"Dent A.":"Dent Doctor"},"structure":{},"lab":{}}
             with self.store.connect() as c:
                 a,b,meta=projection.merge_services(manual,c,self.store,policy,doctors,lab,mappings,set())
             self.assertEqual(a,[doctors[0],{"date":"2026-12-03","complete":True,"dentists":{"Dent Doctor":120.0},"clinicDocs":{}},doctors[1]])
             self.assertEqual(b,[lab[0],{"date":"2026-12-03","services":120.0,"orders":1},lab[1]])
+            self.assertEqual(meta["service_state"],"automatic_ready")
             self.assertEqual([x["date"] for x in meta["automatic_days"]],["2026-12-03"])
+            self.assertEqual([x["date"] for x in meta["comparison_days"]],[D,"2026-12-03","2026-12-04"])
+            self.assertEqual(meta["comparison_days"][0]["manual_doctors"],doctors[0])
+            self.assertEqual(meta["comparison_days"][0]["automatic_doctors"]["dentists"],{"Dent Doctor":90.0})
+            self.assertFalse(meta["comparison_days"][0]["used_in_report"])
+            self.assertEqual(meta["comparison_days"][2]["manual_laboratory"],lab[1])
+            self.assertEqual(meta["comparison_days"][2]["automatic_doctors"]["dentists"],{"Dent Doctor":500.0})
+            self.assertFalse(meta["comparison_days"][2]["used_in_report"])
             self.assertEqual(original,"\n".join(manual.iterdump()))
             wrong=copy.deepcopy(policy);wrong["provider_links"]={"11":"Unknown"}
             with self.store.connect() as c, self.assertRaises(v2.Rejected):
                 projection.merge_services(manual,c,self.store,wrong,doctors,lab,mappings,set())
+
+    def test_service_projection_policy_has_no_historical_reference_gate(self):
+        value={"activate_from":"2026-12-03","comparison_from":"2026-11-04",
+               "provider_links":{"11":"Dent A."}}
+        self.assertEqual(projection.policy_value(value),value)
+        with self.assertRaises(v2.Rejected):
+            projection.policy_value(dict(value,comparison_from="2026-12-04"))
+        with self.assertRaises(v2.Rejected):
+            projection.policy_value(dict(value,reference_day=D))
 
     def test_unregistered_https_routes_are_closed(self):
         app=Flask(__name__)
