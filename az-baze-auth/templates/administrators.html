@@ -95,6 +95,9 @@
       <noscript><button class="btn" type="submit">Показать</button></noscript>
     </form>
     <a class="btn" href="?tab={{ tab }}&amp;month={{ next_month }}" aria-label="Следующий месяц">→</a>
+    {% if ready and tab in ('table', 'payroll') %}
+      <a class="btn" data-admin-excel href="/administrators/export/{{ tab }}.xlsx?month={{ month }}">Скачать Excel</a>
+    {% endif %}
     {% if ready %}
       <span class="az-admin-state{% if state.closed %} closed{% endif %}">{{ 'Месяц закрыт' if state.closed else 'Месяц открыт' }}</span>
     {% endif %}

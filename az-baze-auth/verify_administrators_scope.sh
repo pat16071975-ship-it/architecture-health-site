@@ -26,6 +26,7 @@ while IFS= read -r file; do
   case "$file" in
     ".github/workflows/az-administrators.yml" | \
     "az-baze-auth/administrators.py" | \
+    "az-baze-auth/deploy/install_administrators_excel.py" | \
     "az-baze-auth/app.py" | \
     "az-baze-auth/browser_administrators.py" | \
     "az-baze-auth/menu_order.py" | \
