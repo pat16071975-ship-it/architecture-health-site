@@ -345,6 +345,19 @@ def _management_doctor_provider_mappings(conn):
             elif direction == "ignore":
                 ignored.add(source)
 
+    # Owner-confirmed single provider (IDENT Staffs.ID_Persons 9138).
+    # Raw historical XLSX may spell the SAME doctor with the old full name.
+    # This is an input alias only; it creates no second staff record and keeps
+    # the canonical report/display name from the existing provider_registry.
+    canonical="Назыров Уктамжон Жумавоевич"
+    legacy="Назыров Уктам Алиевич"
+    if mappings["dent"].get("Назыров У. Ж.")==canonical:
+        if legacy not in mappings["dent"] and all(
+            legacy not in mappings[k] for k in ("structure","lab")
+        ):
+            mappings["dent"][legacy]=canonical
+            ignored.discard(legacy)
+
     return mappings, ignored
 
 
