@@ -444,13 +444,19 @@ class ReceiverTests(unittest.TestCase):
             db.execute("INSERT INTO daily_uploads VALUES(?,?,?)",(D,json.dumps(invoice),"a"*64))
             state,detail=projection._manual_line_control(db,D,automatic,known)
             self.assertEqual(state,"matched")
-            self.assertEqual(detail,{"manual_only_bills":0,"ident_only_bills":0})
+            self.assertEqual((detail["manual_only_bills"],detail["ident_only_bills"]),(0,0))
+            self.assertEqual((detail["manual_only_lines"],detail["ident_only_lines"]),([],[]))
+            self.assertFalse(detail["truncated"])
             changed={"data_date":D,
                      "items":[dict(base,invoice="ord:1",service="Другая услуга")],
                      "retail_items":[]}
             state,detail=projection._manual_line_control(db,D,changed,known)
             self.assertEqual(state,"manual_lines_mismatch")
-            self.assertEqual(detail,{"manual_only_bills":1,"ident_only_bills":1})
+            self.assertEqual((detail["manual_only_bills"],detail["ident_only_bills"]),(1,1))
+            self.assertEqual(detail["manual_only_lines"][0]["service"],"Тестовая услуга")
+            self.assertEqual(detail["ident_only_lines"][0]["service"],"Другая услуга")
+            self.assertTrue(all("invoice" not in row and "patient" not in row
+                                for row in detail["manual_only_lines"]+detail["ident_only_lines"]))
             db.execute("UPDATE daily_uploads SET normalized_json=? WHERE data_date=?",
                        ("{}",D))
             self.assertEqual(projection._manual_line_control(db,D,automatic,known)[0],
