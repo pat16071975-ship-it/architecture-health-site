@@ -120,6 +120,53 @@ def snapshot_rows(c,sid,snapshot,day):
         (sid,snapshot,day))]
 
 
+def _control_cents(value):
+    """Strict cent-comparison of independently normalized report values."""
+    v2.need(value is not None and type(value) is not bool, "MANUAL_CONTROL_INVALID")
+    n=Decimal(str(value))
+    v2.need(n.is_finite(), "MANUAL_CONTROL_INVALID")
+    cents=n*100
+    v2.need(cents==cents.to_integral_value(), "MANUAL_CONTROL_PRECISION")
+    return int(cents)
+
+
+def _doctor_control(value):
+    v2.need(type(value) is dict and value.get("complete") is True,
+            "MANUAL_DOCTOR_CONTROL_INCOMPLETE")
+    out={}
+    for direction in ("dentists", "clinicDocs"):
+        rows=value.get(direction)
+        v2.need(type(rows) is dict, "MANUAL_DOCTOR_CONTROL_INCOMPLETE")
+        out[direction]={str(name):_control_cents(amount) for name,amount in rows.items()}
+    return out
+
+
+def _manual_control(manual_doctor, manual_lab, automatic_doctor, automatic_lab):
+    """Compare only matching dates/metrics, not invoice PKs or cash vs services.
+
+    No historical manual counterpart -> auto may be used, but comparison status
+    must explicitly say so. A present but invalid/different manual control
+    must never be silently replaced by the automatic read-view.
+    """
+    if manual_doctor is None and manual_lab is None:
+        return "no_manual_control"
+    try:
+        if manual_doctor is not None:
+            if _doctor_control(manual_doctor)!=_doctor_control(automatic_doctor):
+                return "manual_doctor_mismatch"
+        if manual_lab is not None:
+            v2.need(type(manual_lab) is dict and
+                    type(manual_lab.get("orders")) is int and
+                    manual_lab["orders"]>=0, "MANUAL_LAB_CONTROL_INCOMPLETE")
+            v2.need(_control_cents(manual_lab.get("services"))==
+                    _control_cents(automatic_lab.get("services")) and
+                    manual_lab["orders"]==automatic_lab.get("orders"),
+                    "MANUAL_LAB_CONTROL_MISMATCH")
+    except (v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError) as exc:
+        return getattr(exc,"code","manual_control_incomplete").lower()
+    return "matched"
+
+
 def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, ignored):
     """All callers use the same source snapshot. No writes in either real DB."""
     policy=policy_value(policy)
@@ -179,13 +226,21 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
                         and laboratory[0]["orders"] is not None,"REPORT_PROJECTION")
                 comparison["automatic_doctors"]=doctors[0]
                 comparison["automatic_laboratory"]=laboratory[0]
-                comparison["status"]="complete"
+                control=_manual_control(manual_doctors.get(d),manual_lab.get(d),doctors[0],laboratory[0])
+                comparison["manual_control"]=control
+                comparison["status"]="complete" if control in ("matched","no_manual_control") else "different"
                 if d>=policy["activate_from"]:
-                    new_doctors.extend(doctors)
-                    new_lab.extend(laboratory)
-                    comparison["used_in_report"]=True
-                    metadata["automatic_days"].append({"date":d,"observed_at":observed,
-                        "latest_coverage":latest})
+                    if control not in ("matched","no_manual_control"):
+                        # The accepted source remains immutable, but the prior
+                        # manual read-view wins until the divergence is resolved.
+                        comparison["reason"]="MANUAL_CONTROL_MISMATCH"
+                        metadata["blocked_days"].append(d)
+                    else:
+                        new_doctors.extend(doctors)
+                        new_lab.extend(laboratory)
+                        comparison["used_in_report"]=True
+                        metadata["automatic_days"].append({"date":d,"observed_at":observed,
+                            "latest_coverage":latest,"control":control})
             except v2.Rejected as exc:
                 # An unmapped/new provider blocks only this day's aggregate,
                 # never the raw IDENT snapshot or unrelated days.
