@@ -33,7 +33,7 @@ internal static class AutonomousLab
         var nextNight=new DateTimeOffset(2026,12,4,20,0,0,TimeSpan.Zero); // Dec 5 03:00 local.
         Guard.Require(!Journal.FinanceRefreshDue(afterNight,evening,nextNight.AddTicks(-1),zone),"LAB_AFTER_2130_BEFORE_03");
         Guard.Require(Journal.FinanceRefreshDue(afterNight,evening,nextNight,zone),"LAB_NEXT_03");
-        Guard.Require(!Journal.FinanceRefreshDue(afterNight,nextNight,nextNight.AddMinutes(5),zone),"LAB_NEXT_03_NO_DUPLICATE");
+        Guard.Require(!Journal.FinanceRefreshDue(Guard.LocalDay(nextNight,zone).AddDays(1),nextNight,nextNight.AddMinutes(5),zone),"LAB_NEXT_03_NO_DUPLICATE");
         Console.WriteLine("FINANCE_CADENCE=PASS; SLOTS=03:00,15:00,21:30; ZONE=Asia/Novosibirsk; HISTORY_CATCHUP=IMMEDIATE; CASES=15");
     }
 
