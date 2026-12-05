@@ -79,12 +79,19 @@ def bill_signatures(payload, known):
     """
     day=payload["data_date"]
     bills=defaultdict(list)
+    # Legacy XLSX often varies whitespace/case between saved doctor text and
+    # registry spellings. Only a *unique* normalized registered alias is usable.
+    normalized=defaultdict(set)
+    for source,targets in known.items():
+        normalized[doctor_service_totals._name(source)].update(targets)
     for layer in ("items","retail_items"):
         rows=payload.get(layer,[])
         v2.need(isinstance(rows,list),"REFERENCE_ROWS")
         for r in rows:
             v2.need(r.get("date")==day and r.get("invoice") not in (None,""),"REFERENCE_BILL")
             staff=known.get(r.get("staff"),set())
+            if not staff:
+                staff=normalized.get(doctor_service_totals._name(r.get("staff")),set())
             v2.need(len(staff)==1,"REFERENCE_PROVIDER")
             direction,display=next(iter(staff))
             bills[str(r["invoice"])].append((direction,display,norm_group(r["group"]),
@@ -273,13 +280,17 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
                 comparison["automatic_doctors"]=doctors[0]
                 comparison["automatic_laboratory"]=laboratory[0]
                 control=_manual_control(manual_doctors.get(d),manual_lab.get(d),doctors[0],laboratory[0])
-                line_control="no_manual_control"
-                if manual_doctors.get(d) is not None or manual_lab.get(d) is not None:
-                    line_control,detail=_manual_line_control(conn,d,payload,known)
-                    if detail is not None:
-                        comparison["line_discrepancies"]=detail
+                # Inspect the raw manual source for every date, including days
+                # where an invalid manual file produced no normalized summary.
+                line_control,detail=_manual_line_control(conn,d,payload,known)
+                if detail is not None:
+                    comparison["line_discrepancies"]=detail
                 comparison["manual_line_control"]=line_control
-                if control in ("matched","no_manual_control") and line_control not in ("matched","no_manual_control"):
+                if line_control!="no_manual_control" and (
+                    manual_doctors.get(d) is None or manual_lab.get(d) is None
+                ):
+                    control="manual_control_incomplete"
+                elif control in ("matched","no_manual_control") and line_control not in ("matched","no_manual_control"):
                     control=line_control
                 comparison["manual_control"]=control
                 comparison["status"]="complete" if control in ("matched","no_manual_control") else "different"
