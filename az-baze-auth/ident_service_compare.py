@@ -14,7 +14,7 @@ import sqlite3
 import ident_az_v2 as v2
 
 ZONE = ZoneInfo("Asia/Novosibirsk")
-SLOTS = (3, 15)
+SLOTS = (time(3,0), time(15,0), time(21,30))
 GRACE_MINUTES = 45
 MAX_DETAILS = 100
 
@@ -275,13 +275,17 @@ def service_health(now=None, store=None):
         now = now.replace(tzinfo=ZONE)
     now = now.astimezone(ZONE)
     slot_day = now.date()
-    hour = SLOTS[1] if now.hour >= SLOTS[1] else SLOTS[0]
-    if now.hour < SLOTS[0]:
+    clock = time(now.hour,now.minute,now.second,now.microsecond)
+    reached = [t for t in SLOTS if t <= clock]
+    if reached:
+        slot_time = reached[-1]
+    else:
         slot_day -= timedelta(days=1)
-        hour = SLOTS[1]
-    slot = datetime.combine(slot_day, time(hour, 0), tzinfo=ZONE)
+        slot_time = SLOTS[-1]
+    slot = datetime.combine(slot_day, slot_time, tzinfo=ZONE)
     due = slot + timedelta(minutes=GRACE_MINUTES)
-    require_day = (slot_day if hour == 15 else slot_day - timedelta(days=1)).isoformat()
+    require_day = (slot_day - timedelta(days=1) if slot_time==SLOTS[0]
+                   else slot_day).isoformat()
     result = {"state": "attention", "label": "ТРЕБУЕТ ВНИМАНИЯ",
               "dataset": "service_lines_v1",
               "slot": slot.isoformat(), "expected_date": require_day,
@@ -298,7 +302,7 @@ def service_health(now=None, store=None):
             return result
         with store.connect() as c:
             row = c.execute(
-                "SELECT coverage,applied_at,observed_at,start,end,snapshot_id "
+                "SELECT coverage,applied_at,observed_at,start,end,snapshot_id,accepted_at "
                 "FROM snapshots WHERE stream_id=? ORDER BY last_seq DESC LIMIT 1",
                 (sid,)
             ).fetchone()
@@ -316,7 +320,10 @@ def service_health(now=None, store=None):
                 result["reason"] = "От IDENT ещё не поступали данные об услугах."
             elif row[0] != v2.FULL or row[1] is None:
                 result["reason"] = "Последняя выгрузка услуг IDENT неполная."
-            elif accepted and accepted >= slot and row[3] <= require_day < row[4]:
+            elif (_utc_datetime(row[2]) and _utc_datetime(row[2]) >= slot
+                  and _utc_datetime(row[6]) and _utc_datetime(row[6]) >= slot
+                  and accepted and accepted >= slot
+                  and row[3] <= require_day < row[4]):
                 result["state"] = "ok"
                 result["label"] = "Данные IDENT получены"
                 result["reason"] = None
