@@ -5,7 +5,13 @@
   'use strict';
   const OLD='Назыров Уктам Алиевич';
   const CORRECT='Назыров Уктамжон Жумавоевич';
-  let verified=new Map(), serviceDays=new Map(), comparisons=new Map(), visitDays=new Map();
+  let verified=new Map(), serviceDays=new Map(), comparisons=new Map(), visitDays=new Map(), cashDays=new Map();
+  const cashFields=['cashTotal','cashOOO','cashIP'];
+  function moneyCents(v){
+    if(v===null||v===undefined||v===''||typeof v==='boolean')return null;
+    const n=Number(v), cents=Math.round(n*100);
+    return Number.isFinite(n)&&n>=0&&Number.isSafeInteger(cents)&&Math.abs(n*100-cents)<0.0001?cents:null;
+  }
   const visitFields=['primary','repeat','dentPrimary','dentRepeat','clinicPrimary','clinicRepeat'];
   const visitRates={ppDay:'primary',dentPPDay:'dentPrimary',clinicPPDay:'clinicPrimary'};
   const visitConversions={totalConv:['primary','totalLeads'],convDent:['dentPrimary','leadsDent'],convClinic:['clinicPrimary','leadsClinic']};
@@ -22,7 +28,19 @@
       new Date(value+'T12:00:00Z').toISOString().slice(0,10)===value;
   }
   function configure(days,integration){
-    verified=new Map();serviceDays=new Map();comparisons=new Map();visitDays=new Map();
+    verified=new Map();serviceDays=new Map();comparisons=new Map();visitDays=new Map();cashDays=new Map();
+    if(Array.isArray(integration?.cash_core_days)){
+      const seen=new Set(),dupes=new Set();
+      for(const row of integration.cash_core_days){
+        if(!validDate(row?.date))continue;
+        if(seen.has(row.date)){dupes.add(row.date);continue;}
+        seen.add(row.date);
+        const cents=cashFields.map(k=>moneyCents(row[k]));
+        if(cents.some(n=>n===null)||cents[1]+cents[2]!==cents[0])continue;
+        cashDays.set(row.date,Object.freeze({date:row.date,...Object.fromEntries(cashFields.map((k,i)=>[k,cents[i]/100]))}));
+      }
+      for(const d of dupes)cashDays.delete(d);
+    }
     if(Array.isArray(integration?.completed_visit_days)){
       const seen=new Set(),dupes=new Set();
       for(const row of integration.completed_visit_days){
@@ -100,10 +118,55 @@
     }
     return used?{values,dates,aligned}:null;
   }
+  function cash(date){return cashDays.get(date)||null}
+  function latestCash(month){
+    const date=[...cashDays.keys()].filter(d=>d.slice(0,7)===month).sort().pop();
+    return date?cash(date):null;
+  }
+  function cashMetric(date,key,record=null){
+    const row=cash(date);
+    if(!row)return undefined;
+    if(key==='factTotal')return row.cashTotal;
+    if(cashFields.includes(key))return row[key];
+    if(key==='execution'){
+      const plan=record?.date===date?moneyCents(record.plan):null;
+      return plan>0?row.cashTotal/(plan/100):null;
+    }
+    return undefined;
+  }
+  function periodCash(rows,from,to){
+    const selected=new Map((rows||[]).filter(r=>validDate(r?.date)&&r.date>=from&&r.date<=to).map(r=>[r.date.slice(0,7),r]));
+    const months=new Set(selected.keys());
+    for(const d of cashDays.keys())if(d>=from&&d<=to)months.add(d.slice(0,7));
+    const sums=Object.fromEntries(cashFields.map(k=>[k,0])),dates=[];
+    let used=false,aligned=true;
+    for(const month of [...months].sort()){
+      const manual=selected.get(month),automatic=latestCash(month);
+      const auto=automatic&&automatic.date>=from&&automatic.date<=to&&(!manual||automatic.date>=manual.date);
+      const source=auto?automatic:manual;
+      if(!source)continue;
+      if(auto){used=true;if(!manual||manual.date!==source.date)aligned=false}
+      dates.push(source.date);
+      for(const key of cashFields){
+        let n=moneyCents(source[key]);
+        if(!auto&&key==='cashTotal'&&n===null){
+          const med=moneyCents(source.factMedicine),lab=moneyCents(source.factLab);
+          if(med!==null&&lab!==null)n=med+lab;
+        }
+        const total=sums[key]===null||n===null?null:sums[key]+n;
+        sums[key]=Number.isSafeInteger(total)?total:null;
+      }
+    }
+    if(!used)return null;
+    const values=Object.fromEntries(cashFields.map(k=>[k,sums[k]===null?null:sums[k]/100]));
+    values.factTotal=values.cashTotal;
+    return {values,dates,aligned};
+  }
   function latestDate(store){
     const dates=Object.keys(store||{}).filter(validDate);
     for(const date of verified.keys())if(day(date))dates.push(date);
     for(const date of visitDays.keys())dates.push(date);
+    for(const date of cashDays.keys())dates.push(date);
     for(const [date,row] of comparisons)if(row?.status==='different'||row?.reason)dates.push(date);
     return dates.sort().pop()||null;
   }
@@ -146,12 +209,14 @@
   }
   function dateStatus(date,manual){
     const status=serviceDateStatus(date,manual);
-    if(!visit(date))return status;
+    if(!visit(date)&&!cash(date))return status;
     const prefix=status||(manual?'Ручная запись сохранена.':'Ручная запись отсутствует.');
-    return prefix+' IDENT: завершённые приёмы по '+date.split('-').reverse().join('.')+
-      ' (с начала месяца).';
+    const asOf=date.split('-').reverse().join('.');
+    return prefix+(visit(date)?' IDENT: завершённые приёмы по '+asOf+' (с начала месяца).':'')+
+      (cash(date)?' IDENT: кассовый Факт и ООО/ИП по '+asOf+
+      ' (с начала месяца). Счета и зачтённые оплаты отдельно.':'');
   }
-  const api={configure,day,visit,latestVisit,visitMetric,periodVisits,latestDate,displayName,stableName,dateStatus};
+  const api={configure,day,visit,latestVisit,visitMetric,periodVisits,cash,latestCash,cashMetric,periodCash,latestDate,displayName,stableName,dateStatus};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   if(typeof window!=='undefined')window.azManagementIdentDaily=api;
 })();

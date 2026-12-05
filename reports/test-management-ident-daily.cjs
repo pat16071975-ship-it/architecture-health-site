@@ -90,6 +90,32 @@ test('visit-only date is an independent MTD view, without creating cash records'
   assert.equal(view.visit(b.date),null);
 });
 
+test('cash-only date supplies the existing receipt core and never paid services',()=>{
+  const a={date:'2026-12-04',cashTotal:553990,cashOOO:186640,cashIP:367350};
+  const b={date:'2026-12-05',cashTotal:554990,cashOOO:187640,cashIP:367350};
+  const store={'2026-12-03':{date:'2026-12-03',cashTotal:900,cashOOO:400,cashIP:500,paidServicesTotal:777}};
+  const before=JSON.stringify(store);
+  view.configure([],{cash_core_days:[a,b]});
+  assert.equal(view.latestDate(store),b.date);
+  assert.equal(view.cashMetric(a.date,'factTotal'),553990);
+  assert.equal(view.cashMetric(a.date,'cashOOO'),186640);
+  assert.equal(view.cashMetric(a.date,'paidServicesTotal'),undefined);
+  assert.equal(view.cashMetric(a.date,'billedTotal'),undefined);
+  assert.equal(view.cashMetric(a.date,'execution'),null);
+  assert.equal(view.cashMetric(a.date,'execution',{date:a.date,plan:1107980}),0.5);
+  assert.match(view.dateStatus(a.date,false),/кассовый Факт и ООО\/ИП/);
+  const p=view.periodCash(Object.values(store),'2026-12-01','2026-12-31');
+  assert.equal(p.values.factTotal,554990);
+  assert.equal(p.aligned,false);
+  assert.deepEqual(p.dates,[b.date]);
+  assert.equal(JSON.stringify(store),before);
+  view.configure([],{cash_core_days:[a,a,b,{date:'2026-12-06',cashTotal:1,cashOOO:2,cashIP:3}]});
+  assert.equal(view.cash(a.date),null);
+  assert.equal(view.cash('2026-12-06'),null);
+  view.configure([],null);
+  assert.equal(view.cash(b.date),null);
+});
+
 test('original paid fields and columns survive; no additional money widgets',()=>{
   const index=fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
   const menu=fs.readFileSync(path.join(__dirname,'menu.html'),'utf8');

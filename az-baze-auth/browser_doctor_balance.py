@@ -361,6 +361,31 @@ with sync_playwright() as pw:
         assert metric_cell('#periodCompareBody','Факт',1).inner_text()=='—'
         assert page.evaluate('JSON.stringify(SERVER_STORE)===window.visitTestBefore')
         print(f'IDENT_VISITS_WITHOUT_MANUAL_{width}=PASS; SINGLE=PASS; COMPARE=PASS; YEAR=PASS; NO_FINANCIAL_RECORD=PASS')
+        # Same existing rows, independent fiscal receipt view, no service
+        # payment, invoice due, provider allocation or financial record invented.
+        page.evaluate("""() => {
+          azManagementIdentDaily.configure([], {cash_core_days:[
+            {date:'2025-12-02',cashTotal:553990,cashOOO:186640,cashIP:367350}
+          ]});
+        }""")
+        page.select_option('#mode','date')
+        page.locator('#reportDate').fill('2025-12-02')
+        page.locator('#reportDate').dispatch_event('change')
+        page.select_option('#dateViewMode','single')
+        assert page.locator('#generalGrid [data-key="cashTotal"]').input_value().split()==['553','990','₽']
+        assert page.locator('#generalGrid [data-key="cashOOO"]').input_value().split()==['186','640','₽']
+        assert page.locator('#generalGrid [data-key="cashIP"]').input_value().split()==['367','350','₽']
+        assert page.locator('#generalGrid [data-key="billedTotal"]').input_value()=='—'
+        page.select_option('#dateViewMode','compare')
+        page.select_option('#compareRange','ytd')
+        assert metric_cell('#dateCompareBody','Факт',12).inner_text().split()==['553','990','₽']
+        assert metric_cell('#dateCompareBody','Выставлено счетов',12).inner_text()=='—'
+        page.select_option('#year','2025')
+        page.select_option('#mode','year')
+        assert metric_cell('#periodCompareBody','Факт',1).inner_text().split()==['553','990','₽']
+        assert metric_cell('#periodCompareBody','Выставлено счетов',1).inner_text()=='—'
+        assert page.evaluate('JSON.stringify(SERVER_STORE)===window.visitTestBefore')
+        print(f'IDENT_CASH_CORE_WITHOUT_MANUAL_{width}=PASS; SINGLE=PASS; COMPARE=PASS; YEAR=PASS; NO_FINANCIAL_RECORD=PASS')
         assert not errors, errors
         assert not writes, writes
         page.close()
