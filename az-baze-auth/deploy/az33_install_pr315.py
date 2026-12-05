@@ -194,8 +194,19 @@ def main():
                         owner,group,mode=meta.st_uid,meta.st_gid,stat.S_IMODE(meta.st_mode)
                     else:
                         need(not os.path.lexists(target),'TARGET_APPEARED_'+target.name)
-                        par=target.parent.stat()
-                        owner,group,mode=par.st_uid,par.st_gid,(0o644 if target.suffix=='.js' else 0o640)
+                        if target.suffix=='.py':
+                            # The new module is imported by the same Gunicorn
+                            # workers as services_upload.py. Match its proven
+                            # effective owner/group/mode; 0640 root:root would
+                            # cause PermissionError and worker boot failure.
+                            reference=current['az-baze-auth/services_upload.py'][1]
+                            need(reference is not None,'PYTHON_ACCESS_BASELINE')
+                            owner,group,mode=(reference.st_uid,reference.st_gid,
+                                              stat.S_IMODE(reference.st_mode))
+                            need(mode & 0o444,'PYTHON_ACCESS_MODE')
+                        else:
+                            par=target.parent.stat()
+                            owner,group,mode=par.st_uid,par.st_gid,0o644
                     atomic(target,src[p],owner,group,mode)
                     touched.append((p,target))
                     need(gitblob(regular(target)[0])==new,'INSTALL_READBACK_'+target.name)
