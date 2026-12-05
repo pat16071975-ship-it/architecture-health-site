@@ -367,6 +367,113 @@ def _cash_fact_candidate(rows, registers):
     return cash_payments.cash_core_payload(core), count, unresolved
 
 
+CASH_CORE_FIELDS=("cashOOO","cashIP","cashTotal")
+
+
+def _cash_core_cents(payload):
+    v2.need(isinstance(payload,dict),"CASH_CORE_INVALID")
+    result={field:_control_cents(payload[field]) for field in CASH_CORE_FIELDS}
+    v2.need(all(0<=n<=9007199254740991 for n in result.values())
+            and result["cashOOO"]+result["cashIP"]==result["cashTotal"],"CASH_CORE_SPLIT")
+    return result
+
+
+def _cash_register_ids(c,store):
+    sid=registered_stream(store,"cash_registers_v1")
+    if sid is None:
+        return set()
+    head=c.execute("SELECT snapshot_id FROM dictionary_heads WHERE stream_id=?",(sid,)).fetchone()
+    if head is None:
+        return set()
+    return {r[0] for r in c.execute(
+        "SELECT external_id FROM snapshot_rows WHERE stream_id=? AND snapshot_id=?",(sid,head[0]))}
+
+
+def merge_cash_core(conn,c,store,policy,records):
+    """Authoritative positive receipt totals ONLY, not all 'Счета и оплаты'.
+
+    Never infer invoice dues, paid services, payer identity matches or provider
+    allocation from these movements. An independent monthly read view leaves
+    the existing financial snapshot and raw manual data untouched.
+    """
+    sid=registered_stream(store,"cash_operations_v1")
+    if sid is None:
+        return {},[]
+    eligible={r[0] for r in c.execute(
+        "SELECT day FROM day_heads WHERE stream_id=? AND invalidated=0 "
+        "AND full_snapshot_id=latest_snapshot_id",(sid,))}
+    fulls={day:rows for day,coverage,_,applied,rows in
+           v2.finished_fact_days(c,sid,policy["activate_from"])
+           if coverage==v2.FULL and applied is not None and day in eligible}
+    if not fulls:
+        return {},[]
+    registers=_cash_register_ids(c,store)
+    updates={}
+    diagnostics=[]
+    for month in sorted({day[:7] for day in fulls}):
+        manual={}
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='cash_receipts_daily'").fetchone():
+            for day,raw in conn.execute(
+                "SELECT data_date,payload_json FROM cash_receipts_daily WHERE substr(data_date,1,7)=?",(month,)):
+                try:
+                    manual[day]=_cash_core_cents(json.loads(raw))
+                except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
+                    manual[day]=None
+        auto={}
+        for day,rows in sorted(fulls.items()):
+            if day[:7]!=month:
+                continue
+            try:
+                payload,_,unresolved=_cash_fact_candidate(rows,registers)
+                v2.need(not unresolved,"CASH_RECEIPTS_UNRESOLVED")
+                candidate=_cash_core_cents(payload)
+                control=("no_manual_control" if day not in manual else
+                         "matched" if manual[day]==candidate else "different")
+            except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
+                candidate=None
+                control="comparison_impossible"
+            use=control in ("no_manual_control","matched")
+            if use:
+                auto[day]=candidate
+            diagnostics.append({"date":day,"control":control,"used_in_report":False})
+        if not auto:
+            continue
+        days={day:value for day,value in manual.items() if value is not None}
+        days.update(auto)
+        targets=sorted(set(auto)|{day for day in records if day.startswith(month+"-")})
+        total=dict.fromkeys(CASH_CORE_FIELDS,0)
+        used=set()
+        cursor=date.fromisoformat(month+"-01")
+        end=date.fromisoformat(targets[-1])
+        while cursor<=end:
+            day=cursor.isoformat()
+            if day not in days:
+                break
+            for field in CASH_CORE_FIELDS:
+                total[field]+=days[day][field]
+            if day in auto:
+                used.add(day)
+            if day in targets and used:
+                # A stored MTD cash value is a second independent control.
+                # A mismatch never replaces the existing displayed cash.
+                record=records.get(day,{})
+                try:
+                    matches=all(record.get(field) in (None,"") or
+                                _control_cents(record[field])==total[field]
+                                for field in CASH_CORE_FIELDS)
+                    v2.need(matches and all(n<=9007199254740991 for n in total.values()),
+                            "CASH_MTD_MISMATCH")
+                    updates[day]={"date":day,**{field:total[field]/100 for field in CASH_CORE_FIELDS}}
+                    for proof in diagnostics:
+                        if proof["date"] in used:
+                            proof["used_in_report"]=True
+                except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
+                    pass
+            cursor+=timedelta(days=1)
+    return updates,diagnostics
+
+
 def _visit_fact_candidate(rows, day):
     """Preserve completed facts even when the sender cannot classify visits."""
     categories = {"primary": completed_visit_totals.PRIMARY,
@@ -634,6 +741,21 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
             metadata["report_fact_controls"] = report_fact_controls(
                 conn, c, store, proof["comparison_from"])
             if records is not None:
+                try:
+                    cash, cash_control = merge_cash_core(conn,c,store,v2.private_config(path),records)
+                    metadata["cash_core_days"]=[cash[day] for day in sorted(cash)]
+                    metadata["cash_core_control"]=cash_control
+                    by_day={entry["date"]:entry for entry in cash_control}
+                    for entry in metadata["report_fact_controls"]["cash"]:
+                        proof_entry=by_day.get(entry["date"])
+                        if proof_entry is not None:
+                            entry["used_in_report"]=proof_entry["used_in_report"]
+                            entry["control"]=proof_entry["control"]
+                            # Only the three cash core fields have been replaced.
+                            entry["reason"]="CASH_CORE_ONLY" if proof_entry["used_in_report"] else "CASH_CORE_NOT_REPLACED"
+                except (sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+                    metadata["cash_core_days"]=[]
+                    metadata["cash_core_reason"]="CASH_PROJECTION_UNAVAILABLE"
                 try:
                     updates, visit_control = merge_completed_visits(
                         conn,c,store,v2.private_config(path),records,mappings,ignored)

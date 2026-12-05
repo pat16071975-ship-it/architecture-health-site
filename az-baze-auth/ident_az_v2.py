@@ -36,7 +36,9 @@ DATASET_HASHES = {
 # revision is additional; do not change DATASET_HASHES or the store binding.
 SERVICE_QUERY_R2 = "320a56f29b917ab60b491a4c1cead6e0c77ff245c128157f7b24fce00d228ef0"
 VISIT_QUERY_R2 = "f550c26bb269d12e91701d234134c2efcffb8388c3ef5c036f2eb8ce3028182a"
-QUERY_REVISIONS = {"service_lines_v1": SERVICE_QUERY_R2, "completed_visits_v1": VISIT_QUERY_R2}
+CASH_QUERY_R2 = "f4dadb3bcf57e2a6f99906767373c67bff6a40b1ee7852d39ad6b33cc08f38e4"
+QUERY_REVISIONS = {"service_lines_v1": SERVICE_QUERY_R2, "completed_visits_v1": VISIT_QUERY_R2,
+                   "cash_operations_v1": CASH_QUERY_R2}
 DATA = {
     "providers_v1": "display_name active specialty department_ids source_role",
     "departments_v1": "name parent_id branch_id active",
@@ -460,7 +462,8 @@ def validate(raw, reg, sid, now):
     code(p["coverage"],FULL,"partial_window","unavailable")
     coverage=p["coverage"]
     visit_kinds_r2 = ds=="completed_visits_v1" and p["query_sha256"]==VISIT_QUERY_R2
-    need(ds not in PARTIAL_ONLY or coverage!=FULL or visit_kinds_r2,"UNPROVEN_FULL_REPORT")
+    cash_core_r2 = ds=="cash_operations_v1" and p["query_sha256"]==CASH_QUERY_R2
+    need(ds not in PARTIAL_ONLY or coverage!=FULL or visit_kinds_r2 or cash_core_r2,"UNPROVEN_FULL_REPORT")
     need(p["currency"]==("RUB" if ds in MONEY else None),"CURRENCY")
     schema=fields(p["schema"],("version","money_scale","qty_scale"))
     need(canonical(schema)==canonical({"version":1,"money_scale":10 if ds in MONEY else None,
@@ -474,6 +477,8 @@ def validate(raw, reg, sid, now):
         need(1<=(end-start).days<=31 and end<=local+timedelta(days=1),"FACT_WINDOW")
         if visit_kinds_r2 and coverage==FULL:
             need(end<=local,"VISIT_CLOSED_WINDOW")
+        if cash_core_r2 and coverage==FULL:
+            need(end<=local,"CASH_CLOSED_WINDOW")
     count=uint(p["part_count"],1,2**31-1);idx=uint(p["part_index"],1,count)
     c=fields(p["control"],CONTROL)
     need(type(p["rows"]) is list and uint(c["row_count"])==len(p["rows"]),"ROW_COUNT")
@@ -489,6 +494,14 @@ def validate(raw, reg, sid, now):
         need(key not in seen and unknown<=unavailable,"ROW_CONTROL")
         seen.add(key)
         parsed.append((key,d,canonical(r)))
+        if cash_core_r2 and coverage==FULL:
+            data=r["data"]
+            if money(data["amount"],10)>0:
+                need(data["operation_kind"]=="receipt" and data["status"]=="posted"
+                     and all(data[k] is not None for k in ("kkm_id","kkm_number","occurred_at")),
+                     "FULL_CASH_CORE")
+                happened=datetime.fromisoformat(data["occurred_at"][:19]).replace(tzinfo=timezone.utc)
+                need(happened.astimezone(reg.zone).date().isoformat()==d,"CASH_LOCAL_DATE")
         if ds=="service_lines_v1" and coverage==FULL:
             data=r["data"]
             # The exact sender marks unsupported corrections partial. A full

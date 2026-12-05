@@ -587,6 +587,71 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(projection._cash_fact_candidate(invalid,{"kkm:1","kkm:2"})[2],1)
         self.assertEqual(projection._cash_fact_candidate(receipts,set())[2],29)
 
+    def test_cash_r2_closed_core_projection_without_manual_record(self):
+        import cash_payments
+        day="2026-12-01"
+        end="2026-12-02"
+        regs=[]
+        for i in (1,2):
+            r=sample("cash_registers_v1")
+            r["external_id"]="kkm:"+str(i)
+            r["data"]["registration_number"]="test-reg-"+str(i)
+            regs.append(r)
+        self.send(self.parts("cash_registers_v1",[regs])[0])
+        receipts=[]
+        for i,serial,amounts in ((1,cash_payments.OOO_KKM,[1000]*20+[166640]),
+                                 (2,cash_payments.IP_KKM,[1000]*7+[360350])):
+            for amount in amounts:
+                r=sample("cash_operations_v1")
+                r["external_id"]="pi:"+str(len(receipts)+1)
+                r["data"].update(operation_date=day,occurred_at=day+"T03:00:00.0000000Z",
+                    kkm_id="kkm:"+str(i),kkm_number=serial,amount=v2.fmt(amount*10**10,10))
+                receipts.append(r)
+        old=self.parts("cash_operations_v1",[receipts],start=day,end=end)[0]
+        self.send(old)
+        full=self.parts("cash_operations_v1",[receipts],seq=2,coverage=v2.FULL,start=day,end=end)[0]
+        self.rejected(full,"UNPROVEN_FULL_REPORT")
+        full["query_sha256"]=v2.CASH_QUERY_R2
+        self.send(full)
+        self.assertEqual(self.send(old)["status"],"already_accepted")
+        downgrade=self.parts("cash_operations_v1",[receipts],seq=3,start=day,end=end)[0]
+        self.rejected(downgrade,"QUERY_REVISION_DOWNGRADE")
+        expected={"date":day,"cashOOO":186640.0,"cashIP":367350.0,"cashTotal":553990.0}
+        policy={"activate_from":day}
+        with sqlite3.connect(":memory:") as manual:
+            manual.execute("CREATE TABLE cash_receipts_daily(data_date TEXT,payload_json TEXT)")
+            records={}
+            before=list(manual.iterdump())
+            with self.store.connect() as c:
+                out,proof=projection.merge_cash_core(manual,c,self.store,policy,records)
+            self.assertEqual(out,{day:expected})
+            self.assertTrue(proof[0]["used_in_report"])
+            self.assertEqual(records,{})
+            self.assertEqual(list(manual.iterdump()),before)
+            # MTD mismatch must not silently overwrite an existing report.
+            with self.store.connect() as c:
+                out,_=projection.merge_cash_core(manual,c,self.store,policy,{day:{"cashTotal":1}})
+            self.assertEqual(out,{})
+            manual.execute("INSERT INTO cash_receipts_daily VALUES(?,?)",(day,json.dumps(expected)))
+            with self.store.connect() as c:
+                out,proof=projection.merge_cash_core(manual,c,self.store,policy,{day:dict(expected,paidServicesTotal=777)})
+            self.assertEqual(out,{day:expected})
+            self.assertEqual(proof[0]["control"],"matched")
+            manual.execute("UPDATE cash_receipts_daily SET payload_json=?",(json.dumps(dict(expected,cashOOO=186641,cashTotal=553991)),))
+            with self.store.connect() as c:
+                out,proof=projection.merge_cash_core(manual,c,self.store,policy,{})
+            self.assertEqual(out,{})
+            self.assertEqual(proof[0]["control"],"different")
+        broken=copy.deepcopy(receipts[0])
+        broken["data"].update(kkm_id=None,kkm_number=None,operation_kind="unknown",status="unknown")
+        broken["unavailable_fields"]+=["kkm_id","kkm_number","operation_kind","status"]
+        invalid=self.parts("cash_operations_v1",[[broken]],seq=3,coverage=v2.FULL,start=day,end=end)[0]
+        invalid["query_sha256"]=v2.CASH_QUERY_R2
+        self.rejected(invalid,"FULL_CASH_CORE")
+        open_day=self.parts("cash_operations_v1",[[]],seq=3,coverage=v2.FULL,start="2026-12-04",end="2026-12-05")[0]
+        open_day["query_sha256"]=v2.CASH_QUERY_R2
+        self.rejected(open_day,"CASH_CLOSED_WINDOW")
+
     def test_visit_fact_control_preserves_unknown_classification(self):
         visits=[]
         for i in range(37):
