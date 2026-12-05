@@ -271,9 +271,7 @@ internal static class AzNormalize
             r.Int("ID_ReceptionCancelReasons") is null,"AZ_VISIT_NOT_COMPLETED");
         var startUtc=ToUtc(start,z);var endUtc=ToUtc(end,z);
         Guard.Require(endUtc>startUtc,"AZ_VISIT_TIME");
-        string kind=kindsR2?VisitKind(start,end,r.Date("PlanStart"),r.Date("FirstConsultation"),r.Date("FirstTreat")):"unknown";
         var missing=new List<string>();
-        if(kind=="unknown")missing.Add("visit_kind");
         string? planStart=null,planEnd=null;
         try
         {
@@ -281,6 +279,9 @@ internal static class AzNormalize
             Guard.Require(pe>ps,"AZ_PLAN_INTERVAL");planStart=Utc(ps);planEnd=Utc(pe);
         }
         catch(Blocked){missing.Add("plan_starts_at");missing.Add("plan_ends_at");}
+        string kind=kindsR2&&planStart is not null?VisitKind(start,end,r.Date("PlanStart"),
+            r.Date("FirstConsultation"),r.Date("FirstTreat")):"unknown";
+        if(kind=="unknown")missing.Add("visit_kind");
         string id=Id(r.NeedInt("ID"));
         string? branch=Id(r.Int("ID_OwnCompanies"),"branch:");
         if(branch is null)missing.Add("department_id");

@@ -281,12 +281,25 @@ internal static class AzReportSchedule
         // Other existing profiles retain their original recent window.
         bool closedVisits=dataset=="completed_visits_v1";
         DateOnly todayEnd=Guard.LocalDay(now,zone).AddDays(closedVisits?0:1);
-        if(closedVisits&&start>=todayEnd)return null;
+        if(closedVisits&&start>=todayEnd)
+        {
+            var todayAttempt=history.LastOrDefault(p=>p.From==todayEnd&&p.End==todayEnd.AddDays(1));
+            return start==todayEnd&&IndependentStreams.DueAtAzSlot(now,todayAttempt?.Observed,zone)
+                ?new(todayEnd,todayEnd.AddDays(1)):null;
+        }
         Guard.Require(start<todayEnd,"AZ_HISTORY_START");
         DateOnly recentStart=todayEnd.AddDays(-31);if(recentStart<start)recentStart=start;
         var recent=history.LastOrDefault(p=>p.From is DateOnly f&&p.End is DateOnly e&&
             e==Guard.LocalDay(p.Observed,zone).AddDays(closedVisits?0:1)&&f==(e.AddDays(-31)<start?start:e.AddDays(-31)));
         if(IndependentStreams.DueAtAzSlot(now,recent?.Observed,zone))return new(recentStart,todayEnd);
+        if(closedVisits)
+        {
+            // Keep the existing intra-day feed, but do not let its provisional
+            // coverage invalidate the separately delivered closed-day window.
+            var todayAttempt=history.LastOrDefault(p=>p.From==todayEnd&&p.End==todayEnd.AddDays(1));
+            if(IndependentStreams.DueAtAzSlot(now,todayAttempt?.Observed,zone))
+                return new(todayEnd,todayEnd.AddDays(1));
+        }
         // Initial catch-up includes incomplete attempts as attempts, not as
         // full coverage. The receiver records gaps; a partial range must not
         // block unrelated ranges or streams indefinitely.

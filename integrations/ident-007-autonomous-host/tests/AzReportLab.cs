@@ -345,6 +345,11 @@ internal static class AzReportLab
         var visitPlan=AzReportSchedule.Plan("completed_visits_v1",AzReportSchedule.PriorityStart,
             Array.Empty<AzV2Packet>(),Now,Zone);
         Check(visitPlan?.End==Guard.LocalDay(Now,Zone)&&visitPlan.From==visitPlan.End.Value.AddDays(-31),"VISIT_CLOSED_RECENT_PLAN");
+        var recentVisit=Read(visitNew,newVisitBytes[0]) with{From=visitPlan!.From,End=visitPlan.End,Observed=Now};
+        var currentVisitPlan=AzReportSchedule.Plan("completed_visits_v1",AzReportSchedule.PriorityStart,
+            new[]{recentVisit},Now,Zone);
+        Check(currentVisitPlan?.From==Guard.LocalDay(Now,Zone)&&currentVisitPlan.End==Guard.LocalDay(Now,Zone).AddDays(1),
+            "VISIT_PROVISIONAL_CURRENT_DAY_PRESERVED");
         await Transfer(revisedVisits,classified);
         Console.WriteLine("AZ_VISIT_KINDS_R2=PASS; PRIMARY=2; CONSULTED=4; REPEAT=31; LEGACY_RETRY=PASS; DOWNGRADE=REJECTED; OPEN_DAY=PARTIAL");
         string? patient=Field(s.Rows[0],"patient_key");
