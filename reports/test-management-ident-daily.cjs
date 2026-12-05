@@ -74,7 +74,11 @@ test('accrual surface never replaces cash, paid or stored management data',()=>{
   const menu=fs.readFileSync(path.join(__dirname,'menu.html'),'utf8');
   const storage=fs.readFileSync(path.join(__dirname,'../az-baze-auth/report_storage.py'),'utf8');
   const period=fs.readFileSync(path.join(__dirname,'period-view.js'),'utf8');
-  assert.match(fs.readFileSync(path.join(__dirname,'management-ident-daily.js'),'utf8'),/Начислено \(IDENT\)/);
+  const identUi=fs.readFileSync(path.join(__dirname,'management-ident-daily.js'),'utf8');
+  assert.match(identUi,/Начислено врачами \(IDENT\)/);
+  assert.match(identUi,/Начислено стоматология \(IDENT\)/);
+  assert.doesNotMatch(identUi,/doctorColumn\(|data-ident-header|data-ident-cell/);
+  assert.match(index,/>Оплачено<\/th>/);
   assert.match(index,/management-ident-daily\.js/);
   assert.match(index,/managementStableName\(raw\)/);
   assert.match(index,/managementDisplayName\(name\)/);
