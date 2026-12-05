@@ -23,15 +23,17 @@ internal static class IndependentStreams
         return catchUp || !previous.HasValue || now-previous.Value>=period;
     }
 
-    // Exact clinic-local 03:00 and 15:00 wall-clock slots. Missing a slot
-    // causes one catch-up run, not a second run after every 720-minute drift.
+    // Exact clinic-local 03:00, 15:00 and 21:30 wall-clock slots.
+    // After an offline period, a missed slot is caught up once; no drift or
+    // duplicate send after its observed timestamp. CRM remains independent.
     // TimeZoneInfo originates from the existing trusted IDENT configuration.
     internal static DateTimeOffset LatestAzSlot(DateTimeOffset now, TimeZoneInfo zone)
     {
         DateTime local=TimeZoneInfo.ConvertTime(now,zone).DateTime;
         DateTime day=local.Date;
-        DateTime slot=local.Hour>=15?day.AddHours(15):
-                      local.Hour>=3?day.AddHours(3):day.AddDays(-1).AddHours(15);
+        DateTime slot=local.TimeOfDay>=new TimeSpan(21,30,0)?day.AddHours(21).AddMinutes(30):
+                      local.Hour>=15?day.AddHours(15):
+                      local.Hour>=3?day.AddHours(3):day.AddDays(-1).AddHours(21).AddMinutes(30);
         return new DateTimeOffset(slot,zone.GetUtcOffset(slot));
     }
 
