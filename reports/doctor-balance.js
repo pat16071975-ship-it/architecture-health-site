@@ -74,13 +74,22 @@
       }
       const result={paid,services,loaded};cache.set(key,result);return result;
     }
-    function sum(parts,kind,name){
+    function sum(parts,kind,name,serviceSource=false){
       if(parts===null||!parts.length)return null;
       let total=0;
       for(const part of parts){
         const values=part[kind];
         if(!values||typeof values!=='object'||Array.isArray(values))return null;
-        const value=Object.prototype.hasOwnProperty.call(values,name)?cents(values[name]):0;
+        let key=name;
+        // Only the IDENT service projection can use the confirmed staff alias.
+        // Historical payment keys stay immutable. Two aliases are ambiguous.
+        if(serviceSource && kind==='dentists' &&
+           (name==='Назыров Уктам Алиевич'||name==='Назыров Уктамжон Жумавоевич')){
+          const old='Назыров Уктам Алиевич',current='Назыров Уктамжон Жумавоевич';
+          if(Object.prototype.hasOwnProperty.call(values,old)&&Object.prototype.hasOwnProperty.call(values,current))return null;
+          key=Object.prototype.hasOwnProperty.call(values,current)?current:old;
+        }
+        const value=Object.prototype.hasOwnProperty.call(values,key)?cents(values[key]):0;
         if(value===null||!Number.isSafeInteger(value))return null;
         total+=value;
         if(!Number.isSafeInteger(total))return null;
@@ -88,7 +97,7 @@
       return total/100;
     }
     return (from,to,kind,name)=>{
-      const parts=coverage(from,to),paid=sum(parts.paid,kind,name),services=sum(parts.services,kind,name);
+      const parts=coverage(from,to),paid=sum(parts.paid,kind,name),services=sum(parts.services,kind,name,true);
       const result={paid,services,balance:paid===null||services===null?null:(Math.round(paid*100)-Math.round(services*100))/100};
       if(options.loadedPeriods){result.loadedPeriods=!!parts.loaded;result.paymentPeriods=(parts.paid||[]).map(p=>({from:p.from,to:p.to}))}
       return result;
