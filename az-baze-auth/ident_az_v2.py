@@ -634,7 +634,7 @@ class Store:
                 need(last is None or observed>=last["observed"],"OBSERVATION_REGRESSION",409)
                 if idx==1:
                     need(last is None or last["part_index"]==last["part_count"],"PENDING_SNAPSHOT",409)
-                    if last is not None and p["dataset"] == "service_lines_v1":
+                    if last is not None and p["dataset"] in QUERY_REVISIONS:
                         # Check at a new snapshot boundary, inside the same
                         # write transaction as the sequence and durable ACK.
                         # Exact old retries already returned above. Pending

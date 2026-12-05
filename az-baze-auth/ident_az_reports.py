@@ -638,6 +638,15 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
                         conn,c,store,v2.private_config(path),records,mappings,ignored)
                     records.update(updates)
                     metadata["completed_visit_control"] = visit_control
+                    by_day = {item["date"]:item for item in visit_control}
+                    for entry in metadata["report_fact_controls"]["completed_visits"]:
+                        proof_entry = by_day.get(entry["date"])
+                        if proof_entry is None:
+                            continue
+                        entry["used_in_report"] = proof_entry["used_in_report"]
+                        entry["control"] = proof_entry["control"]
+                        entry["reason"] = (None if proof_entry["used_in_report"]
+                                           else "VISIT_REPORT_NOT_REPLACED")
                 except (sqlite3.Error, v2.Rejected, ValueError, TypeError, KeyError, ArithmeticError):
                     metadata["completed_visit_control"] = []
                     metadata["completed_visit_reason"] = "VISIT_PROJECTION_UNAVAILABLE"
