@@ -301,9 +301,85 @@ internal static class AzReportLab
         Check(cash.Coverage=="partial_window"&&cash.Rows.Count==3&&Field(cash.Rows[0],"kkm_number")=="SYNTHETIC-SERIAL"&&
             Field(cash.Rows[0],"invoice_id") is null&&Field(cash.Rows[0],"provider_id") is null&&Field(cash.Rows[1],"kkm_number") is null&&
             Field(cash.Rows[2],"kkm_number") is null,"FISCAL_EXACT_NO_DUPLICATION");
+        // Recreate the agreed 29-payment reference without patient identities.
+        var cashRows=Enumerable.Range(0,29).Select(i=>{
+            string amount=i==20?"166640":i==28?"360350":"1000";
+            return Payment(100+i,1000+i,amount,amount,200+i,i<21?9:10);
+        }).ToArray();
+        AzRaw cashControl(long count,string total,string positive)=>Raw(("control_day",Local(0,0)),
+            ("payment_count",count),("net_amount",Money(total)),("positive_amount",Money(positive)));
+        AzReportData CashR2(AzRaw[] source,AzRaw[] control,DateTime asOf)=>AzNormalize.Build("cash_operations_v1",Window,
+            At.AddSeconds(-1),At,new IReadOnlyList<AzRaw>[]{source,control},keys,Zone,asOf,cashCoreR2:true);
+        var cashFull=CashR2(cashRows,new[]{cashControl(29,"553990","553990")},Local(1,14));
+        Check(cashFull.Coverage=="full_window"&&cashFull.Rows.Count==29,"CASH_CORE_REFERENCE");
+        Check(CashR2(cashRows[..28],new[]{cashControl(29,"553990","553990")},Local(1,14)).Coverage=="partial_window","CASH_CORE_MISSING_ROW");
+        Check(CashR2(cashRows,new[]{cashControl(29,"553991","553991")},Local(1,14)).Coverage=="partial_window","CASH_CORE_TOTAL_MISMATCH");
+        Check(CashR2(cashRows,new[]{cashControl(29,"553990","553990")},Local(0,14)).Coverage=="partial_window","CASH_CORE_OPEN_DAY");
+        Check(CashR2(new[]{Payment(1,201,"200","199",31)},new[]{cashControl(1,"200","200")},Local(1,14)).Coverage=="partial_window","CASH_CORE_UNPROVEN_CHECK");
+        var cashOld=Bind("cash_operations_v1");
+        var cashNew=cashOld with{RevisionQueryHash=AzV2Binding.CashCoreR2Query};
+        Check(Guard.Hash(Encoding.UTF8.GetBytes(AzReportQueries.ReadActive(cashNew)))==cashNew.ActiveQueryHash,"CASH_R2_HASH");
+        var oldCashBytes=AzReportWire.Pack(cashOld,cash,1,Now);
+        var cashFiles=new Files();var cashBox=Open(cashOld,cashFiles,Now);
+        cashBox.Append(oldCashBytes,Now);cashBox=Open(cashNew,cashFiles,Now);
+        Check(cashBox.PendingBytes(Now).SequenceEqual(oldCashBytes[0]),"CASH_LEGACY_PENDING");
+        cashBox.Ack(Ack(cashOld,oldCashBytes[0]),Now);
+        var newCashBytes=AzReportWire.Pack(cashNew,cashFull,2,Now);
+        cashBox.Append(newCashBytes,Now);cashBox.Ack(Ack(cashNew,newCashBytes[0]),Now);
+        Reject(()=>cashBox.Append(AzReportWire.Pack(cashOld,cash,3,Now),Now),"CASH_R2_DOWNGRADE");
+        await Transfer(cashNew,cashFull);
+        Console.WriteLine("AZ_CASH_CORE_R2=PASS; RECEIPTS=29; TOTAL=553990; LEGACY_RETRY=PASS; MISSING_ROW=PARTIAL; UNKNOWN_CHECK=PARTIAL; PAID_ALLOCATIONS=UNCHANGED");
         var visits=Build("completed_visits_v1",keys,new[]{Visit(401,201)});
         Check(visits.Coverage=="partial_window"&&visits.Rows.Count==1&&Field(visits.Rows[0],"visit_kind")=="unknown"&&
             Field(visits.Rows[0],"actual_seconds")=="1800.3330000","VISIT_DURATION");
+        // Synthetic reconstruction of the previously verified 2+4+31 reference.
+        AzRaw VisitR2(int i)
+        {
+            var start=Local().AddMilliseconds(123);
+            var end=Local(0,10,30).AddMilliseconds(456);
+            return Raw(("ID",500+i),("ID_Patients",201+i),("ID_Staffs",71),("ID_OwnCompanies",1),
+                ("PlanStart",Local(0,9)),("PlanEnd",Local(0,11)),("PatientAppeared",Local(0,9,55)),
+                ("ReceptionStarted",start),("ReceptionEnded",end),("ReceptionCanceled",null),
+                ("ID_ReceptionCancelReasons",null),("DateTimeChanged",Local(0,11)),("RowVersion",null),
+                ("FirstConsultation",i<2?start:start.AddDays(-10)),
+                ("FirstTreat",i<6?null:start.AddDays(-5)));
+        }
+        var classified=AzNormalize.Build("completed_visits_v1",Window,At.AddSeconds(-1),At,
+            new IReadOnlyList<AzRaw>[]{Enumerable.Range(0,37).Select(VisitR2).ToArray()},keys,Zone,Local(1,14),visitKindsR2:true);
+        Check(classified.Coverage=="full_window"&&classified.Rows.Count==37&&
+            classified.Rows.Count(r=>Field(r,"visit_kind")=="primary")==2&&
+            classified.Rows.Count(r=>Field(r,"visit_kind")=="consulted")==4&&
+            classified.Rows.Count(r=>Field(r,"visit_kind")=="repeat")==31,"VISIT_KINDS_REFERENCE");
+        var revisedVisits=Bind("completed_visits_v1") with{RevisionQueryHash=AzV2Binding.VisitKindsR2Query};
+        Check(Guard.Hash(Encoding.UTF8.GetBytes(AzReportQueries.ReadActive(revisedVisits)))==revisedVisits.ActiveQueryHash,"VISIT_R2_HASH");
+        Check(AzNormalize.VisitKind(Local(),Local(1,10),Local(0,9),Local(),null)=="unknown"&&
+            AzNormalize.VisitKind(Local(),Local(0,11),Local(0,9),null,null)=="unknown"&&
+            AzNormalize.VisitKind(Local(),Local(0,11),Local(0,9),Local(),Local(-1))=="unknown","VISIT_UNKNOWN_BOUNDARIES");
+        var current=AzNormalize.Build("completed_visits_v1",Window,At.AddSeconds(-1),At,
+            new IReadOnlyList<AzRaw>[]{new[]{VisitR2(0)}},keys,Zone,Local(0,14),visitKindsR2:true);
+        Check(current.Coverage=="partial_window","VISIT_OPEN_DAY");
+        var visitOld=Bind("completed_visits_v1");
+        var visitNew=visitOld with{RevisionQueryHash=AzV2Binding.VisitKindsR2Query};
+        var legacyVisitBytes=AzReportWire.Pack(visitOld,visits,1,Now);
+        var visitBoxFiles=new Files();var visitBox=Open(visitOld,visitBoxFiles,Now);
+        visitBox.Append(legacyVisitBytes,Now);
+        visitBox=Open(visitNew,visitBoxFiles,Now);
+        Check(visitBox.PendingBytes(Now).SequenceEqual(legacyVisitBytes[0]),"VISIT_R2_LEGACY_PENDING");
+        visitBox.Ack(Ack(visitOld,legacyVisitBytes[0]),Now);
+        var newVisitBytes=AzReportWire.Pack(visitNew,classified,2,Now);
+        visitBox.Append(newVisitBytes,Now);visitBox.Ack(Ack(visitNew,newVisitBytes[0]),Now);
+        Reject(()=>visitBox.Append(AzReportWire.Pack(visitOld,visits,3,Now),Now),"VISIT_R2_DOWNGRADE");
+        Reject(()=>Read(visitOld,newVisitBytes[0]),"VISIT_R2_OLD_REJECTS_NEW");
+        var visitPlan=AzReportSchedule.Plan("completed_visits_v1",AzReportSchedule.PriorityStart,
+            Array.Empty<AzV2Packet>(),Now,Zone);
+        Check(visitPlan?.End==Guard.LocalDay(Now,Zone)&&visitPlan.From==visitPlan.End.Value.AddDays(-31),"VISIT_CLOSED_RECENT_PLAN");
+        var recentVisit=Read(visitNew,newVisitBytes[0]) with{From=visitPlan!.From,End=visitPlan.End,Observed=Now};
+        var currentVisitPlan=AzReportSchedule.Plan("completed_visits_v1",AzReportSchedule.PriorityStart,
+            new[]{recentVisit},Now,Zone);
+        Check(currentVisitPlan?.From==Guard.LocalDay(Now,Zone)&&currentVisitPlan.End==Guard.LocalDay(Now,Zone).AddDays(1),
+            "VISIT_PROVISIONAL_CURRENT_DAY_PRESERVED");
+        await Transfer(revisedVisits,classified);
+        Console.WriteLine("AZ_VISIT_KINDS_R2=PASS; PRIMARY=2; CONSULTED=4; REPEAT=31; LEGACY_RETRY=PASS; DOWNGRADE=REJECTED; OPEN_DAY=PARTIAL");
         string? patient=Field(s.Rows[0],"patient_key");
         Check(patient==Field(company.Rows[0],"patient_key")&&patient==Field(cash.Rows[0],"patient_key")&&patient==Field(visits.Rows[0],"patient_key")&&
             patient is not null&&patient.Length==66,"STABLE_PSEUDONYM");

@@ -83,7 +83,7 @@ internal static class AzReportSql
             var sets=ReadSets(cmd,ct);
             // Normalize from the coherent snapshot. SQL failures never produce
             // an empty complete window. The transaction closes before HTTPS.
-            var result=AzNormalize.Build(binding.Dataset,window,started,DateTimeOffset.UtcNow,sets,keys,zone,asOf,correctedServiceControls:binding.RevisionQueryHash is not null);
+            var result=AzNormalize.Build(binding.Dataset,window,started,DateTimeOffset.UtcNow,sets,keys,zone,asOf,correctedServiceControls:binding.RevisionQueryHash==AzV2Binding.ServiceControlsR2Query,visitKindsR2:binding.RevisionQueryHash==AzV2Binding.VisitKindsR2Query,cashCoreR2:binding.RevisionQueryHash==AzV2Binding.CashCoreR2Query);
             ct.ThrowIfCancellationRequested();tx.Commit();
             return result with{Observed=DateTimeOffset.UtcNow};
         }

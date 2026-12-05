@@ -56,7 +56,8 @@ internal sealed class AzReportCredentials:IDisposable
                     string hash=Guard.Hash(bytes),query=AzReportQueries.Hash(dataset);
                     Guard.Require(hashes.Add(hash)&&query==Guard.Text(s,"query_sha256"),"AZ_STREAM_HASH");
                     var b=new AzV2Binding(cfg.Source,stream,dataset,cfg.ZoneName,"whole_source_database",query,cfg.Origin,hash)
-                    {RevisionQueryHash=dataset=="service_lines_v1"?AzV2Binding.ServiceControlsR2Query:null};
+                    {RevisionQueryHash=dataset switch {"service_lines_v1"=>AzV2Binding.ServiceControlsR2Query,
+                        "completed_visits_v1"=>AzV2Binding.VisitKindsR2Query,"cash_operations_v1"=>AzV2Binding.CashCoreR2Query,_=>null}};
                     b.Validate();bindings.Add(dataset,b);tokens.Add(dataset,bytes);bytes=Array.Empty<byte>();
                 }
                 finally{CryptographicOperations.ZeroMemory(bytes);}
