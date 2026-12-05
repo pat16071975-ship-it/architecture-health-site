@@ -23,6 +23,26 @@ internal static class IndependentStreams
         return catchUp || !previous.HasValue || now-previous.Value>=period;
     }
 
+    // Exact clinic-local 03:00 and 15:00 wall-clock slots. Missing a slot
+    // causes one catch-up run, not a second run after every 720-minute drift.
+    // TimeZoneInfo originates from the existing trusted IDENT configuration.
+    internal static DateTimeOffset LatestAzSlot(DateTimeOffset now, TimeZoneInfo zone)
+    {
+        DateTime local=TimeZoneInfo.ConvertTime(now,zone).DateTime;
+        DateTime day=local.Date;
+        DateTime slot=local.Hour>=15?day.AddHours(15):
+                      local.Hour>=3?day.AddHours(3):day.AddDays(-1).AddHours(15);
+        return new DateTimeOffset(slot,zone.GetUtcOffset(slot));
+    }
+
+    internal static bool DueAtAzSlot(DateTimeOffset now, DateTimeOffset? previous,
+        TimeZoneInfo zone, bool catchUp=false)
+    {
+        if(previous.HasValue)
+            Guard.Require(previous.Value<=now.AddMinutes(5),"STREAM_CLOCK_REGRESSION");
+        return catchUp || !previous.HasValue || previous.Value<LatestAzSlot(now,zone);
+    }
+
     private static void Report(Worker w,string code)
     {
         // Never allow a diagnostics callback to stop a different worker.

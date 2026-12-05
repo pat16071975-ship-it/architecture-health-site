@@ -132,14 +132,15 @@ internal sealed class Journal
     }
 
 #if IDENT007_FINANCE_12H
-    // Keep the original encrypted configuration bytes and all DPAPI purposes.
-    // The autonomous build uses the owner-approved cadence only after the
-    // historical prefix has reached the local day of the last observation.
+    // Preserve sealed config, the historical seed and the exact 720-minute
+    // spacing between authorized clinic-local 03:00 and 15:00 refresh slots.
+    // An incomplete history still catches up immediately, including offline
+    // recovery. Never move a pending packet or rewrite an existing ACK.
     internal const int FinanceIntervalMinutes=720;
     internal static bool FinanceRefreshDue(DateOnly coveredEnd,DateTimeOffset observed,
         DateTimeOffset now,TimeZoneInfo zone)
         => coveredEnd<Guard.LocalDay(observed,zone).AddDays(1) ||
-           now-observed>=TimeSpan.FromMinutes(FinanceIntervalMinutes);
+           observed<IndependentStreams.LatestAzSlot(now,zone);
 #endif
 
     internal (DateOnly From,DateOnly End)? Plan(DateTimeOffset now)

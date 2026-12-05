@@ -8,17 +8,25 @@ internal static class AutonomousLab
     internal static void FinanceCadence()
     {
         var zone=Guard.Zone("Asia/Novosibirsk");
-        // 23:30 local, so the 12-hour wait crosses midnight.
+        // 23:30 in Novosibirsk on Dec 3; next exact slot is Dec 4 03:00.
         var observed=new DateTimeOffset(2026,12,3,16,30,0,TimeSpan.Zero);
         var end=Guard.LocalDay(observed,zone).AddDays(1);
+        var next=new DateTimeOffset(2026,12,3,20,0,0,TimeSpan.Zero);
         Guard.Require(Journal.FinanceIntervalMinutes==720,"LAB_INTERVAL");
         Guard.Require(Journal.FinanceRefreshDue(end.AddDays(-31),observed,observed,zone),"LAB_HISTORY_IMMEDIATE");
         Guard.Require(Journal.FinanceRefreshDue(end.AddDays(-1),observed,observed,zone),"LAB_HISTORY_LAST_DAY");
         Guard.Require(!Journal.FinanceRefreshDue(end,observed,observed.AddMinutes(30),zone),"LAB_MIDNIGHT_NOT_EARLY");
-        Guard.Require(!Journal.FinanceRefreshDue(end,observed,observed.AddHours(12).AddTicks(-1),zone),"LAB_BEFORE_12H");
-        Guard.Require(Journal.FinanceRefreshDue(end,observed,observed.AddHours(12),zone),"LAB_AT_12H");
+        Guard.Require(!Journal.FinanceRefreshDue(end,observed,next.AddTicks(-1),zone),"LAB_BEFORE_03");
+        Guard.Require(Journal.FinanceRefreshDue(end,observed,next,zone),"LAB_AT_03");
         Guard.Require(Journal.FinanceRefreshDue(end,observed,observed.AddDays(3),zone),"LAB_OFFLINE_CATCHUP");
-        Console.WriteLine("FINANCE_CADENCE=PASS; INTERVAL=720; HISTORY_CATCHUP=IMMEDIATE; MIDNIGHT=PASS; CASES=6");
+        var afternoon=new DateTimeOffset(2026,12,4,8,0,0,TimeSpan.Zero);
+        // The 03:00 run has reached today's complete local-day boundary.
+        // Otherwise immediate historical catch-up correctly overrides slots.
+        var afterNight=Guard.LocalDay(next,zone).AddDays(1);
+        Guard.Require(!Journal.FinanceRefreshDue(afterNight,next,afternoon.AddTicks(-1),zone),"LAB_BEFORE_15");
+        Guard.Require(Journal.FinanceRefreshDue(afterNight,next,afternoon,zone),"LAB_AT_15");
+        Guard.Require(!Journal.FinanceRefreshDue(afterNight,afternoon,afternoon.AddMinutes(5),zone),"LAB_NO_DUPLICATE");
+        Console.WriteLine("FINANCE_CADENCE=PASS; SLOTS=03:00,15:00; ZONE=Asia/Novosibirsk; HISTORY_CATCHUP=IMMEDIATE; CASES=9");
     }
 
     internal static SecureString Password()

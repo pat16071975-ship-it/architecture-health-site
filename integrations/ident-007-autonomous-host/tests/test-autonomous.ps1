@@ -3,7 +3,7 @@
 param([Parameter(Mandatory=$true)][string]$LabPackage,[switch]$Fresh)
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
-if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cnotin @('refs/heads/feat/ident-007-encrypted-sql-20261203','refs/heads/feat/ident-007-finance-12h-20261203','refs/heads/feat/ident-007-crm-v11-20261203','refs/heads/feat/ident-007-az-reports-v11-20261204')){throw 'DISPOSABLE_ONLY'}
+if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:GITHUB_REF -cnotin @('refs/heads/feat/ident-007-encrypted-sql-20261203','refs/heads/feat/ident-007-finance-12h-20261203','refs/heads/feat/ident-007-crm-v11-20261203','refs/heads/feat/ident-007-az-reports-v11-20261204','refs/heads/feat/ident007-fixed-0315-20261205')){throw 'DISPOSABLE_ONLY'}
 $name='AzIdent006C'
 $root=Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'AZ-IDENT006C'
 if((Test-Path -LiteralPath $root) -or (Get-Service -Name $name -ErrorAction SilentlyContinue)){throw 'LAB_TARGET_EXISTS'}
