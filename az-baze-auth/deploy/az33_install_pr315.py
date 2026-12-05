@@ -135,6 +135,67 @@ def backup_sqlite(src,dst):
     os.chmod(dst,0o600)
     with dst.open('rb') as f:os.fsync(f.fileno())
 
+
+def verify_projection_as_app_owner(mappings):
+    # v2.Store.connect().safe_private() deliberately requires the database
+    # owner to equal the process euid. A root installer may BACK UP the store
+    # but must NOT test its v2 read path as root: that deterministically raises
+    # PRIVATE_MODE even while the unprivileged Gunicorn workers are healthy.
+    # Run only this READ-ONLY check in a separate, least-privileged child.
+    sm=STORE.lstat()
+    dm=STORE.parent.lstat()
+    need(stat.S_ISREG(sm.st_mode) and sm.st_nlink==1 and not stat.S_IMODE(sm.st_mode)&0o077,
+         'V2_STORE_PRIVATE_MODE')
+    need(stat.S_ISDIR(dm.st_mode) and dm.st_uid==sm.st_uid
+         and not stat.S_IMODE(dm.st_mode)&0o077, 'V2_STORE_DIR_PRIVATE_MODE')
+    child = r"""
+import json, sqlite3, sys
+from contextlib import closing
+from pathlib import Path
+try:
+    import ident_az_reports, ident_az_v2 as v2
+    mappings=json.load(sys.stdin)
+    store=v2.configured_store()
+    v2.need(store is not None, 'V2_NOT_CONFIGURED')
+    policy=v2.private_config(str(v2.DEFAULT_POLICY))
+    manual=Path('/var/lib/az-baze/auth.db')
+    with closing(sqlite3.connect(manual.as_uri()+'?mode=ro',uri=True)) as m:
+        m.execute('PRAGMA query_only=ON')
+        with store.connect() as c:
+            doctors,laboratory,meta=ident_az_reports.merge_services(
+                m,c,store,policy,[],[],mappings,set())
+    v2.need(len(meta['automatic_days'])>0, 'NO_AUTOMATIC_SERVICE_DAYS')
+    print(json.dumps({'automatic_days':len(meta['automatic_days']),
+                      'blocked_days':len(meta['blocked_days'])}))
+except Exception as exc:
+    code=getattr(exc,'code','PROJECTION_RUNTIME')
+    if not isinstance(code,str) or not code.replace('_','').isalnum() or not code.isupper():
+        code='PROJECTION_RUNTIME'
+    print('PROJECTION_CODE='+code)
+    sys.exit(1)
+"""
+    result=subprocess.run([str(ROOT/'venv/bin/python'),'-B','-c',child],
+        cwd=str(ROOT), user=sm.st_uid, group=sm.st_gid, extra_groups=[],
+        input=json.dumps(mappings,ensure_ascii=False),text=True,
+        capture_output=True,timeout=60)
+    if result.returncode:
+        code='PROJECTION_RUNTIME'
+        for line in result.stdout.splitlines():
+            if line.startswith('PROJECTION_CODE='):
+                candidate=line.partition('=')[2]
+                if candidate.replace('_','').isalnum() and candidate.isupper():
+                    code=candidate
+        raise RuntimeError(code)
+    try:
+        proof=json.loads(result.stdout)
+        need(type(proof.get('automatic_days')) is int
+             and proof['automatic_days']>0
+             and type(proof.get('blocked_days')) is int
+             and proof['blocked_days']>=0, 'PROJECTION_RECEIPT')
+    except (ValueError,TypeError,KeyError,AttributeError):
+        raise RuntimeError('PROJECTION_RECEIPT')
+    return proof
+
 def main():
     need(os.geteuid()==0,'ROOT_REQUIRED')
     need(socket.gethostname().split('.')[0]=='vdska','WRONG_HOST')
@@ -225,19 +286,11 @@ def main():
                     if live() and healthy():break
                     time.sleep(1)
                 need(live() and healthy(),'AZ_HEALTH_FAILED')
-                # Validate actual read-view projection without writing either database.
-                sys.path.insert(0,str(ROOT))
-                import ident_az_reports, ident_az_v2
-                store=ident_az_v2.configured_store()
-                need(store is not None,'V2_NOT_CONFIGURED')
-                with closing(sqlite3.connect(AZDB.as_uri()+'?mode=ro',uri=True)) as manual:
-                    manual.execute('PRAGMA query_only=ON')
-                    with store.connect() as c:
-                        doctors,laboratory,meta=ident_az_reports.merge_services(
-                            manual,c,store,policy,[],[],mappings,set())
-                need(len(meta['automatic_days'])>0,'NO_AUTOMATIC_SERVICE_DAYS')
-                manifest['automatic_days']=len(meta['automatic_days'])
-                manifest['blocked_days']=len(meta['blocked_days'])
+                # The private store must be read as its owner, never as root.
+                # Preserve all v2 PRIVATE_MODE checks and the manual DB RO flag.
+                proof=verify_projection_as_app_owner(mappings)
+                manifest['automatic_days']=proof['automatic_days']
+                manifest['blocked_days']=proof['blocked_days']
                 manifest['state']='applied'
                 receipt()
                 print('AZ_PR315=PASS; HEAD='+HEAD+'; SOURCE_BLOBS=PASS; BACKUP='+str(backup),flush=True)
