@@ -83,8 +83,10 @@ async function loadFreshness(){
     const pick=type=>parts.find(p=>p.type===type)?.value||'';
     const localToday=pick('year')+'-'+pick('month')+'-'+pick('day');
     const ident=latestApplied?`Услуги IDENT за ${fmtDate(latestApplied)}${latestApplied===localToday?' (день не завершён)':''}`:'Услуги IDENT не подтверждены';
+    const blocked=Array.isArray(integration.blocked_days)?[...new Set(integration.blocked_days)]:[];
+    const control=blocked.length?` · Расхождений/неполных дней: ${blocked.length}`:'';
     setFresh('fresh-dashboard',manual,latestManagement?'':'warn');
-    setFresh('fresh-management',ident+' · '+manual,latestApplied?'':'warn');
+    setFresh('fresh-management',ident+' · '+manual+control,blocked.length||!latestApplied?'warn':'');
 
     const expenseTo=finrez?.expenses?.period?.to||'';
     if(latestManagement&&expenseTo){
