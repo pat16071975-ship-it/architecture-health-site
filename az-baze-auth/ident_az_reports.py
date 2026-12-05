@@ -187,8 +187,27 @@ def _manual_line_control(conn, day, auto_payload, known):
                 "MANUAL_LINE_CONTROL_INVALID")
         left=bill_signatures(manual,known)
         right=bill_signatures(auto_payload,known)
-        diff={"manual_only_bills":sum((left-right).values()),
-              "ident_only_bills":sum((right-left).values())}
+        missing=left-right
+        extra=right-left
+        # Diagnostic samples never expose patient IDs or legacy/new invoice IDs.
+        # Group at the service/provider level; do not send whole invoice bills.
+        def sample(counter):
+            aggregate=Counter()
+            for bill,occurrences in counter.items():
+                for direction,display,group,service,qty,amount,layer in bill:
+                    aggregate[(direction,display,group,service,str(qty),str(amount),layer)]+=occurrences
+            result=[]
+            for (direction,display,group,service,qty,amount,layer),count in sorted(aggregate.items())[:20]:
+                result.append({"direction":direction,"provider":display,"group":group,
+                               "service":service,"quantity":qty,"amount":amount,
+                               "layer":layer,"count":count})
+            return result,len(aggregate)>20
+        only_manual,manual_cut=sample(missing)
+        only_ident,ident_cut=sample(extra)
+        diff={"manual_only_bills":sum(missing.values()),
+              "ident_only_bills":sum(extra.values()),
+              "manual_only_lines":only_manual,"ident_only_lines":only_ident,
+              "truncated":manual_cut or ident_cut}
         return ("matched" if left==right else "manual_lines_mismatch"),diff
     except (sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
         return "manual_line_control_invalid",None
