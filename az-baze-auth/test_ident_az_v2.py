@@ -433,7 +433,7 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(ok["status"],"identical")
             self.assertEqual(ok["log"]["days"][0]["matched_bills"],1)
             self.assertNotIn("patient_key",json.dumps(ok))
-            original=legacy.iterdump()
+            original="\n".join(legacy.iterdump())
             normal["items"][0]["amount"]=130
             different=ident_compare.compare_prepared(prepared,legacy,self.store)
             self.assertEqual(different["status"],"different")
@@ -447,7 +447,7 @@ class ReceiverTests(unittest.TestCase):
             missing=ident_compare.compare_prepared(no_data,legacy,self.store)
             self.assertEqual(missing["status"],"impossible")
             self.assertIn("2026-12-01",missing["reason"])
-            self.assertEqual("\n".join(legacy.iterdump()),"")
+            self.assertEqual("\n".join(legacy.iterdump()),original)
         healthy=ident_compare.service_health(
             now=datetime(2026,12,4,19,tzinfo=ZoneInfo("Asia/Novosibirsk")),
             store=self.store
