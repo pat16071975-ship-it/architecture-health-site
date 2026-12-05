@@ -121,7 +121,7 @@ if(typeof LAB_PAID_PERIODS!=='undefined'){
   }
 }
 document.querySelectorAll('[data-doctor]').forEach(inp=>{const original=(d[inp.dataset.doctorType]||{})[inp.dataset.doctor]??'';inp.value=typeof window.azDoctorPaidValue==='function'?window.azDoctorPaidValue(r.date,inp.dataset.doctorType,inp.dataset.doctor,original):original});
-if(window.azManagementIdentDaily)window.azManagementIdentDaily.render(r.date);
+// Read-only IDENT service amounts are selected by the existing service source projection.
 }
 function collectRecord(){const date=getSelectedDate(),existing=loadStore()[date]||blankRecord(date);const r={...existing,date,dentists:{...(existing.dentists||{})},clinicDocs:{...(existing.clinicDocs||{})}};document.querySelectorAll('[data-key]:not([readonly])').forEach(inp=>r[inp.dataset.key]=inp.value.trim());document.querySelectorAll('[data-doctor]').forEach(inp=>{if(typeof window.azDoctorHasPaidForDate==='function'&&window.azDoctorHasPaidForDate(date))return;r[inp.dataset.doctorType][inp.dataset.doctor]=inp.value.trim()});return r}
 function refreshAutos(){fillRecord(collectRecord())}
