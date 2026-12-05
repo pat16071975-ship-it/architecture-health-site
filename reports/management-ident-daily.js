@@ -61,8 +61,15 @@
       const count=details.manual_only_bills!=null||details.ident_only_bills!=null?
         ' Несовпадающих счетов: ручных '+(details.manual_only_bills??0)+
         ', IDENT '+(details.ident_only_bills??0)+'.':'';
+      const examples=(label,rows)=>Array.isArray(rows)&&rows.length?
+        ' '+label+': '+rows.slice(0,2).map(r=>
+          String(r.provider||'?')+' / '+String(r.service||'?')+
+          ' / '+String(r.quantity||'?')+' × '+String(r.amount||'?')+' ₽'
+        ).join('; ')+(rows.length>2?' (и другие)':'')+'.':'';
       return 'ТРЕБУЕТ ВНИМАНИЯ: услуги IDENT за '+date.split('-').reverse().join('.')+
-        ' не заменили ручной источник. Контроль: '+String(comparison.manual_control||comparison.reason||'неполный')+'.'+count;
+        ' не заменили ручной источник. Контроль: '+String(comparison.manual_control||comparison.reason||'неполный')+'.'+count+
+        examples('Только в ручной выгрузке',details.manual_only_lines)+
+        examples('Только в IDENT',details.ident_only_lines);
     }
     if(!day(date))return null;
     const state=date===clinicToday()?'предварительные услуги':'услуги';
