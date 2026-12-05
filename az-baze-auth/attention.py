@@ -542,7 +542,20 @@ def home_modal_fragment(user_id):
 
 
 def inject_home_modal(html, user):
-    if not user or "reports" not in user_permissions(user):
+    if not user:
+        return html
+    permissions = user_permissions(user)
+    # Reuse the already registered home page extension point.
+    # Do not change server.py or the administrators-only scope guard.
+    if ("reports" in permissions or "section5" in permissions) and (
+            'id="az-ident-service-alert-script"' not in html):
+        html = html.replace(
+            "</body>",
+            '<script id="az-ident-service-alert-script" '
+            'src="/assets/ident-service-alert.js?v=20261205-1"></script>\n</body>',
+            1,
+        )
+    if "reports" not in permissions:
         return html
     if "az-attention-modal-style" in html:
         return html

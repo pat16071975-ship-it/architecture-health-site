@@ -1,0 +1,334 @@
+"""Read-only, per-day comparison of a manual services upload with IDENT.
+
+Never alter archived XLSX/raw rows, accepted IDENT batches, staff registry or
+financial data. Never assume legacy invoice numbers equal IDENT SQL order IDs.
+"""
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta, time, timezone
+from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
+import json
+import re
+import sqlite3
+
+import ident_az_v2 as v2
+
+ZONE = ZoneInfo("Asia/Novosibirsk")
+SLOTS = (3, 15)
+GRACE_MINUTES = 45
+MAX_DETAILS = 100
+
+
+def _normal(value):
+    return " ".join(str(value or "").casefold().replace("ё", "е").split())
+
+
+def _amount(value):
+    if value is None or isinstance(value, bool):
+        raise ValueError("UNSUPPORTED_AMOUNT")
+    try:
+        n = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        raise ValueError("UNSUPPORTED_AMOUNT") from None
+    if not n.is_finite():
+        raise ValueError("UNSUPPORTED_AMOUNT")
+    return n
+
+
+def _staff(value, approved):
+    name = str(value or "").strip()
+    matches = approved.get(name)
+    if matches and len(matches) == 1:
+        direction, display = next(iter(matches))
+        return direction + ":" + _normal(display)
+    return "unmapped:" + _normal(name)
+
+
+def _records_manual(day, approved):
+    payload = day["normalized"]
+    records = []
+    for layer in ("items", "retail_items"):
+        for item in payload.get(layer) or []:
+            records.append({
+                "bill": str(item["invoice"]),
+                "staff": _staff(item.get("staff"), approved),
+                "staff_label": str(item.get("staff") or ""),
+                "group": _normal(item.get("group")),
+                "service": _normal(item.get("service")),
+                "service_label": str(item.get("service") or ""),
+                "qty": _amount(item.get("qty")),
+                "amount": _amount(item.get("amount")),
+                "layer": layer,
+            })
+    return records
+
+
+def _records_ident(rows, names, approved):
+    records = []
+    for raw in rows:
+        d = json.loads(raw)["data"]
+        if d["status"] != "posted":
+            raise ValueError("SERVICE_NOT_POSTED")
+        provider = names.get(str(d["provider_id"]))
+        if not provider:
+            raise ValueError("PROVIDER_NOT_IN_DICTIONARY")
+        group = "/".join(str(x) for x in d["group_path"])
+        layer = "retail_items" if "сопутствующие товары" in _normal(
+            group + " " + d["service_name"]
+        ) else "items"
+        records.append({
+            "bill": str(d["invoice_id"]),
+            "staff": _staff(provider, approved),
+            "staff_label": provider,
+            "group": _normal(group),
+            "service": _normal(d["service_name"]),
+            "service_label": str(d["service_name"]),
+            "qty": _amount(d["quantity"]),
+            "amount": _amount(d["billed_amount"]),
+            "layer": layer,
+        })
+    return records
+
+
+def _bill_multiset(rows):
+    bills = defaultdict(list)
+    source_ids = defaultdict(list)
+    for r in rows:
+        key = (r["staff"], r["group"], r["service"], r["qty"], r["amount"], r["layer"])
+        bills[r["bill"]].append(key)
+    counts = Counter()
+    for bill, lines in bills.items():
+        signature = tuple(sorted(lines))
+        counts[signature] += 1
+        source_ids[signature].append(bill)
+    return counts, source_ids
+
+
+def _strip_signature(counts, field):
+    result = Counter()
+    for signature, n in counts.items():
+        result[tuple(sorted(tuple(x for j, x in enumerate(line) if j != field)
+                                 for line in signature))] += n
+    return result
+
+
+def _kind(manual, automatic):
+    if _strip_signature(manual, 0) == _strip_signature(automatic, 0):
+        return "provider_only"
+    if _strip_signature(manual, 2) == _strip_signature(automatic, 2):
+        return "service_name_only"
+    if _strip_signature(manual, 4) == _strip_signature(automatic, 4):
+        return "amount_only"
+    return "multiple_fields"
+
+
+def _details(counts, ids):
+    output = []
+    for signature, amount in sorted(counts.items(), key=lambda x: repr(x[0])):
+        if len(output) >= MAX_DETAILS:
+            break
+        output.append({
+            "occurrences": amount,
+            "source_bill_ids": sorted(ids[signature])[:10],
+            "lines": [
+                {"staff": line[0], "group": line[1], "service": line[2],
+                 "quantity": str(line[3]), "billed_amount": str(line[4]),
+                 "layer": line[5]}
+                for line in signature
+            ],
+        })
+    return output
+
+
+def compare_rows(manual_rows, automatic_rows, day, snapshot_id):
+    manual, manual_ids = _bill_multiset(manual_rows)
+    automatic, auto_ids = _bill_multiset(automatic_rows)
+    missing = manual - automatic
+    extra = automatic - manual
+    manual_total = sum((r["amount"] for r in manual_rows), Decimal(0))
+    automatic_total = sum((r["amount"] for r in automatic_rows), Decimal(0))
+    exact = not missing and not extra
+    details = {
+        "date": day, "snapshot_id": snapshot_id,
+        "manual_bills": sum(manual.values()), "ident_bills": sum(automatic.values()),
+        "matched_bills": sum((manual & automatic).values()),
+        "manual_amount": str(manual_total),
+        "ident_amount": str(automatic_total),
+        "delta": str(automatic_total - manual_total),
+        "classification": "exact" if exact else _kind(manual, automatic),
+        "manual_only": _details(missing, manual_ids),
+        "ident_only": _details(extra, auto_ids),
+        "truncated": len(missing) > MAX_DETAILS or len(extra) > MAX_DETAILS,
+    }
+    return "identical" if exact else "different", details
+
+
+def compare_prepared(prepared, conn=None, store=None):
+    """Compare exact manual source contents, not persisted report_data.
+
+    Never require a manual upload to match before saving or receiving IDENT.
+    """
+    dates = sorted(prepared["dates"])
+    result = {"status": "identical", "dates": dates, "days": [],
+              "title": "Данные совпадают", "reason": None,
+              "log": {"format": "az-ident-service-comparison-v1",
+                      "manual_filename": prepared.get("filename", ""),
+                      "days": []}}
+    if not dates:
+        return _unavailable(result, "В файле нет дат оказанных услуг.")
+    try:
+        store = store or v2.configured_store()
+        if store is None:
+            return _unavailable(result, "Автоматическая выгрузка IDENT ещё не подключена.")
+        service_sid = next((sid for sid, reg in store.reg.streams.items()
+                            if reg["dataset"] == "service_lines_v1"), None)
+        provider_sid = next((sid for sid, reg in store.reg.streams.items()
+                             if reg["dataset"] == "providers_v1"), None)
+        if not service_sid or not provider_sid:
+            return _unavailable(result, "Поток услуг или справочник IDENT не зарегистрирован.")
+        # Reuse the already confirmed AZ registry (no new directions or aliases).
+        import report_storage
+        import ident_az_reports
+        mappings, ignored = report_storage._management_doctor_provider_mappings(conn)
+        approved = ident_az_reports.approved_names(mappings, ignored)
+        with store.connect() as c:
+            c.execute("BEGIN")
+            row = c.execute(
+                "SELECT snapshot_id FROM dictionary_heads WHERE stream_id=?",
+                (provider_sid,)
+            ).fetchone()
+            if row is None:
+                return _unavailable(result, "Справочник специалистов IDENT не получен.")
+            providers = {
+                str(r[0]): json.loads(r[1])["data"]["display_name"]
+                for r in c.execute(
+                    "SELECT external_id,row_json FROM snapshot_rows "
+                    "WHERE stream_id=? AND snapshot_id=?",
+                    (provider_sid, row[0])
+                )
+            }
+            for day in dates:
+                h = c.execute(
+                    "SELECT h.full_snapshot_id,h.invalidated,s.coverage,s.applied_at,"
+                    "s.start,s.end FROM day_heads h "
+                    "JOIN snapshots s ON s.stream_id=h.stream_id "
+                    "AND s.snapshot_id=h.full_snapshot_id "
+                    "WHERE h.stream_id=? AND h.day=?",
+                    (service_sid, day)
+                ).fetchone()
+                if h is None:
+                    return _unavailable(result, "Нет автоматической выгрузки за " + day)
+                if h[1] or h[2] != v2.FULL or h[3] is None:
+                    return _unavailable(result, "Автоматические данные за " + day + " неполные.")
+                if not h[4] <= day < h[5]:
+                    return _unavailable(result, "Периоды ручной и автоматической выгрузки не совпадают: " + day)
+                raw = [r[0] for r in c.execute(
+                    "SELECT row_json FROM snapshot_rows "
+                    "WHERE stream_id=? AND snapshot_id=? AND day=? "
+                    "ORDER BY external_id", (service_sid, h[0], day)
+                )]
+                manual_rows = _records_manual(prepared["days"][day], approved)
+                auto_rows = _records_ident(raw, providers, approved)
+                state, details = compare_rows(manual_rows, auto_rows, day, h[0])
+                result["days"].append({"date": day, "status": state,
+                                       "snapshot_id": h[0]})
+                result["log"]["days"].append(details)
+                if state == "different":
+                    result["status"] = "different"
+    except ValueError as exc:
+        # Only display curated diagnostic codes, never raw SQL or secrets.
+        reasons={
+            "UNSUPPORTED_AMOUNT": "Не удаётся сопоставить сумму услуги с точностью исходных данных.",
+            "PROVIDER_NOT_IN_DICTIONARY": "В справочнике IDENT отсутствует специалист, указанный в услугах.",
+            "SERVICE_NOT_POSTED": "В автоматическом снимке есть неподтверждённая услуга.",
+        }
+        return _unavailable(result, reasons.get(str(exc),
+                            "Не удаётся разобрать одну из позиций сравниваемых услуг."))
+    except (OSError, sqlite3.Error, TypeError, KeyError):
+        return _unavailable(result, "Не удалось прочитать подтверждённые данные IDENT.")
+    result["title"] = ("Данные совпадают" if result["status"] == "identical"
+                       else "Обнаружены расхождения")
+    return result
+
+
+def _unavailable(result, reason):
+    result["status"] = "impossible"
+    result["title"] = "Сравнение невозможно"
+    result["reason"] = reason
+    result["log"]["reason"] = reason
+    return result
+
+
+def _utc_datetime(value):
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(ZONE)
+    except (ValueError, TypeError):
+        return None
+
+
+def service_health(now=None, store=None):
+    """Current freshness signal; this does not schedule or modify IDENT."""
+    now = now or datetime.now(ZONE)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=ZONE)
+    now = now.astimezone(ZONE)
+    slot_day = now.date()
+    hour = SLOTS[1] if now.hour >= SLOTS[1] else SLOTS[0]
+    if now.hour < SLOTS[0]:
+        slot_day -= timedelta(days=1)
+        hour = SLOTS[1]
+    slot = datetime.combine(slot_day, time(hour, 0), tzinfo=ZONE)
+    due = slot + timedelta(minutes=GRACE_MINUTES)
+    require_day = (slot_day if hour == 15 else slot_day - timedelta(days=1)).isoformat()
+    result = {"state": "attention", "label": "ТРЕБУЕТ ВНИМАНИЯ",
+              "dataset": "service_lines_v1",
+              "slot": slot.isoformat(), "expected_date": require_day,
+              "last_success": None, "reason": "Нет подтверждённой автоматической выгрузки услуг."}
+    try:
+        store = store or v2.configured_store()
+        if store is None:
+            result["reason"] = "Приёмник IDENT не подключён."
+            return result
+        sid = next((s for s, reg in store.reg.streams.items()
+                    if reg["dataset"] == "service_lines_v1"), None)
+        if sid is None:
+            result["reason"] = "Поток услуг IDENT не зарегистрирован."
+            return result
+        with store.connect() as c:
+            row = c.execute(
+                "SELECT coverage,applied_at,observed_at,start,end,snapshot_id "
+                "FROM snapshots WHERE stream_id=? ORDER BY last_seq DESC LIMIT 1",
+                (sid,)
+            ).fetchone()
+            latest = c.execute(
+                "SELECT max(accepted_at) FROM batches WHERE stream_id=?", (sid,)
+            ).fetchone()
+            accepted = _utc_datetime(latest[0] if latest else None)
+            good = c.execute(
+                "SELECT max(observed_at) FROM snapshots "
+                "WHERE stream_id=? AND coverage='full_window' AND applied_at IS NOT NULL",
+                (sid,)
+            ).fetchone()
+            result["last_success"] = good[0] if good else None
+            if row is None:
+                result["reason"] = "От IDENT ещё не поступали данные об услугах."
+            elif row[0] != v2.FULL or row[1] is None:
+                result["reason"] = "Последняя выгрузка услуг IDENT неполная."
+            elif accepted and accepted >= slot and row[3] <= require_day < row[4]:
+                result["state"] = "ok"
+                result["label"] = "Данные IDENT получены"
+                result["reason"] = None
+                return result
+            elif now < due:
+                result["state"] = "updating"
+                result["label"] = "Обновление данных IDENT"
+                result["reason"] = "Ожидается завершение выгрузки за " + require_day
+            else:
+                result["reason"] = ("Не получена полная выгрузка услуг IDENT "
+                                    "после " + slot.strftime("%d.%m %H:%M")
+                                    + " (Новосибирск) за " + require_day)
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+        result["reason"] = "Невозможно получить состояние автоматической выгрузки IDENT."
+    return result

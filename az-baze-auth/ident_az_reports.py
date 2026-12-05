@@ -93,13 +93,15 @@ def bill_signatures(payload, known):
 
 
 def policy_value(value):
-    v2.fields(value,("reference_day","reference_snapshot_id","manual_services_hash",
-                     "activate_from","provider_links"))
-    a,b=v2.day(value["reference_day"]),v2.day(value["activate_from"])
-    v2.need(b>a,"SERVICE_CUTOVER")
-    v2.uid(value["reference_snapshot_id"])
-    v2.need(isinstance(value["manual_services_hash"],str) and
-            v2.HEX.fullmatch(value["manual_services_hash"]),"REFERENCE_HASH")
+    """Keep automatic and manual service sources independent.
+
+    Historical invoice, price and discount equality is not a prerequisite
+    for consuming applied full IDENT service snapshots.
+    """
+    v2.fields(value,("activate_from","provider_links"),("comparison_from",))
+    start=v2.day(value["activate_from"])
+    compare=v2.day(value.get("comparison_from",value["activate_from"]))
+    v2.need(compare<=start,"COMPARISON_WINDOW")
     links=value["provider_links"]
     v2.need(type(links) is dict and links,"PROVIDER_LINKS")
     for k,n in links.items():
@@ -134,64 +136,39 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
     targets=[next(iter(known[provider_name(links,known,source)])) for source in links]
     v2.need(len(set(targets))==len(targets),"AMBIGUOUS_PROVIDER_LINKS")
 
-    reference=policy["reference_day"]
-    control=conn.execute("""SELECT services_sha256,normalized_json FROM daily_uploads
-                             WHERE data_date=?""",(reference,)).fetchone()
-    v2.need(control is not None and control[0]==policy["manual_services_hash"],"REFERENCE_CHANGED")
-    manual=json.loads(control[1])
-    v2.need(manual.get("data_date")==reference and isinstance(manual.get("items"),list),"REFERENCE_DAY")
-    snapshot=policy["reference_snapshot_id"]
-    witness=c.execute("""SELECT start,end,coverage,applied_at FROM snapshots
-                         WHERE stream_id=? AND snapshot_id=?""",(sid,snapshot)).fetchone()
-    v2.need(witness is not None and witness[2]==v2.FULL and witness[3] is not None
-            and witness[0]<=reference<witness[1],"REFERENCE_NOT_FULL")
-    source_rows=snapshot_rows(c,sid,snapshot,reference)
-    candidate=from_wire(source_rows,reference,links,known)
-    wanted=bill_signatures(manual,known)
-    v2.need(bool(wanted) and wanted==bill_signatures(candidate,known),"REFERENCE_BILL_MISMATCH")
-
-    # Any existing manual or recovered source wins, even if its own result
-    # currently says incomplete. Do not repair a manual report by substitution.
-    protected={r["date"] for r in doctor_days} | {r["date"] for r in lab_days}
-    for d,source,raw in conn.execute(
-        "SELECT data_date,services_sha256,normalized_json FROM daily_uploads WHERE data_date>=?",
-        (policy["activate_from"],)):
-        if source:
-            protected.add(d)
-            continue
-        try:
-            old=json.loads(raw)
-            if old.get("items") or old.get("retail_items") or old.get("lab_invoices"):
-                protected.add(d)
-        except (ValueError,TypeError,AttributeError):
-            protected.add(d)
-
-    metadata={"service_state":"reference_matched","reference_day":reference,
-              "reference_bills":sum(wanted.values()),"reference_rows":len(source_rows),
-              "automatic_days":[],"blocked_days":[]}
+    # Manual source is immutable; the full automatic source is primary in the
+    # reporting READ VIEW from activate_from. Never mutate stored daily_uploads.
+    metadata={"service_state":"automatic_ready",
+              "comparison_from":policy.get("comparison_from",policy["activate_from"]),
+              "automatic_days":[],"blocked_days":[],"comparison_days":[]}
     fulls=c.execute("""
         SELECT h.day,h.full_snapshot_id,s.observed_at,latest.coverage
         FROM day_heads h JOIN snapshots s ON s.stream_id=h.stream_id AND s.snapshot_id=h.full_snapshot_id
         JOIN snapshots latest ON latest.stream_id=h.stream_id AND latest.snapshot_id=h.latest_snapshot_id
-        WHERE h.stream_id=? AND h.invalidated=0 AND h.day>=? AND s.coverage='full_window'
+        WHERE h.stream_id=? AND h.invalidated=0 AND h.day>=?
+          AND s.coverage='full_window' AND s.applied_at IS NOT NULL
         ORDER BY h.day
-        """,(sid,policy["activate_from"])).fetchall()
+        """,(sid,metadata["comparison_from"])).fetchall()
 
     new_doctors=[];new_lab=[]
-    # Feed the already accepted reporting functions their exact input shape
-    # using only a temporary in-memory relation. The real AZ data are read-only.
+    manual_doctors={r["date"]:r for r in doctor_days}
+    manual_lab={r["date"]:r for r in lab_days}
+    # The full source snapshot is never rewritten. Keep both daily outputs
+    # available to compare, including historically protected manual days.
     stage=sqlite3.connect(":memory:")
     try:
         stage.execute("CREATE TABLE daily_uploads(data_date TEXT PRIMARY KEY,normalized_json TEXT,services_sha256 TEXT)")
         for d,snap,observed,latest in fulls:
-            if d in protected:
-                continue
+            comparison={"date":d,"snapshot_id":snap,
+                        "manual_doctors":manual_doctors.get(d),
+                        "manual_laboratory":manual_lab.get(d),
+                        "automatic_doctors":None,"automatic_laboratory":None,
+                        "status":"blocked","used_in_report":False}
             try:
                 payload=from_wire(snapshot_rows(c,sid,snap,d),d,links,known)
                 stage.execute("INSERT INTO daily_uploads VALUES(?,?,?)",(d,json.dumps(payload),snap))
-                # All rows for that day must be expressible in the existing
-                # cents-based ZTL algorithm. No invented rounding or missing
-                # service facts; block only the affected day.
+                # Reuse the existing cents-based report algorithms for both
+                # sources. No writes in either real database.
                 doctors=doctor_service_totals.service_days(stage,mappings,ignored)
                 laboratory=management_lab.service_days(stage)
                 if not payload["items"] and not payload["retail_items"]:
@@ -200,18 +177,38 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
                 v2.need(len(doctors)==len(laboratory)==1 and doctors[0]["complete"]
                         and laboratory[0]["services"] is not None
                         and laboratory[0]["orders"] is not None,"REPORT_PROJECTION")
-                new_doctors.extend(doctors)
-                new_lab.extend(laboratory)
-                metadata["automatic_days"].append({"date":d,"observed_at":observed,
-                    "latest_coverage":latest})
-            except (v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+                comparison["automatic_doctors"]=doctors[0]
+                comparison["automatic_laboratory"]=laboratory[0]
+                comparison["status"]="complete"
+                if d>=policy["activate_from"]:
+                    new_doctors.extend(doctors)
+                    new_lab.extend(laboratory)
+                    comparison["used_in_report"]=True
+                    metadata["automatic_days"].append({"date":d,"observed_at":observed,
+                        "latest_coverage":latest})
+            except v2.Rejected as exc:
+                # An unmapped/new provider blocks only this day's aggregate,
+                # never the raw IDENT snapshot or unrelated days.
+                comparison["reason"]=exc.code
+                metadata["blocked_days"].append(d)
+            except (ValueError,TypeError,KeyError,ArithmeticError):
+                comparison["reason"]="REPORT_PROJECTION"
                 metadata["blocked_days"].append(d)
             finally:
                 stage.execute("DELETE FROM daily_uploads")
+                metadata["comparison_days"].append(comparison)
     finally:
         stage.close()
-    return sorted([*doctor_days,*new_doctors],key=lambda r:r["date"]), \
-           sorted([*lab_days,*new_lab],key=lambda r:r["date"]), metadata
+    # Only the read response prefers a complete IDENT day. Manual and IDENT
+    # original bytes, versions and calculations remain independently available.
+    doctors_by_day={r["date"]:r for r in doctor_days}
+    lab_by_day={r["date"]:r for r in lab_days}
+    for r in new_doctors:
+        doctors_by_day[r["date"]]=r
+    for r in new_lab:
+        lab_by_day[r["date"]]=r
+    return sorted(doctors_by_day.values(),key=lambda r:r["date"]), \
+           sorted(lab_by_day.values(),key=lambda r:r["date"]), metadata
 
 
 def project(conn, doctor_days, lab_days, mappings, ignored):

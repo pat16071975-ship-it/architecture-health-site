@@ -13,6 +13,7 @@ import uuid
 from flask import Flask
 import ident_az_v2 as v2
 import ident_az_reports as projection
+import ident_service_compare as ident_compare
 
 NOW=datetime(2026,12,4,12,0,tzinfo=timezone.utc)
 OBSERVED="2026-12-04T10:00:00.1234567Z"
@@ -370,28 +371,94 @@ class ReceiverTests(unittest.TestCase):
         with sqlite3.connect(":memory:") as manual:
             manual.execute("CREATE TABLE daily_uploads(data_date TEXT PRIMARY KEY,normalized_json TEXT,services_sha256 TEXT)")
             ref={"data_date":D,"items":[{"date":D,"staff":"Dent A.","invoice":"9876",
-                 "group":"Зуботехническая лаборатория","service":"Тестовая услуга","qty":1,"amount":90}],
+                 "group":"Зуботехническая лаборатория","service":"Тестовая услуга","qty":1,"amount":130}],
                  "retail_items":[]}
             manual.execute("INSERT INTO daily_uploads VALUES(?,?,?)",(D,json.dumps(ref),"a"*64))
             manual.execute("INSERT INTO daily_uploads VALUES(?,?,?)",("2026-12-04","{}","b"*64))
             manual.commit()
             original="\n".join(manual.iterdump())
             manual.execute("PRAGMA query_only=ON")
-            doctors=[{"date":D,"complete":True,"dentists":{"Dent Doctor":90},"clinicDocs":{}},
+            doctors=[{"date":D,"complete":True,"dentists":{"Dent Doctor":130},"clinicDocs":{}},
                      {"date":"2026-12-04","complete":True,"dentists":{"Dent Doctor":700},"clinicDocs":{}}]
-            lab=[{"date":D,"services":90,"orders":1},{"date":"2026-12-04","services":700,"orders":2}]
-            policy={"reference_day":D,"reference_snapshot_id":p["snapshot_id"],
-                    "manual_services_hash":"a"*64,"activate_from":"2026-12-03","provider_links":{"11":"Dent A."}}
+            lab=[{"date":D,"services":130,"orders":1},{"date":"2026-12-04","services":700,"orders":2}]
+            policy={"comparison_from":D,"activate_from":"2026-12-03",
+                    "provider_links":{"11":"Dent A."}}
             mappings={"dent":{"Dent A.":"Dent Doctor"},"structure":{},"lab":{}}
             with self.store.connect() as c:
                 a,b,meta=projection.merge_services(manual,c,self.store,policy,doctors,lab,mappings,set())
-            self.assertEqual(a,[doctors[0],{"date":"2026-12-03","complete":True,"dentists":{"Dent Doctor":120.0},"clinicDocs":{}},doctors[1]])
-            self.assertEqual(b,[lab[0],{"date":"2026-12-03","services":120.0,"orders":1},lab[1]])
-            self.assertEqual([x["date"] for x in meta["automatic_days"]],["2026-12-03"])
+            self.assertEqual(a,[doctors[0],{"date":"2026-12-03","complete":True,"dentists":{"Dent Doctor":120.0},"clinicDocs":{}},
+                                {"date":"2026-12-04","complete":True,"dentists":{"Dent Doctor":500.0},"clinicDocs":{}}])
+            self.assertEqual(b,[lab[0],{"date":"2026-12-03","services":120.0,"orders":1},
+                                {"date":"2026-12-04","services":500.0,"orders":1}])
+            self.assertEqual(meta["service_state"],"automatic_ready")
+            self.assertEqual([x["date"] for x in meta["automatic_days"]],["2026-12-03","2026-12-04"])
+            self.assertEqual([x["date"] for x in meta["comparison_days"]],[D,"2026-12-03","2026-12-04"])
+            self.assertEqual(meta["comparison_days"][0]["manual_doctors"],doctors[0])
+            self.assertEqual(meta["comparison_days"][0]["automatic_doctors"]["dentists"],{"Dent Doctor":90.0})
+            self.assertFalse(meta["comparison_days"][0]["used_in_report"])
+            self.assertEqual(meta["comparison_days"][2]["manual_laboratory"],lab[1])
+            self.assertEqual(meta["comparison_days"][2]["automatic_doctors"]["dentists"],{"Dent Doctor":500.0})
+            self.assertTrue(meta["comparison_days"][2]["used_in_report"])
             self.assertEqual(original,"\n".join(manual.iterdump()))
             wrong=copy.deepcopy(policy);wrong["provider_links"]={"11":"Unknown"}
             with self.store.connect() as c, self.assertRaises(v2.Rejected):
                 projection.merge_services(manual,c,self.store,wrong,doctors,lab,mappings,set())
+
+    def test_service_projection_policy_has_no_historical_reference_gate(self):
+        value={"activate_from":"2026-12-03","comparison_from":"2026-11-04",
+               "provider_links":{"11":"Dent A."}}
+        self.assertEqual(projection.policy_value(value),value)
+        with self.assertRaises(v2.Rejected):
+            projection.policy_value(dict(value,comparison_from="2026-12-04"))
+        with self.assertRaises(v2.Rejected):
+            projection.policy_value(dict(value,reference_day=D))
+
+    def test_ident_services_comparison_three_outcomes_and_no_patient_data(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        self.send(self.parts("providers_v1",[[provider(name="Dent A.")]])[0])
+        self.send(self.parts("service_lines_v1",[[service()]])[0])
+        normal={"data_date":D,"items":[{"date":D,"staff":"Dent A.",
+             "invoice":"legacy:9876","group":"Зуботехническая лаборатория",
+             "service":"Тестовая услуга","qty":1,"amount":90}],
+             "retail_items":[]}
+        prepared={"filename":"manual.xlsx","dates":[D],
+                  "days":{D:{"normalized":normal}}}
+        mappings={"dent":{"Dent A.":"Dent Doctor"},"structure":{},"lab":{}}
+        with sqlite3.connect(":memory:") as legacy, patch(
+            "report_storage._management_doctor_provider_mappings",
+            return_value=(mappings,set())
+        ):
+            ok=ident_compare.compare_prepared(prepared,legacy,self.store)
+            self.assertEqual(ok["status"],"identical")
+            self.assertEqual(ok["log"]["days"][0]["matched_bills"],1)
+            self.assertNotIn("patient_key",json.dumps(ok))
+            original="\n".join(legacy.iterdump())
+            normal["items"][0]["amount"]=130
+            different=ident_compare.compare_prepared(prepared,legacy,self.store)
+            self.assertEqual(different["status"],"different")
+            self.assertEqual(different["log"]["days"][0]["classification"],"amount_only")
+            self.assertEqual(different["log"]["days"][0]["delta"],"-40.0000000000")
+            self.assertEqual(different["log"]["days"][0]["manual_amount"],"130")
+            self.assertEqual(different["log"]["days"][0]["ident_amount"],"90.0000000000")
+            self.assertNotIn("patient_key",json.dumps(different))
+            no_data={"filename":"manual.xlsx","dates":["2026-12-01"],
+                     "days":{"2026-12-01":{"normalized":normal}}}
+            missing=ident_compare.compare_prepared(no_data,legacy,self.store)
+            self.assertEqual(missing["status"],"impossible")
+            self.assertIn("2026-12-01",missing["reason"])
+            self.assertEqual("\n".join(legacy.iterdump()),original)
+        healthy=ident_compare.service_health(
+            now=datetime(2026,12,4,19,tzinfo=ZoneInfo("Asia/Novosibirsk")),
+            store=self.store
+        )
+        self.assertEqual(healthy["state"],"ok")
+        attention=ident_compare.service_health(
+            now=datetime(2026,12,5,4,tzinfo=ZoneInfo("Asia/Novosibirsk")),
+            store=self.store
+        )
+        self.assertEqual(attention["state"],"attention")
+        self.assertIn("03:00",attention["reason"])
 
     def test_unregistered_https_routes_are_closed(self):
         app=Flask(__name__)
