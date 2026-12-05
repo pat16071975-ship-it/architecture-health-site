@@ -5,6 +5,10 @@ on:
       - 'az-baze-auth/ident_az_v2.py'
       - 'az-baze-auth/ident_az_reports.py'
       - 'az-baze-auth/test_ident_az_v2.py'
+      - 'az-baze-auth/test_ident_management_field_map.py'
+      - 'az-baze-auth/ident_service_compare.py'
+      - 'az-baze-auth/test_ident_service_health.py'
+      - 'docs/az33-ident-field-mapping-v1.json'
       - 'az-baze-auth/deploy/install_ident_az_v2.py'
       - 'az-baze-auth/report_storage.py'
       - '.github/workflows/az-ident-v2-receiver.yml'
@@ -29,4 +33,4 @@ jobs:
         working-directory: az-baze-auth
         run: |
           python -B -m py_compile ident_az_v2.py ident_az_reports.py report_storage.py deploy/install_ident_az_v2.py
-          python -B -m unittest -v test_ident_az_v2 test_paid_cash_timeline test_doctor_service_totals test_paid_history_reporting test_report_consistency_preservation
+          python -B -m unittest -v test_ident_az_v2 test_ident_management_field_map test_ident_service_health test_paid_cash_timeline test_doctor_service_totals test_paid_history_reporting test_report_consistency_preservation

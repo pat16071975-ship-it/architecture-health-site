@@ -95,3 +95,17 @@ assert.deepEqual(plain(bounds(12,{},[],[{date:'2026-02-17'}],{})),{start:'2026-1
 assert.deepEqual(plain(bounds(1,{},[],[{date:'2027-01-04'}],{})),{start:'2027-01-01',end:'2027-01-04'});
 assert.equal(bounds(1,{},[],[{date:'2026-02-30'}],{'bad':{}}).end,null);
 console.log('BALANCE_MONTH_FILTER=PASS; latest loaded date, empty source, year rollover, future start and invalid date');
+
+
+// The existing row uses a historical paid key, but IDENT service reports use
+// its canonical display name. Auto services replace manual service totals only.
+const oldNaz='Назыров Уктам Алиевич',realNaz='Назыров Уктамжон Жумавоевич';
+const nazPaid=[{from:'2026-12-04',to:'2026-12-04',dentists:{[oldNaz]:300},clinicDocs:{}}];
+const nazAuto=[{date:'2026-12-04',complete:true,dentists:{[realNaz]:220},clinicDocs:{}}];
+const nazCalc=calc({},nazPaid,nazAuto);
+assert.equal(nazCalc('2026-12-04','2026-12-04','dentists',oldNaz).paid,300);
+assert.equal(nazCalc('2026-12-04','2026-12-04','dentists',oldNaz).services,220);
+assert.equal(nazCalc('2026-12-04','2026-12-04','dentists',oldNaz).balance,80);
+const ambiguousNaz=[{date:'2026-12-04',complete:true,dentists:{[oldNaz]:220,[realNaz]:220},clinicDocs:{}}];
+assert.equal(calc({},nazPaid,ambiguousNaz)('2026-12-04','2026-12-04','dentists',oldNaz).services,null);
+console.log('AUTO_SERVICES_PRIORITY_NAZIROV=PASS; PAID_KEY=UNCHANGED; DUPLICATE_ALIAS=REJECTED');

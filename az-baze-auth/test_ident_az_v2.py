@@ -387,22 +387,94 @@ class ReceiverTests(unittest.TestCase):
             with self.store.connect() as c:
                 a,b,meta=projection.merge_services(manual,c,self.store,policy,doctors,lab,mappings,set())
             self.assertEqual(a,[doctors[0],{"date":"2026-12-03","complete":True,"dentists":{"Dent Doctor":120.0},"clinicDocs":{}},
-                                {"date":"2026-12-04","complete":True,"dentists":{"Dent Doctor":500.0},"clinicDocs":{}}])
+                                doctors[1]])
             self.assertEqual(b,[lab[0],{"date":"2026-12-03","services":120.0,"orders":1},
-                                {"date":"2026-12-04","services":500.0,"orders":1}])
+                                lab[1]])
             self.assertEqual(meta["service_state"],"automatic_ready")
-            self.assertEqual([x["date"] for x in meta["automatic_days"]],["2026-12-03","2026-12-04"])
+            self.assertEqual([x["date"] for x in meta["automatic_days"]],["2026-12-03"])
+            self.assertEqual(meta["blocked_days"],["2026-12-04"])
+            self.assertEqual(meta["comparison_days"][2]["status"],"different")
+            self.assertEqual(meta["comparison_days"][2]["manual_control"],"manual_doctor_mismatch")
+            self.assertEqual(meta["comparison_days"][2]["reason"],"MANUAL_CONTROL_MISMATCH")
             self.assertEqual([x["date"] for x in meta["comparison_days"]],[D,"2026-12-03","2026-12-04"])
             self.assertEqual(meta["comparison_days"][0]["manual_doctors"],doctors[0])
             self.assertEqual(meta["comparison_days"][0]["automatic_doctors"]["dentists"],{"Dent Doctor":90.0})
             self.assertFalse(meta["comparison_days"][0]["used_in_report"])
             self.assertEqual(meta["comparison_days"][2]["manual_laboratory"],lab[1])
             self.assertEqual(meta["comparison_days"][2]["automatic_doctors"]["dentists"],{"Dent Doctor":500.0})
-            self.assertTrue(meta["comparison_days"][2]["used_in_report"])
+            self.assertFalse(meta["comparison_days"][2]["used_in_report"])
             self.assertEqual(original,"\n".join(manual.iterdump()))
+            # Existing raw XLSX (Dec 4) without successful manual summary must
+            # block auto promotion, not pass as a day with no manual control.
+            with self.store.connect() as c:
+                _without_manual, _lab_without_manual, incomplete=projection.merge_services(
+                    manual,c,self.store,policy,[],[],mappings,set())
+            self.assertEqual(incomplete["comparison_days"][2]["manual_control"],
+                             "manual_control_incomplete")
+            self.assertIn("2026-12-04",incomplete["blocked_days"])
+            self.assertNotIn("2026-12-04",[d["date"] for d in incomplete["automatic_days"]])
             wrong=copy.deepcopy(policy);wrong["provider_links"]={"11":"Unknown"}
             with self.store.connect() as c, self.assertRaises(v2.Rejected):
                 projection.merge_services(manual,c,self.store,wrong,doctors,lab,mappings,set())
+
+    def test_manual_service_control_matches_without_requiring_identical_invoice_ids(self):
+        manual_doctor={"date":D,"complete":True,"dentists":{"Dent Doctor":90.00},"clinicDocs":{}}
+        same_doctor={"date":D,"complete":True,"dentists":{"Dent Doctor":90.0},"clinicDocs":{}}
+        manual_lab={"date":D,"services":120.00,"orders":1}
+        automatic_lab={"date":D,"services":120.0,"orders":1}
+        self.assertEqual(projection._manual_control(manual_doctor,manual_lab,same_doctor,automatic_lab),"matched")
+        self.assertEqual(projection._manual_control(None,None,same_doctor,automatic_lab),"no_manual_control")
+        self.assertEqual(projection._manual_control(
+            manual_doctor,manual_lab,
+            dict(same_doctor,dentists={"Dent Doctor":90.01}),automatic_lab),"manual_doctor_mismatch")
+        self.assertEqual(projection._manual_control(
+            manual_doctor,manual_lab,same_doctor,dict(automatic_lab,orders=2)),
+            "manual_lab_control_mismatch")
+        self.assertEqual(projection._manual_control(
+            dict(manual_doctor,complete=False),None,same_doctor,automatic_lab),
+            "manual_doctor_control_incomplete")
+        self.assertEqual(projection._manual_control(
+            None,dict(manual_lab,services=None),same_doctor,automatic_lab),
+            "manual_control_invalid")
+        self.assertEqual(projection._manual_control(
+            None,None,same_doctor,automatic_lab),"no_manual_control")
+
+    def test_invoice_line_control_catches_equal_total_but_different_service(self):
+        maps={"dent":{"Dent A.":"Dent Doctor"},"structure":{},"lab":{}}
+        known=projection.approved_names(maps,set())
+        base={"date":D,"staff":"Dent A.","invoice":"legacy:9876",
+              "group":"Зуботехническая лаборатория",
+              "service":"Тестовая услуга","qty":"1","amount":"90.00"}
+        invoice={"data_date":D,"items":[base],"retail_items":[]}
+        automatic={"data_date":D,
+                   "items":[dict(base,invoice="ord:1")],"retail_items":[]}
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE daily_uploads(data_date TEXT PRIMARY KEY,normalized_json TEXT,services_sha256 TEXT)")
+            db.execute("INSERT INTO daily_uploads VALUES(?,?,?)",(D,json.dumps(invoice),"a"*64))
+            state,detail=projection._manual_line_control(db,D,automatic,known)
+            self.assertEqual(state,"matched")
+            self.assertEqual((detail["manual_only_bills"],detail["ident_only_bills"]),(0,0))
+            self.assertEqual((detail["manual_only_lines"],detail["ident_only_lines"]),([],[]))
+            self.assertFalse(detail["truncated"])
+            changed={"data_date":D,
+                     "items":[dict(base,invoice="ord:1",service="Другая услуга")],
+                     "retail_items":[]}
+            state,detail=projection._manual_line_control(db,D,changed,known)
+            self.assertEqual(state,"manual_lines_mismatch")
+            self.assertEqual((detail["manual_only_bills"],detail["ident_only_bills"]),(1,1))
+            self.assertEqual(detail["manual_only_lines"][0]["service"],"Тестовая услуга")
+            self.assertEqual(detail["ident_only_lines"][0]["service"],"Другая услуга")
+            self.assertTrue(all("invoice" not in row and "patient" not in row
+                                for row in detail["manual_only_lines"]+detail["ident_only_lines"]))
+            # Same pre-approved doctor, but different whitespace/case in XLSX.
+            db.execute("UPDATE daily_uploads SET normalized_json=? WHERE data_date=?",
+                       (json.dumps({"data_date":D,"items":[
+                           dict(base,staff=" DENT   A. ")],"retail_items":[]}),D))
+            self.assertEqual(projection._manual_line_control(db,D,automatic,known)[0],"matched")
+            db.execute("UPDATE daily_uploads SET normalized_json=? WHERE data_date=?",
+                       ("{}",D))
+            self.assertEqual(projection._manual_line_control(db,D,automatic,known)[0],
+                             "manual_line_control_invalid")
 
     def test_service_projection_policy_has_no_historical_reference_gate(self):
         value={"activate_from":"2026-12-03","comparison_from":"2026-11-04",
@@ -459,6 +531,264 @@ class ReceiverTests(unittest.TestCase):
         )
         self.assertEqual(attention["state"],"attention")
         self.assertIn("03:00",attention["reason"])
+
+    def test_cash_fact_control_on_verified_reference_totals(self):
+        import cash_payments
+        # Synthetic rows reproduce the accepted 02.12 aggregate, not actual
+        # patient/receipt identities. Registration and serial are distinct.
+        regs = []
+        for i in (1, 2):
+            r = sample("cash_registers_v1")
+            r["external_id"] = "kkm:" + str(i)
+            r["data"]["registration_number"] = "test-reg-" + str(i)
+            regs.append(r)
+        self.send(self.parts("cash_registers_v1", [regs])[0])
+        receipts = []
+        for number, (i, serial, values) in enumerate((
+            (1, cash_payments.OOO_KKM, [1000]*20 + [166640]),
+            (2, cash_payments.IP_KKM, [1000]*7 + [360350]),
+        )):
+            for amount in values:
+                r = sample("cash_operations_v1")
+                r["external_id"] = "pi:" + str(len(receipts)+1)
+                r["data"].update(kkm_id="kkm:"+str(i), kkm_number=serial,
+                                 amount=v2.fmt(amount*10**10,10))
+                receipts.append(r)
+        core, n, unknown = projection._cash_fact_candidate(receipts, {"kkm:1","kkm:2"})
+        self.assertEqual((n, unknown), (29, 0))
+        self.assertEqual(core, {"cashOOO":186640.0,"cashIP":367350.0,"cashTotal":553990.0})
+        packets = self.parts("cash_operations_v1", [receipts[:15], receipts[15:]],
+                             start=D,end="2026-12-03")
+        with sqlite3.connect(":memory:") as manual:
+            manual.execute("CREATE TABLE cash_receipts_daily(data_date TEXT,payload_json TEXT)")
+            manual.execute("INSERT INTO cash_receipts_daily VALUES(?,?)",(D,json.dumps(core)))
+            before = list(manual.iterdump())
+            self.send(packets[0])
+            with self.store.connect() as c:
+                self.assertEqual(list(v2.finished_fact_days(c,self.sids["cash_operations_v1"],D)),[])
+            self.send(packets[1])
+            with self.store.connect() as c:
+                result=projection.report_fact_controls(manual,c,self.store,D)["cash"]
+            self.assertEqual(len(result),1)
+            self.assertEqual(result[0]["control"],"matched")
+            self.assertEqual(result[0]["coverage"],"partial_window")
+            self.assertFalse(result[0]["used_in_report"])
+            self.assertEqual(result[0]["confirmed_receipts"],29)
+            self.assertNotIn("cashTotal",result[0])
+            self.assertEqual(list(manual.iterdump()),before)
+            manual.execute("UPDATE cash_receipts_daily SET payload_json=?",
+                           (json.dumps(dict(core,cashTotal=553991)),))
+            with self.store.connect() as c:
+                result=projection.report_fact_controls(manual,c,self.store,D)["cash"]
+            self.assertEqual(result[0]["control"],"different")
+            self.assertFalse(result[0]["used_in_report"])
+        invalid=copy.deepcopy(receipts)
+        invalid[0]["data"]["kkm_number"]="unapproved-serial"
+        self.assertEqual(projection._cash_fact_candidate(invalid,{"kkm:1","kkm:2"})[2],1)
+        self.assertEqual(projection._cash_fact_candidate(receipts,set())[2],29)
+
+    def test_cash_r2_closed_core_projection_without_manual_record(self):
+        import cash_payments
+        day="2026-12-01"
+        end="2026-12-02"
+        regs=[]
+        for i in (1,2):
+            r=sample("cash_registers_v1")
+            r["external_id"]="kkm:"+str(i)
+            r["data"]["registration_number"]="test-reg-"+str(i)
+            regs.append(r)
+        self.send(self.parts("cash_registers_v1",[regs])[0])
+        receipts=[]
+        for i,serial,amounts in ((1,cash_payments.OOO_KKM,[1000]*20+[166640]),
+                                 (2,cash_payments.IP_KKM,[1000]*7+[360350])):
+            for amount in amounts:
+                r=sample("cash_operations_v1")
+                r["external_id"]="pi:"+str(len(receipts)+1)
+                r["data"].update(operation_date=day,occurred_at=day+"T03:00:00.0000000Z",
+                    kkm_id="kkm:"+str(i),kkm_number=serial,amount=v2.fmt(amount*10**10,10))
+                receipts.append(r)
+        old=self.parts("cash_operations_v1",[receipts],start=day,end=end)[0]
+        self.send(old)
+        full=self.parts("cash_operations_v1",[receipts],seq=2,coverage=v2.FULL,start=day,end=end)[0]
+        self.rejected(full,"UNPROVEN_FULL_REPORT")
+        full["query_sha256"]=v2.CASH_QUERY_R2
+        self.send(full)
+        self.assertEqual(self.send(old)["status"],"already_accepted")
+        downgrade=self.parts("cash_operations_v1",[receipts],seq=3,start=day,end=end)[0]
+        self.rejected(downgrade,"QUERY_REVISION_DOWNGRADE")
+        expected={"date":day,"cashOOO":186640.0,"cashIP":367350.0,"cashTotal":553990.0}
+        policy={"activate_from":day}
+        with sqlite3.connect(":memory:") as manual:
+            manual.execute("CREATE TABLE cash_receipts_daily(data_date TEXT,payload_json TEXT)")
+            records={}
+            before=list(manual.iterdump())
+            with self.store.connect() as c:
+                out,proof=projection.merge_cash_core(manual,c,self.store,policy,records)
+            self.assertEqual(out,{day:expected})
+            self.assertTrue(proof[0]["used_in_report"])
+            self.assertEqual(records,{})
+            self.assertEqual(list(manual.iterdump()),before)
+            # MTD mismatch must not silently overwrite an existing report.
+            with self.store.connect() as c:
+                out,_=projection.merge_cash_core(manual,c,self.store,policy,{day:{"cashTotal":1}})
+            self.assertEqual(out,{})
+            manual.execute("INSERT INTO cash_receipts_daily VALUES(?,?)",(day,json.dumps(expected)))
+            with self.store.connect() as c:
+                out,proof=projection.merge_cash_core(manual,c,self.store,policy,{day:dict(expected,paidServicesTotal=777)})
+            self.assertEqual(out,{day:expected})
+            self.assertEqual(proof[0]["control"],"matched")
+            manual.execute("UPDATE cash_receipts_daily SET payload_json=?",(json.dumps(dict(expected,cashOOO=186641,cashTotal=553991)),))
+            with self.store.connect() as c:
+                out,proof=projection.merge_cash_core(manual,c,self.store,policy,{})
+            self.assertEqual(out,{})
+            self.assertEqual(proof[0]["control"],"different")
+        broken=copy.deepcopy(receipts[0])
+        broken["data"].update(kkm_id=None,kkm_number=None,operation_kind="unknown",status="unknown")
+        broken["unavailable_fields"]+=["kkm_id","kkm_number","operation_kind","status"]
+        invalid=self.parts("cash_operations_v1",[[broken]],seq=3,coverage=v2.FULL,start=day,end=end)[0]
+        invalid["query_sha256"]=v2.CASH_QUERY_R2
+        self.rejected(invalid,"FULL_CASH_CORE")
+        open_day=self.parts("cash_operations_v1",[[]],seq=3,coverage=v2.FULL,start="2026-12-04",end="2026-12-05")[0]
+        open_day["query_sha256"]=v2.CASH_QUERY_R2
+        self.rejected(open_day,"CASH_CLOSED_WINDOW")
+
+    def test_visit_fact_control_preserves_unknown_classification(self):
+        visits=[]
+        for i in range(37):
+            r=sample("completed_visits_v1")
+            r["external_id"]=str(i+100)
+            r["data"].update(appointment_id=r["external_id"],
+                             starts_at="2026-12-02T03:00:00.0000000Z",
+                             ends_at="2026-12-02T03:33:20.0000000Z",
+                             actual_seconds="2000.0000000")
+            visits.append(r)
+        visits[-1]["data"].update(ends_at="2026-12-02T05:52:33.4680000Z",
+                                  actual_seconds="10353.4680000")
+        facts=projection._visit_fact_candidate(visits,D)
+        self.assertEqual(facts["completed"],37)
+        self.assertEqual(facts["actual_seconds"],"82353.4680000")
+        self.assertEqual(facts["unclassified"],37)
+        self.assertIsNone(facts["primary"])
+        self.assertIsNone(facts["repeat"])
+        # The agreed category arithmetic, not a change to the pinned sender.
+        classified=copy.deepcopy(visits)
+        for i,r in enumerate(classified):
+            r["data"]["visit_kind"]="primary" if i<2 else "consulted" if i<6 else "repeat"
+        facts=projection._visit_fact_candidate(classified,D)
+        self.assertEqual((facts["primary"],facts["repeat"],facts["unclassified"]),(2,35,0))
+        self.send(self.parts("completed_visits_v1",[visits],start=D,end="2026-12-03")[0])
+        with sqlite3.connect(":memory:") as manual:
+            manual.execute("CREATE TABLE daily_uploads(data_date TEXT,normalized_json TEXT)")
+            manual.execute("INSERT INTO daily_uploads VALUES(?,?)",
+                (D,json.dumps({"overall":{D:{"Первичные":2,"Повторные":31,"Отконсультированные":4}}})))
+            before=list(manual.iterdump())
+            with self.store.connect() as c:
+                result=projection.report_fact_controls(manual,c,self.store,D)["completed_visits"]
+            self.assertEqual(len(result),1)
+            self.assertEqual(result[0]["control"],"total_only_matched")
+            self.assertEqual(result[0]["unclassified"],37)
+            self.assertFalse(result[0]["used_in_report"])
+            self.assertEqual(list(manual.iterdump()),before)
+        full=self.parts("completed_visits_v1",[visits],seq=2,coverage=v2.FULL,
+                        start=D,end="2026-12-03")[0]
+        self.rejected(full,"UNPROVEN_FULL_REPORT")
+
+    def test_visit_r2_classification_full_closed_compatibility_and_read_view(self):
+        day="2026-12-01"
+        end="2026-12-02"
+        visits=[]
+        for i in range(37):
+            r=sample("completed_visits_v1")
+            r["external_id"]=str(i+100)
+            r["data"].update(appointment_id=r["external_id"],visit_date=day,
+                starts_at=day+"T03:00:00.0000000Z",ends_at=day+"T03:00:01.0000000Z",
+                actual_seconds="1.0000000",plan_starts_at=day+"T02:00:00.0000000Z",
+                plan_ends_at=day+"T04:00:00.0000000Z",
+                visit_kind="primary" if i<2 else "consulted" if i<6 else "repeat")
+            r["unavailable_fields"]=[x for x in r["unavailable_fields"]
+                if x not in ("visit_kind","plan_starts_at","plan_ends_at")]
+            visits.append(r)
+        legacy=self.parts("completed_visits_v1",[[sample("completed_visits_v1")]])[0]
+        self.send(legacy)
+        packet=self.parts("completed_visits_v1",[visits],seq=2,coverage=v2.FULL,start=day,end=end)[0]
+        self.rejected(packet,"UNPROVEN_FULL_REPORT")
+        packet["query_sha256"]=v2.VISIT_QUERY_R2
+        self.send(packet)
+        self.assertEqual(self.send(legacy)["status"],"already_accepted")
+        downgrade=self.parts("completed_visits_v1",[[sample("completed_visits_v1")]],seq=3)[0]
+        self.rejected(downgrade,"QUERY_REVISION_DOWNGRADE")
+        self.assertEqual(self.store.status(self.sids["completed_visits_v1"])["last_applied_coverage"],v2.FULL)
+        mappings={"dent":{"Dent A.":"Dent Doctor"},"structure":{},"lab":{}}
+        policy={"activate_from":day,"provider_links":{"11":"Dent A."}}
+        source={day:{"date":day,"cashTotal":900,"primary":0,"repeat":0}}
+        with sqlite3.connect(":memory:") as manual:
+            manual.execute("CREATE TABLE daily_uploads(data_date TEXT,normalized_json TEXT,completed_sha256 TEXT)")
+            before=list(manual.iterdump())
+            with self.store.connect() as c:
+                out, proof=projection.merge_completed_visits(manual,c,self.store,policy,source,mappings,set())
+            self.assertEqual((out[day]["primary"],out[day]["repeat"],out[day]["dentRepeat"]),(2,35,35))
+            self.assertEqual(out[day]["cashTotal"],900)
+            self.assertEqual(source[day]["repeat"],0)
+            self.assertEqual(list(manual.iterdump()),before)
+            self.assertTrue(proof[0]["used_in_report"])
+            # No stored management record: the same applied visit facts
+            # produce a count-only MTD view, never a financial zero/record.
+            with self.store.connect() as c:
+                out, proof=projection.merge_completed_visits(manual,c,self.store,policy,{},mappings,set())
+            self.assertEqual(out[day],{"date":day,"primary":2,"repeat":35,
+                "dentPrimary":2,"dentRepeat":35,"clinicPrimary":0,"clinicRepeat":0})
+            self.assertTrue(proof[0]["used_in_report"])
+            records={}
+            with patch.object(v2,"configured_store",return_value=self.store), patch.object(
+                    v2,"private_config",return_value=policy), patch.dict("os.environ",{"AZ_IDENT_V2_SERVICE_POLICY":"synthetic"}), patch.object(
+                    projection,"merge_services",return_value=([],[],{"service_state":"automatic_ready",
+                        "comparison_from":day,"automatic_days":[]})):
+                _,_,metadata=projection.project(manual,[],[],mappings,set(),records=records)
+            self.assertEqual(records,{})
+            self.assertEqual(metadata["completed_visit_days"],[out[day]])
+            self.assertTrue(metadata["report_fact_controls"]["completed_visits"][0]["used_in_report"])
+            self.assertEqual(list(manual.iterdump()),before)
+            manual.execute("INSERT INTO daily_uploads VALUES(?,?,?)",
+                (day,json.dumps({"overall":{day:{"Первичные":3,"Повторные":31,"Отконсультированные":4}}}),"a"*64))
+            with self.store.connect() as c:
+                out, proof=projection.merge_completed_visits(manual,c,self.store,policy,source,mappings,set())
+            self.assertEqual(out,{})
+            self.assertEqual(proof[0]["control"],"different")
+            self.assertFalse(proof[0]["used_in_report"])
+        unknown=copy.deepcopy(visits[0])
+        unknown["data"]["visit_kind"]="unknown"
+        unknown["unavailable_fields"].append("visit_kind")
+        invalid=self.parts("completed_visits_v1",[[unknown]],seq=3,coverage=v2.FULL,start=day,end=end)[0]
+        invalid["query_sha256"]=v2.VISIT_QUERY_R2
+        self.rejected(invalid,"FULL_VISIT_EVIDENCE")
+        open_day=self.parts("completed_visits_v1",[[]],seq=3,coverage=v2.FULL,start="2026-12-04",end="2026-12-05")[0]
+        open_day["query_sha256"]=v2.VISIT_QUERY_R2
+        self.rejected(open_day,"VISIT_CLOSED_WINDOW")
+        # A complete empty day is real evidence; an absent day is not zero.
+        gap=self.parts("completed_visits_v1",[[]],seq=3,coverage=v2.FULL,
+                       start="2026-12-03",end="2026-12-04")[0]
+        gap["query_sha256"]=v2.VISIT_QUERY_R2
+        self.send(gap)
+        with sqlite3.connect(":memory:") as manual:
+            manual.execute("CREATE TABLE daily_uploads(data_date TEXT,normalized_json TEXT,completed_sha256 TEXT)")
+            with self.store.connect() as c:
+                out,_=projection.merge_completed_visits(manual,c,self.store,policy,{},mappings,set())
+            self.assertEqual(set(out),{day})
+            zero=self.parts("completed_visits_v1",[[]],seq=4,coverage=v2.FULL,
+                            start="2026-12-02",end="2026-12-03")[0]
+            zero["query_sha256"]=v2.VISIT_QUERY_R2
+            self.send(zero)
+            with self.store.connect() as c:
+                out,_=projection.merge_completed_visits(manual,c,self.store,policy,{},mappings,set())
+            self.assertEqual(set(out),{day,"2026-12-02","2026-12-03"})
+            self.assertEqual(out["2026-12-03"]["repeat"],35)
+            partial=self.parts("completed_visits_v1",[[]],seq=5,coverage="partial_window",
+                               start="2026-12-03",end="2026-12-04")[0]
+            partial["query_sha256"]=v2.VISIT_QUERY_R2
+            self.send(partial)
+            with self.store.connect() as c:
+                out,_=projection.merge_completed_visits(manual,c,self.store,policy,{},mappings,set())
+            self.assertNotIn("2026-12-03",out)
 
     def test_unregistered_https_routes_are_closed(self):
         app=Flask(__name__)

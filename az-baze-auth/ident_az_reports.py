@@ -5,7 +5,7 @@ one matching saved control day. Never merge patient HMACs with legacy names,
 replace manual rows, write report_data, or promote partial cash/visit streams.
 """
 from collections import Counter, defaultdict
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 import json
 import os
@@ -14,6 +14,8 @@ import sqlite3
 
 import doctor_service_totals
 import management_lab
+import cash_payments
+import completed_visit_totals
 import ident_az_v2 as v2
 
 
@@ -79,12 +81,19 @@ def bill_signatures(payload, known):
     """
     day=payload["data_date"]
     bills=defaultdict(list)
+    # Legacy XLSX often varies whitespace/case between saved doctor text and
+    # registry spellings. Only a *unique* normalized registered alias is usable.
+    normalized=defaultdict(set)
+    for source,targets in known.items():
+        normalized[doctor_service_totals._name(source)].update(targets)
     for layer in ("items","retail_items"):
         rows=payload.get(layer,[])
         v2.need(isinstance(rows,list),"REFERENCE_ROWS")
         for r in rows:
             v2.need(r.get("date")==day and r.get("invoice") not in (None,""),"REFERENCE_BILL")
             staff=known.get(r.get("staff"),set())
+            if not staff:
+                staff=normalized.get(doctor_service_totals._name(r.get("staff")),set())
             v2.need(len(staff)==1,"REFERENCE_PROVIDER")
             direction,display=next(iter(staff))
             bills[str(r["invoice"])].append((direction,display,norm_group(r["group"]),
@@ -118,6 +127,99 @@ def snapshot_rows(c,sid,snapshot,day):
     return [json.loads(r[0]) for r in c.execute(
         "SELECT row_json FROM snapshot_rows WHERE stream_id=? AND snapshot_id=? AND day=? ORDER BY external_id",
         (sid,snapshot,day))]
+
+
+def _control_cents(value):
+    """Strict cent-comparison of independently normalized report values."""
+    v2.need(value is not None and type(value) is not bool, "MANUAL_CONTROL_INVALID")
+    n=Decimal(str(value))
+    v2.need(n.is_finite(), "MANUAL_CONTROL_INVALID")
+    cents=n*100
+    v2.need(cents==cents.to_integral_value(), "MANUAL_CONTROL_PRECISION")
+    return int(cents)
+
+
+def _doctor_control(value):
+    v2.need(type(value) is dict and value.get("complete") is True,
+            "MANUAL_DOCTOR_CONTROL_INCOMPLETE")
+    out={}
+    for direction in ("dentists", "clinicDocs"):
+        rows=value.get(direction)
+        v2.need(type(rows) is dict, "MANUAL_DOCTOR_CONTROL_INCOMPLETE")
+        out[direction]={str(name):_control_cents(amount) for name,amount in rows.items()}
+    return out
+
+
+def _manual_control(manual_doctor, manual_lab, automatic_doctor, automatic_lab):
+    """Compare only matching dates/metrics, not invoice PKs or cash vs services.
+
+    No historical manual counterpart -> auto may be used, but comparison status
+    must explicitly say so. A present but invalid/different manual control
+    must never be silently replaced by the automatic read-view.
+    """
+    if manual_doctor is None and manual_lab is None:
+        return "no_manual_control"
+    try:
+        if manual_doctor is not None:
+            if _doctor_control(manual_doctor)!=_doctor_control(automatic_doctor):
+                return "manual_doctor_mismatch"
+        if manual_lab is not None:
+            v2.need(type(manual_lab) is dict and
+                    type(manual_lab.get("orders")) is int and
+                    manual_lab["orders"]>=0, "MANUAL_LAB_CONTROL_INCOMPLETE")
+            v2.need(_control_cents(manual_lab.get("services"))==
+                    _control_cents(automatic_lab.get("services")) and
+                    manual_lab["orders"]==automatic_lab.get("orders"),
+                    "MANUAL_LAB_CONTROL_MISMATCH")
+    except (v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError) as exc:
+        return getattr(exc,"code","manual_control_incomplete").lower()
+    return "matched"
+
+
+def _manual_line_control(conn, day, auto_payload, known):
+    """Independent invoice-line verification, without trusting legacy bill IDs.
+
+    A differing service/group/quantity can hide behind equal doctor totals.
+    We compare grouped bill signatures and expose only aggregate discrepancy
+    counts (no patient names, invoice numbers or source rows in the API).
+    """
+    try:
+        row=conn.execute(
+            "SELECT normalized_json FROM daily_uploads "
+            "WHERE data_date=? AND services_sha256 IS NOT NULL AND services_sha256<>''",
+            (day,),
+        ).fetchone()
+        if row is None:
+            return "no_manual_control", None
+        manual=json.loads(row[0])
+        v2.need(type(manual) is dict and manual.get("data_date")==day,
+                "MANUAL_LINE_CONTROL_INVALID")
+        left=bill_signatures(manual,known)
+        right=bill_signatures(auto_payload,known)
+        missing=left-right
+        extra=right-left
+        # Diagnostic samples never expose patient IDs or legacy/new invoice IDs.
+        # Group at the service/provider level; do not send whole invoice bills.
+        def sample(counter):
+            aggregate=Counter()
+            for bill,occurrences in counter.items():
+                for direction,display,group,service,qty,amount,layer in bill:
+                    aggregate[(direction,display,group,service,str(qty),str(amount),layer)]+=occurrences
+            result=[]
+            for (direction,display,group,service,qty,amount,layer),count in sorted(aggregate.items())[:20]:
+                result.append({"direction":direction,"provider":display,"group":group,
+                               "service":service,"quantity":qty,"amount":amount,
+                               "layer":layer,"count":count})
+            return result,len(aggregate)>20
+        only_manual,manual_cut=sample(missing)
+        only_ident,ident_cut=sample(extra)
+        diff={"manual_only_bills":sum(missing.values()),
+              "ident_only_bills":sum(extra.values()),
+              "manual_only_lines":only_manual,"ident_only_lines":only_ident,
+              "truncated":manual_cut or ident_cut}
+        return ("matched" if left==right else "manual_lines_mismatch"),diff
+    except (sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+        return "manual_line_control_invalid",None
 
 
 def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, ignored):
@@ -179,13 +281,33 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
                         and laboratory[0]["orders"] is not None,"REPORT_PROJECTION")
                 comparison["automatic_doctors"]=doctors[0]
                 comparison["automatic_laboratory"]=laboratory[0]
-                comparison["status"]="complete"
+                control=_manual_control(manual_doctors.get(d),manual_lab.get(d),doctors[0],laboratory[0])
+                # Inspect the raw manual source for every date, including days
+                # where an invalid manual file produced no normalized summary.
+                line_control,detail=_manual_line_control(conn,d,payload,known)
+                if detail is not None:
+                    comparison["line_discrepancies"]=detail
+                comparison["manual_line_control"]=line_control
+                if line_control!="no_manual_control" and (
+                    manual_doctors.get(d) is None or manual_lab.get(d) is None
+                ):
+                    control="manual_control_incomplete"
+                elif control in ("matched","no_manual_control") and line_control not in ("matched","no_manual_control"):
+                    control=line_control
+                comparison["manual_control"]=control
+                comparison["status"]="complete" if control in ("matched","no_manual_control") else "different"
                 if d>=policy["activate_from"]:
-                    new_doctors.extend(doctors)
-                    new_lab.extend(laboratory)
-                    comparison["used_in_report"]=True
-                    metadata["automatic_days"].append({"date":d,"observed_at":observed,
-                        "latest_coverage":latest})
+                    if control not in ("matched","no_manual_control"):
+                        # The accepted source remains immutable, but the prior
+                        # manual read-view wins until the divergence is resolved.
+                        comparison["reason"]="MANUAL_CONTROL_MISMATCH"
+                        metadata["blocked_days"].append(d)
+                    else:
+                        new_doctors.extend(doctors)
+                        new_lab.extend(laboratory)
+                        comparison["used_in_report"]=True
+                        metadata["automatic_days"].append({"date":d,"observed_at":observed,
+                            "latest_coverage":latest,"control":control})
             except v2.Rejected as exc:
                 # An unmapped/new provider blocks only this day's aggregate,
                 # never the raw IDENT snapshot or unrelated days.
@@ -211,7 +333,383 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
            sorted(lab_by_day.values(),key=lambda r:r["date"]), metadata
 
 
-def project(conn, doctor_days, lab_days, mappings, ignored):
+def _cash_fact_candidate(rows, registers):
+    """Only proven positive fiscal receipts; no synthetic invoice or payer facts.
+
+    LEGAL_BY_KKM uses the serial from the receipt, not the fiscal registration
+    number in the register dictionary. The existing sender proves the pair.
+    """
+    sums = {"ooo": 0, "ip": 0}
+    count = 0
+    unresolved = 0
+    for row in rows:
+        d = row["data"]
+        amount = v2.money(d["amount"], 10)
+        if amount <= 0:
+            continue
+        legal = cash_payments.LEGAL_BY_KKM.get(d["kkm_number"])
+        if (d["status"] != "posted" or d["operation_kind"] != "receipt"
+                or d["source_kind"] != "PaymentsIn"
+                or d["kkm_id"] not in registers or legal is None):
+            unresolved += 1
+            continue
+        sums[legal] += amount
+        count += 1
+    # Match the existing cash core's two-decimal report boundary, after exact
+    # integer accumulation at source precision. Do not round individual rows.
+    from decimal import localcontext
+    with localcontext() as ctx:
+        ctx.prec = 50
+        money = lambda n: Decimal(n).scaleb(-10)
+        core = {key: float(money(value)) for key, value in (
+            ("cashOOO", sums["ooo"]), ("cashIP", sums["ip"]),
+            ("cashTotal", sums["ooo"] + sums["ip"]))}
+    return cash_payments.cash_core_payload(core), count, unresolved
+
+
+CASH_CORE_FIELDS=("cashOOO","cashIP","cashTotal")
+
+
+def _cash_core_cents(payload):
+    v2.need(isinstance(payload,dict),"CASH_CORE_INVALID")
+    result={field:_control_cents(payload[field]) for field in CASH_CORE_FIELDS}
+    v2.need(all(0<=n<=9007199254740991 for n in result.values())
+            and result["cashOOO"]+result["cashIP"]==result["cashTotal"],"CASH_CORE_SPLIT")
+    return result
+
+
+def _cash_register_ids(c,store):
+    sid=registered_stream(store,"cash_registers_v1")
+    if sid is None:
+        return set()
+    head=c.execute("SELECT snapshot_id FROM dictionary_heads WHERE stream_id=?",(sid,)).fetchone()
+    if head is None:
+        return set()
+    return {r[0] for r in c.execute(
+        "SELECT external_id FROM snapshot_rows WHERE stream_id=? AND snapshot_id=?",(sid,head[0]))}
+
+
+def merge_cash_core(conn,c,store,policy,records):
+    """Authoritative positive receipt totals ONLY, not all 'Счета и оплаты'.
+
+    Never infer invoice dues, paid services, payer identity matches or provider
+    allocation from these movements. An independent monthly read view leaves
+    the existing financial snapshot and raw manual data untouched.
+    """
+    sid=registered_stream(store,"cash_operations_v1")
+    if sid is None:
+        return {},[]
+    eligible={r[0] for r in c.execute(
+        "SELECT day FROM day_heads WHERE stream_id=? AND invalidated=0 "
+        "AND full_snapshot_id=latest_snapshot_id",(sid,))}
+    fulls={day:rows for day,coverage,_,applied,rows in
+           v2.finished_fact_days(c,sid,policy["activate_from"])
+           if coverage==v2.FULL and applied is not None and day in eligible}
+    if not fulls:
+        return {},[]
+    registers=_cash_register_ids(c,store)
+    updates={}
+    diagnostics=[]
+    for month in sorted({day[:7] for day in fulls}):
+        manual={}
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='cash_receipts_daily'").fetchone():
+            for day,raw in conn.execute(
+                "SELECT data_date,payload_json FROM cash_receipts_daily WHERE substr(data_date,1,7)=?",(month,)):
+                try:
+                    manual[day]=_cash_core_cents(json.loads(raw))
+                except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
+                    manual[day]=None
+        auto={}
+        for day,rows in sorted(fulls.items()):
+            if day[:7]!=month:
+                continue
+            try:
+                payload,_,unresolved=_cash_fact_candidate(rows,registers)
+                v2.need(not unresolved,"CASH_RECEIPTS_UNRESOLVED")
+                candidate=_cash_core_cents(payload)
+                control=("no_manual_control" if day not in manual else
+                         "matched" if manual[day]==candidate else "different")
+            except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
+                candidate=None
+                control="comparison_impossible"
+            use=control in ("no_manual_control","matched")
+            if use:
+                auto[day]=candidate
+            diagnostics.append({"date":day,"control":control,"used_in_report":False})
+        if not auto:
+            continue
+        days={day:value for day,value in manual.items() if value is not None}
+        days.update(auto)
+        targets=sorted(set(auto)|{day for day in records if day.startswith(month+"-")})
+        total=dict.fromkeys(CASH_CORE_FIELDS,0)
+        used=set()
+        cursor=date.fromisoformat(month+"-01")
+        end=date.fromisoformat(targets[-1])
+        while cursor<=end:
+            day=cursor.isoformat()
+            if day not in days:
+                break
+            for field in CASH_CORE_FIELDS:
+                total[field]+=days[day][field]
+            if day in auto:
+                used.add(day)
+            if day in targets and used:
+                # A stored MTD cash value is a second independent control.
+                # A mismatch never replaces the existing displayed cash.
+                record=records.get(day,{})
+                try:
+                    matches=all(record.get(field) in (None,"") or
+                                _control_cents(record[field])==total[field]
+                                for field in CASH_CORE_FIELDS)
+                    v2.need(matches and all(n<=9007199254740991 for n in total.values()),
+                            "CASH_MTD_MISMATCH")
+                    updates[day]={"date":day,**{field:total[field]/100 for field in CASH_CORE_FIELDS}}
+                    for proof in diagnostics:
+                        if proof["date"] in used:
+                            proof["used_in_report"]=True
+                except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
+                    pass
+            cursor+=timedelta(days=1)
+    return updates,diagnostics
+
+
+def _visit_fact_candidate(rows, day):
+    """Preserve completed facts even when the sender cannot classify visits."""
+    categories = {"primary": completed_visit_totals.PRIMARY,
+                  "repeat": completed_visit_totals.REPEAT[0],
+                  "consulted": completed_visit_totals.REPEAT[1]}
+    overall = dict.fromkeys(categories.values(), 0)
+    unknown = 0
+    seconds = 0
+    for row in rows:
+        d = row["data"]
+        v2.need(d["visit_date"] == day and d["status"] == "completed",
+                "VISIT_DAY")
+        seconds += v2.money(d["actual_seconds"], 7)
+        category = categories.get(d["visit_kind"])
+        if category is None:
+            unknown += 1
+        else:
+            overall[category] += 1
+    counts = None if unknown else completed_visit_totals.day_counts(
+        {"overall": {day: overall}}, day)
+    return {"completed": len(rows), "actual_seconds": v2.fmt(seconds, 7),
+            "unclassified": unknown,
+            "primary": None if counts is None else counts[0],
+            "repeat": None if counts is None else counts[1]}
+
+
+def _cash_manual_control(conn, day, candidate, unresolved):
+    if unresolved:
+        return "comparison_impossible"
+    try:
+        row = conn.execute("SELECT payload_json FROM cash_receipts_daily "
+                           "WHERE data_date=?", (day,)).fetchone()
+        if row is None:
+            return "no_manual_control"
+        manual = json.loads(row[0])
+        if not isinstance(manual, dict):
+            return "comparison_impossible"
+        expected = {key: _control_cents(manual[key]) for key in candidate}
+        observed = {key: _control_cents(value) for key, value in candidate.items()}
+        return "matched" if expected == observed else "different"
+    except (sqlite3.Error, ValueError, TypeError, KeyError, ArithmeticError):
+        return "comparison_impossible"
+
+
+def _visit_manual_control(conn, day, candidate):
+    try:
+        row = conn.execute("SELECT normalized_json FROM daily_uploads "
+                           "WHERE data_date=?", (day,)).fetchone()
+        if row is None:
+            return "no_manual_control"
+        manual = completed_visit_totals.day_counts(json.loads(row[0]), day)
+        if manual is None:
+            return "comparison_impossible"
+        if candidate["unclassified"]:
+            # Agreement of the overall count never proves the two categories.
+            return ("total_only_matched" if sum(manual) == candidate["completed"]
+                    else "different")
+        return ("matched" if manual == (candidate["primary"], candidate["repeat"])
+                else "different")
+    except (sqlite3.Error, ValueError, TypeError, KeyError, ArithmeticError):
+        return "comparison_impossible"
+
+
+def report_fact_controls(conn, c, store, start):
+    """Read-view adapter for existing cash and completed-visit profiles.
+
+    The currently pinned PR312 profiles are partial-only: PaymentsIn is not
+    the full cash XLSX (invoice due and allocation are unavailable), and the
+    wire visit_kind is unknown. The accepted fact components can be checked
+    against the existing daily sources, but cannot overwrite report_data.
+    Expose only aggregate control results, never source/patient/receipt IDs.
+    """
+    result = {"cash": [], "completed_visits": []}
+    register_stream = registered_stream(store, "cash_registers_v1")
+    registers = set()
+    if register_stream:
+        head = c.execute("SELECT snapshot_id FROM dictionary_heads "
+                         "WHERE stream_id=?", (register_stream,)).fetchone()
+        if head:
+            registers = {r[0] for r in c.execute(
+                "SELECT external_id FROM snapshot_rows WHERE stream_id=? AND snapshot_id=?",
+                (register_stream, head[0]))}
+    for dataset, key in (("cash_operations_v1", "cash"),
+                         ("completed_visits_v1", "completed_visits")):
+        sid = registered_stream(store, dataset)
+        if sid is None:
+            continue
+        for day, coverage, observed, applied, rows in v2.finished_fact_days(c, sid, start):
+            entry = {"date": day, "coverage": coverage, "observed_at": observed,
+                     "used_in_report": False}
+            if coverage == "unavailable":
+                entry["control"] = "comparison_impossible"
+                entry["reason"] = "SOURCE_UNAVAILABLE"
+            elif dataset == "cash_operations_v1":
+                core, count, unresolved = _cash_fact_candidate(rows, registers)
+                entry.update(confirmed_receipts=count,
+                             unresolved_positive_operations=unresolved,
+                             control=_cash_manual_control(conn, day, core, unresolved),
+                             reason="CASH_REPORT_INCOMPLETE")
+            else:
+                facts = _visit_fact_candidate(rows, day)
+                entry.update(completed=facts["completed"],
+                             unclassified=facts["unclassified"],
+                             control=_visit_manual_control(conn, day, facts),
+                             reason="VISIT_CLASSIFICATION_UNPROVEN" if facts["unclassified"]
+                                    else "VISIT_REPORT_INCOMPLETE")
+            # A finished partial or unavailable snapshot is not a full report,
+            # even if the known aggregate exactly matches a manual reference.
+            # Do not expose candidate money/counts as the displayed report.
+            result[key].append(entry)
+    return result
+
+
+def _visit_day_projection(rows, day, links, known):
+    facts = _visit_fact_candidate(rows, day)
+    v2.need(not facts["unclassified"], "VISIT_CLASSIFICATION_UNPROVEN")
+    counts = {"primary": facts["primary"], "repeat": facts["repeat"]}
+    directions = dict.fromkeys(completed_visit_totals.DIRECTION_FIELDS, 0)
+    for row in rows:
+        d = row["data"]
+        # Overall counts never depend on knowing a doctor or direction.
+        name = links.get(d["provider_id"])
+        targets = known.get(name, set())
+        if len(targets)!=1:
+            directions = dict.fromkeys(directions, None)
+            break
+        direction, _ = next(iter(targets))
+        prefix = {"dent":"dent", "structure":"clinic"}.get(direction)
+        if prefix:
+            suffix = "Primary" if d["visit_kind"]=="primary" else "Repeat"
+            directions[prefix+suffix] += 1
+    counts.update(directions)
+    return counts
+
+
+def merge_completed_visits(conn, c, store, policy, records, mappings, ignored):
+    """Replace only the existing six completed counters in the read-view.
+
+    A complete, closed and applied R2 snapshot is required. Existing manual
+    files compare independently; a damaged file or disagreement blocks that
+    day's replacement. No daily gap is treated as a zero. Visit-only dates
+    are returned as count-only read-view values, never financial records.
+    No DB or original archive is modified.
+    """
+    sid = registered_stream(store,"completed_visits_v1")
+    if sid is None:
+        return {}, []
+    known = approved_names(mappings, ignored)
+    start = policy["activate_from"]
+    fulls = {day: rows for day, coverage, _, applied, rows in
+             v2.finished_fact_days(c, sid, start)
+             if coverage==v2.FULL and applied is not None}
+    if not fulls:
+        return {}, []
+    # Only authoritative day heads are eligible, including correction
+    # invalidation. The newest partial/unavailable snapshot blocks stale use.
+    eligible = {r[0] for r in c.execute(
+        "SELECT day FROM day_heads WHERE stream_id=? AND invalidated=0 "
+        "AND full_snapshot_id=latest_snapshot_id", (sid,))}
+    fulls = {day: rows for day, rows in fulls.items() if day in eligible}
+    if not fulls:
+        return {}, []
+    fields = ("primary","repeat",*completed_visit_totals.DIRECTION_FIELDS)
+    def manual_days(month):
+        result = {}
+        for day, raw, marker in conn.execute(
+            "SELECT data_date,normalized_json,completed_sha256 FROM daily_uploads "
+            "WHERE substr(data_date,1,7)=?", (month,)):
+            try:
+                payload = json.loads(raw)
+                counts = completed_visit_totals.day_counts(payload, day)
+                if counts is None:
+                    if marker:
+                        result[day] = None
+                    continue
+                directions = completed_visit_totals.direction_day_counts(payload, day)
+                result[day] = dict(zip(fields[:2],counts))
+                result[day].update(directions or dict.fromkeys(fields[2:],None))
+            except (ValueError,TypeError,KeyError,ArithmeticError):
+                if marker:
+                    result[day] = None
+        return result
+    updates = {}
+    diagnostics = []
+    for month in sorted({day[:7] for day in fulls}):
+        manual = manual_days(month)
+        automatic = {}
+        for day, rows in sorted(fulls.items()):
+            if day[:7]!=month:
+                continue
+            candidate = _visit_day_projection(rows, day, policy["provider_links"], known)
+            current = manual.get(day)
+            control = "no_manual_control"
+            if day in manual:
+                control = "matched" if current is not None and current==candidate else "different"
+            used = control in ("matched","no_manual_control")
+            if used:
+                automatic[day] = candidate
+            diagnostics.append({"date":day,"control":control,"used_in_report":False,
+                                "eligible":used})
+        if not automatic:
+            continue
+        days = {day:counts for day,counts in manual.items() if counts is not None}
+        days.update(automatic)
+        targets = sorted({day for day in records if day.startswith(month+"-")} | set(automatic))
+        if not targets:
+            continue
+        end = date.fromisoformat(targets[-1])
+        cursor = date.fromisoformat(month+"-01")
+        total = dict.fromkeys(fields,0)
+        used_days = set()
+        # A previous stored MTD count is not evidence for a missing individual
+        # day. Only a contiguous set of daily facts can generate new MTD.
+        while cursor<=end:
+            day = cursor.isoformat()
+            if day not in days:
+                break
+            value = days[day]
+            for field in fields:
+                total[field] = (total[field]+value[field]
+                                if total[field] is not None and value[field] is not None else None)
+            if day in automatic:
+                used_days.add(day)
+            if day in targets and used_days:
+                # A missing management record is not a missing visit day.
+                # The count-only result never fabricates financial values.
+                updates[day] = completed_visit_totals.overlay_counts(
+                    records.get(day,{}),day,{day:dict(total)})
+                for entry in diagnostics:
+                    if entry["date"] in used_days:
+                        entry["used_in_report"] = True
+            cursor += timedelta(days=1)
+    return updates, diagnostics
+
+
+def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
     """Failure or unconfigured integration leaves the old API rows intact."""
     metadata={"service_state":"not_activated","automatic_days":[]}
     try:
@@ -240,6 +738,48 @@ def project(conn, doctor_days, lab_days, mappings, ignored):
             d,l,proof=merge_services(conn,c,store,v2.private_config(path),
                                      doctor_days,lab_days,mappings,ignored)
             metadata.update(proof)
+            metadata["report_fact_controls"] = report_fact_controls(
+                conn, c, store, proof["comparison_from"])
+            if records is not None:
+                try:
+                    cash, cash_control = merge_cash_core(conn,c,store,v2.private_config(path),records)
+                    metadata["cash_core_days"]=[cash[day] for day in sorted(cash)]
+                    metadata["cash_core_control"]=cash_control
+                    by_day={entry["date"]:entry for entry in cash_control}
+                    for entry in metadata["report_fact_controls"]["cash"]:
+                        proof_entry=by_day.get(entry["date"])
+                        if proof_entry is not None:
+                            entry["used_in_report"]=proof_entry["used_in_report"]
+                            entry["control"]=proof_entry["control"]
+                            # Only the three cash core fields have been replaced.
+                            entry["reason"]="CASH_CORE_ONLY" if proof_entry["used_in_report"] else "CASH_CORE_NOT_REPLACED"
+                except (sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+                    metadata["cash_core_days"]=[]
+                    metadata["cash_core_reason"]="CASH_PROJECTION_UNAVAILABLE"
+                try:
+                    updates, visit_control = merge_completed_visits(
+                        conn,c,store,v2.private_config(path),records,mappings,ignored)
+                    # Keep finance/backup date selection on the existing
+                    # report_data map. Independent visit-only dates travel
+                    # solely as a six-counter MTD read-view.
+                    fields = ("primary","repeat",*completed_visit_totals.DIRECTION_FIELDS)
+                    metadata["completed_visit_days"] = [
+                        {"date":day,**{field:updates[day][field] for field in fields}}
+                        for day in sorted(updates)]
+                    records.update({day:updates[day] for day in updates if day in records})
+                    metadata["completed_visit_control"] = visit_control
+                    by_day = {item["date"]:item for item in visit_control}
+                    for entry in metadata["report_fact_controls"]["completed_visits"]:
+                        proof_entry = by_day.get(entry["date"])
+                        if proof_entry is None:
+                            continue
+                        entry["used_in_report"] = proof_entry["used_in_report"]
+                        entry["control"] = proof_entry["control"]
+                        entry["reason"] = (None if proof_entry["used_in_report"]
+                                           else "VISIT_REPORT_NOT_REPLACED")
+                except (sqlite3.Error, v2.Rejected, ValueError, TypeError, KeyError, ArithmeticError):
+                    metadata["completed_visit_control"] = []
+                    metadata["completed_visit_reason"] = "VISIT_PROJECTION_UNAVAILABLE"
             return d,l,metadata
     except v2.Rejected as exc:
         metadata.update(service_state="blocked",reason=exc.code)

@@ -76,7 +76,10 @@ const money=n=>n===''||n==null||Number.isNaN(+n)?'':new Intl.NumberFormat('ru-RU
 const num=n=>n===''||n==null||Number.isNaN(+n)?0:+n;
 const pct=n=>n===''||n==null||!isFinite(n)?'':new Intl.NumberFormat('ru-RU',{style:'percent',maximumFractionDigits:1}).format(n);
 const count=n=>n===''||n==null||!isFinite(n)?'':new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(n);
-function syncProviderNames(store){Object.values(store||{}).forEach(r=>{Object.keys(r?.dentists||{}).forEach(n=>{if(n&&!dentists.includes(n))dentists.push(n)});Object.keys(r?.clinicDocs||{}).forEach(n=>{if(n&&!clinicDocs.includes(n))clinicDocs.push(n)})});return store}
+function managementDisplayName(name){return name==='Назыров Уктам Алиевич'?'Назыров Уктамжон Жумавоевич':name}
+function managementStableName(name){return name==='Назыров Уктамжон Жумавоевич'?'Назыров Уктам Алиевич':name}
+// Display alias only: keep legacy payment keys, manual snapshots and staff layout untouched.
+function syncProviderNames(store){Object.values(store||{}).forEach(r=>{Object.keys(r?.dentists||{}).forEach(raw=>{const n=managementStableName(raw);if(n&&!dentists.includes(n))dentists.push(n)});Object.keys(r?.clinicDocs||{}).forEach(raw=>{const n=managementStableName(raw);if(n&&!clinicDocs.includes(n))clinicDocs.push(n)})});return store}
 function loadStore(){try{return JSON.parse(localStorage.getItem(STORAGE_KEY)||'{}')}catch{return {}}}
 function saveStore(v){localStorage.setItem(STORAGE_KEY,JSON.stringify(v))}
 function blankRecord(date){return {date,plan:'',factMedicine:'',factLab:'',cashTotal:'',billedTotal:'',cashOOO:'',cashIP:'',cashUnallocated:'',pp25:'',avg25:'',primary:'',repeat:'',dentPrimary:'',dentRepeat:'',dentists:Object.fromEntries(dentists.map(x=>[x,''])),dentistsLegal:{},clinicPrimary:'',clinicRepeat:'',clinicDocs:Object.fromEntries(clinicDocs.map(x=>[x,''])),clinicDocsLegal:{},labOrders:'',labRevenue:'',labLegal:{ooo:0,ip:0},dentCashOOO:'',dentCashIP:'',clinicCashOOO:'',clinicCashIP:'',labCashOOO:'',labCashIP:'',leadsDent:'',leadsDentLost:'',leadsClinic:'',leadsReserve:''}}
@@ -85,9 +88,9 @@ function derive(r){const d=new Date(r.date+'T12:00:00');const day=d.getDate();co
 function inputMetric(container,label,key,type='money',auto=false,compact=false){const box=document.createElement('div');box.className='metric'+(auto?' auto':'')+(compact?' compact':'');box.innerHTML=`<label>${label}</label><input ${auto?'readonly':''} data-key="${key}" data-type="${type}" inputmode="decimal">`;container.appendChild(box);return box.querySelector('input')}
 function renderStructure(){syncProviderNames(loadStore());const g=$('#generalGrid');g.innerHTML='';[['План','plan','money'],['Должно быть','due','money',1],['Факт','cashTotal','money',1],['Выставлено счетов','billedTotal','money',1,1],['ДС ООО','cashOOO','money',1,1],['ДС ИП','cashIP','money',1,1],['% выполнения плана месяца','execution','pct',1],['ПП 2025 на этот день','pp25','count'],['ср. чек 2025','avg25','money'],['Первичный приём','primary','count'],['Повторный приём','repeat','count'],['ПП в день','ppDay','count',1],['Оплатившие пациенты','paidPatients','count',1],['Средний чек на оплатившего пациента','avgCheck','money',1]].forEach(x=>inputMetric(g,...x));
 const ds=$('#dentSummary');ds.innerHTML='';[['Первичный приём','dentPrimary','count'],['Повторный приём','dentRepeat','count'],['ПП в день','dentPPDay','count',1],['Выручка стоматологии','dentRev','money',1],['Оплатившие пациенты','paidDentPatients','count',1],['Средний чек на оплатившего пациента','dentAvg','money',1]].forEach(x=>inputMetric(ds,...x));
-const db=$('#dentDoctors');db.innerHTML='';(typeof window.azManagementStaffNames==='function'?window.azManagementStaffNames('dentists'):dentists).forEach(name=>{const tr=document.createElement('tr');tr.innerHTML=`<td>${name}</td><td><input data-doctor-type="dentists" data-doctor="${name}" inputmode="decimal"></td>`;db.appendChild(tr)});
+const db=$('#dentDoctors');db.innerHTML='';(typeof window.azManagementStaffNames==='function'?window.azManagementStaffNames('dentists'):dentists).forEach(name=>{const tr=document.createElement('tr');tr.innerHTML=`<td>${managementDisplayName(name)}</td><td><input data-doctor-type="dentists" data-doctor="${name}" inputmode="decimal"></td>`;db.appendChild(tr)});
 const cs=$('#clinicSummary');cs.innerHTML='';[['Первичный приём','clinicPrimary','count'],['Повторный приём','clinicRepeat','count'],['ПП в день','clinicPPDay','count',1],['Выручка клиники','clinicRev','money',1],['Оплатившие пациенты','paidClinicPatients','count',1],['Средний чек на оплатившего пациента','clinicAvg','money',1]].forEach(x=>inputMetric(cs,...x));
-const cb=$('#clinicDoctors');cb.innerHTML='';(typeof window.azManagementStaffNames==='function'?window.azManagementStaffNames('clinicDocs'):clinicDocs).forEach(name=>{const tr=document.createElement('tr');tr.innerHTML=`<td>${name}</td><td><input data-doctor-type="clinicDocs" data-doctor="${name}" inputmode="decimal"></td>`;cb.appendChild(tr)});
+const cb=$('#clinicDoctors');cb.innerHTML='';(typeof window.azManagementStaffNames==='function'?window.azManagementStaffNames('clinicDocs'):clinicDocs).forEach(name=>{const tr=document.createElement('tr');tr.innerHTML=`<td>${managementDisplayName(name)}</td><td><input data-doctor-type="clinicDocs" data-doctor="${name}" inputmode="decimal"></td>`;cb.appendChild(tr)});
 const lg=$('#labGrid');lg.innerHTML='';
 if(typeof LAB_PAID_PERIODS!=='undefined'){
   inputMetric(lg,'Количество заказов (по загруженным датам)','managementLabOrders','count',true);
@@ -104,10 +107,10 @@ const mg=$('#marketingGrid');mg.innerHTML='';[['Стоматология — ц�
 }
 function getSelectedDate(){return $('#reportDate').value}
 function fillRecord(r){
-const d=derive(r),paidOnly=typeof window.azDoctorHasPaidForDate==='function'&&window.azDoctorHasPaidForDate(r.date)&&!loadStore()[r.date];
+const d=derive(r),noManual=!Object.prototype.hasOwnProperty.call(loadStore(),r.date),autoWithoutManual=noManual&&!!window.azManagementIdentDaily?.day(r.date),visitWithoutManual=noManual&&!!window.azManagementIdentDaily?.visit?.(r.date),cashWithoutManual=noManual&&!!window.azManagementIdentDaily?.cash?.(r.date),paidOnly=typeof window.azDoctorHasPaidForDate==='function'&&window.azDoctorHasPaidForDate(r.date)&&noManual;
 
 if(typeof window.azPaidEconomicsForDate==='function')Object.assign(d,window.azPaidEconomicsForDate(r.date,paidOnly?null:r));
-document.querySelectorAll('[data-key]').forEach(inp=>{const k=inp.dataset.key,t=inp.dataset.type,v=paidOnly&&inp.readOnly&&!['dentRev','clinicRev','paidPatients','paidDentPatients','paidClinicPatients','dentAvg','clinicAvg'].includes(k)?null:d[k];if(inp.readOnly){inp.value=t==='money'?money(v):t==='pct'?pct(v):count(v)}else{inp.value=v??''}});
+document.querySelectorAll('[data-key]').forEach(inp=>{const k=inp.dataset.key,t=inp.dataset.type,provenPaidCount=['paidPatients','paidDentPatients','paidClinicPatients'].includes(k)&&d[k]!=null,visitValue=window.azManagementIdentDaily?.visitMetric?.(r.date,k,noManual?null:r),cashValue=window.azManagementIdentDaily?.cashMetric?.(r.date,k,noManual?null:r),sourceValue=visitValue!==undefined?visitValue:cashValue,paidKey=['dentRev','clinicRev','paidPatients','paidDentPatients','paidClinicPatients','dentAvg','clinicAvg'].includes(k),v=sourceValue!==undefined?sourceValue:autoWithoutManual&&inp.readOnly&&!provenPaidCount?null:(visitWithoutManual||cashWithoutManual)&&!provenPaidCount&&!(paidOnly&&paidKey)?null:paidOnly&&inp.readOnly&&!paidKey?null:d[k];if(sourceValue!==undefined)inp.readOnly=true;if(inp.readOnly){inp.value=autoWithoutManual&&v===null?'—':(visitWithoutManual||cashWithoutManual||sourceValue!==undefined)&&v===null?'—':t==='money'?money(v):t==='pct'?pct(v):count(v)}else{inp.value=v??''}});
 if(typeof LAB_PAID_PERIODS!=='undefined'){
   const from=r.date.slice(0,7)+'-01',lab=window.azManagementLab?.view(from,r.date);
   for(const [field,key,formatter] of [['Orders','orders',count],['Paid','paid',money],['Services','services',money],['Avg','avg',money]]){
@@ -118,10 +121,11 @@ if(typeof LAB_PAID_PERIODS!=='undefined'){
   }
 }
 document.querySelectorAll('[data-doctor]').forEach(inp=>{const original=(d[inp.dataset.doctorType]||{})[inp.dataset.doctor]??'';inp.value=typeof window.azDoctorPaidValue==='function'?window.azDoctorPaidValue(r.date,inp.dataset.doctorType,inp.dataset.doctor,original):original});
+// Read-only IDENT service amounts are selected by the existing service source projection.
 }
 function collectRecord(){const date=getSelectedDate(),existing=loadStore()[date]||blankRecord(date);const r={...existing,date,dentists:{...(existing.dentists||{})},clinicDocs:{...(existing.clinicDocs||{})}};document.querySelectorAll('[data-key]:not([readonly])').forEach(inp=>r[inp.dataset.key]=inp.value.trim());document.querySelectorAll('[data-doctor]').forEach(inp=>{if(typeof window.azDoctorHasPaidForDate==='function'&&window.azDoctorHasPaidForDate(date))return;r[inp.dataset.doctorType][inp.dataset.doctor]=inp.value.trim()});return r}
 function refreshAutos(){fillRecord(collectRecord())}
-function loadDate(){const date=getSelectedDate();if(!date)return;const store=loadStore();const r=store[date]||blankRecord(date);fillRecord(r);$('#status').textContent=store[date]?`Загружена сохранённая запись за ${new Date(date+'T12:00:00').toLocaleDateString('ru-RU')}`:'Новая запись — пока не сохранена';}
+function loadDate(){const date=getSelectedDate();if(!date)return;const store=loadStore();const r=store[date]||blankRecord(date);fillRecord(r);$('#status').textContent=window.azManagementIdentDaily?.dateStatus(date,!!store[date])||(store[date]?`Загружена сохранённая запись за ${new Date(date+'T12:00:00').toLocaleDateString('ru-RU')}`:'Новая запись — пока не сохранена');}
 function saveDate(){const r=collectRecord();if(!r.date)return;const store=loadStore();store[r.date]=r;saveStore(store);fillRecord(r);$('#status').textContent='Сохранено в этом браузере: '+new Date(r.date+'T12:00:00').toLocaleString('ru-RU');}
 function deleteDate(){const date=getSelectedDate();if(!date||!confirm('Удалить сохранённую запись за выбранную дату?'))return;const s=loadStore();delete s[date];saveStore(s);loadDate();}
 function latestMonthlyRecords(year,startMonth,endMonth){const s=loadStore(),rows=Object.values(s).filter(r=>{const d=new Date(r.date+'T12:00:00');return d.getFullYear()===year&&d.getMonth()+1>=startMonth&&d.getMonth()+1<=endMonth});const by={};rows.forEach(r=>{const m=new Date(r.date+'T12:00:00').getMonth()+1;if(!by[m]||r.date>by[m].date)by[m]=r});return Object.values(by).sort((a,b)=>a.date.localeCompare(b.date))}
@@ -137,10 +141,11 @@ function init(){renderStructure();const ys=$('#year');const cy=new Date().getFul
 init();
 </script>
 <script src="./seed-data.js?v=20260827-2"></script>
+<script src="./management-ident-daily.js?v=20261205-3"></script>
 <script src="./management-staff-layout.js?v=20261110-1"></script>
 <script src="./doctor-balance.js?v=20261118-7"></script>
 <script src="./management-lab.js?v=20261125-lab-fix-1"></script>
-<script src="./period-view.js?v=20261125-lab-fix-1"></script>
+<script src="./period-view.js?v=20261125-lab-fix-1&amp;visits=20261205-1&amp;cash=20261205-1"></script>
 <script src="./management-mobile-layout.js?v=20261029-paid-two-views-3"></script>
 <script src="./secure-import.js?v=20260831-1"></script>
 <script id="az-ident-service-alert-script" src="/assets/ident-service-alert.js?v=20261205-1"></script>
