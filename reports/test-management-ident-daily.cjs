@@ -48,6 +48,21 @@ test('unapplied, partial, duplicated or invalid days never appear as verified',(
   assert.equal(view.day('2026-12-04'),null);
 });
 
+test('manual mismatch is visible in the existing date status, without new columns',()=>{
+  const contract={service_state:'automatic_ready',automatic_days:[
+    {date:'2026-12-03',observed_at:'2026-12-05T08:00:07Z'}],
+    comparison_days:[{date:'2026-12-04',status:'different',
+      reason:'MANUAL_CONTROL_MISMATCH',manual_control:'manual_lines_mismatch',
+      line_discrepancies:{manual_only_bills:2,ident_only_bills:3}}]};
+  view.configure(days,contract);
+  assert.equal(view.latestDate(manual),'2026-12-04');
+  assert.equal(view.day('2026-12-04'),null);
+  const status=view.dateStatus('2026-12-04',true);
+  assert.match(status,/ТРЕБУЕТ ВНИМАНИЯ/);
+  assert.match(status,/не заменили ручной источник/);
+  assert.match(status,/ручных 2, IDENT 3/);
+});
+
 test('original paid fields and columns survive; no additional money widgets',()=>{
   const index=fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
   const menu=fs.readFileSync(path.join(__dirname,'menu.html'),'utf8');
