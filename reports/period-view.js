@@ -593,23 +593,6 @@
     // Other date metrics keep the original addDateMetric presence check.
     return addMetric(tbody,label,cls,months,(_derived,_rows,month)=>getter(month),formatter,important,key,true);
   }
-  function addVisitDateMetric(tbody,label,cls,months,getter,formatter,key='',important=false){
-    // Leave the protected legacy financial renderer exactly as it was.
-    // The visit-only view supplies a per-metric input, never a financial row.
-    const values=months.map(m=>m.visit?
-      window.azManagementIdentDaily?.visitMetric?.(m.visit.date,key,m.target===m.visit.date?m.r:null):undefined);
-    if(values.every(v=>v===undefined))
-      return addDateMetric(tbody,label,cls,months,getter,formatter,key,important);
-    const cells=months.map((m,i)=>values[i]===undefined?m:{...m,
-      r:{visitOnlyValue:values[i]},d:null});
-    addDateMetric(tbody,label,cls,cells,(d,r)=>Object.hasOwn(r,'visitOnlyValue')?r.visitOnlyValue:getter(d,r),
-      formatter,key,important);
-    const row=tbody.lastElementChild;
-    months.forEach((m,i)=>{
-      if(values[i]!==undefined&&row?.cells?.[i+1])
-        row.cells[i+1].title='Приёмы по '+m.visit.date+' (с начала месяца)';
-    });
-  }
   function addDateManagementStaffMetric(tbody,kind,entry,cls,months,getter,formatter,key){
     return markManagementStaffRow(
       addDateDoctorMetric(tbody,(typeof managementDisplayName==='function'?managementDisplayName(entry.name):entry.name),cls,months,getter,formatter,key,false),
@@ -661,6 +644,23 @@
     return rawOrNull(column.economics?.[keys[scope]]);
   }
   function renderDateComparison(){
+    const addVisitDateMetric=(tbody,label,cls,months,getter,formatter,key='',important=false)=>{
+    // Leave the protected legacy financial renderer exactly as it was.
+    // The visit-only view supplies a per-metric input, never a financial row.
+    const values=months.map(m=>m.visit?
+      window.azManagementIdentDaily?.visitMetric?.(m.visit.date,key,m.target===m.visit.date?m.r:null):undefined);
+    if(values.every(v=>v===undefined))
+      return addDateMetric(tbody,label,cls,months,getter,formatter,key,important);
+    const cells=months.map((m,i)=>values[i]===undefined?m:{...m,
+      r:{visitOnlyValue:values[i]},d:null});
+    addDateMetric(tbody,label,cls,cells,(d,r)=>Object.hasOwn(r,'visitOnlyValue')?r.visitOnlyValue:getter(d,r),
+      formatter,key,important);
+    const row=tbody.lastElementChild;
+    months.forEach((m,i)=>{
+      if(values[i]!==undefined&&row?.cells?.[i+1])
+        row.cells[i+1].title='Приёмы по '+m.visit.date+' (с начала месяца)';
+    });
+    };
     const date=document.getElementById('reportDate').value;if(!date)return;const base=new Date(date+'T12:00:00'),year=base.getFullYear(),day=base.getDate(),selectedMonth=base.getMonth()+1,range=document.getElementById('compareRange').value,store=loadStore();
     const monthly=document.getElementById('dateViewMode').value==='monthly';
     const months=compareMonths(range,selectedMonth).map(month=>{
