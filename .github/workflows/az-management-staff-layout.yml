@@ -8,6 +8,10 @@ on:
       - 'reports/index.html'
       - 'reports/period-view.js'
       - 'reports/management-staff-layout.js'
+      - 'reports/management-ident-daily.js'
+      - 'reports/doctor-balance.js'
+      - 'reports/menu.html'
+      - 'reports/test-management-ident-daily.cjs'
       - '.github/workflows/az-management-staff-layout.yml'
   workflow_dispatch:
 
@@ -52,7 +56,10 @@ jobs:
       - name: JavaScript syntax
         run: |
           node --check reports/management-staff-layout.js
+          node --check reports/management-ident-daily.js
+          node --check reports/doctor-balance.js
           node --check reports/period-view.js
+          node --test reports/test-management-ident-daily.cjs
           python - <<'PY'
           import re
           from pathlib import Path
