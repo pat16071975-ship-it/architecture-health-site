@@ -532,6 +532,102 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(attention["state"],"attention")
         self.assertIn("03:00",attention["reason"])
 
+    def test_cash_fact_control_on_verified_reference_totals(self):
+        import cash_payments
+        # Synthetic rows reproduce the accepted 02.12 aggregate, not actual
+        # patient/receipt identities. Registration and serial are distinct.
+        regs = []
+        for i in (1, 2):
+            r = sample("cash_registers_v1")
+            r["external_id"] = "kkm:" + str(i)
+            r["data"]["registration_number"] = "test-reg-" + str(i)
+            regs.append(r)
+        self.send(self.parts("cash_registers_v1", [regs])[0])
+        receipts = []
+        for number, (i, serial, values) in enumerate((
+            (1, cash_payments.OOO_KKM, [1000]*20 + [166640]),
+            (2, cash_payments.IP_KKM, [1000]*7 + [360350]),
+        )):
+            for amount in values:
+                r = sample("cash_operations_v1")
+                r["external_id"] = "pi:" + str(len(receipts)+1)
+                r["data"].update(kkm_id="kkm:"+str(i), kkm_number=serial,
+                                 amount=v2.fmt(amount*10**10,10))
+                receipts.append(r)
+        core, n, unknown = projection._cash_fact_candidate(receipts, {"kkm:1","kkm:2"})
+        self.assertEqual((n, unknown), (29, 0))
+        self.assertEqual(core, {"cashOOO":186640.0,"cashIP":367350.0,"cashTotal":553990.0})
+        packets = self.parts("cash_operations_v1", [receipts[:15], receipts[15:]],
+                             start=D,end="2026-12-03")
+        with sqlite3.connect(":memory:") as manual:
+            manual.execute("CREATE TABLE cash_receipts_daily(data_date TEXT,payload_json TEXT)")
+            manual.execute("INSERT INTO cash_receipts_daily VALUES(?,?)",(D,json.dumps(core)))
+            before = list(manual.iterdump())
+            self.send(packets[0])
+            with self.store.connect() as c:
+                self.assertEqual(list(v2.finished_fact_days(c,self.sids["cash_operations_v1"],D)),[])
+            self.send(packets[1])
+            with self.store.connect() as c:
+                result=projection.report_fact_controls(manual,c,self.store,D)["cash"]
+            self.assertEqual(len(result),1)
+            self.assertEqual(result[0]["control"],"matched")
+            self.assertEqual(result[0]["coverage"],"partial_window")
+            self.assertFalse(result[0]["used_in_report"])
+            self.assertEqual(result[0]["confirmed_receipts"],29)
+            self.assertNotIn("cashTotal",result[0])
+            self.assertEqual(list(manual.iterdump()),before)
+            manual.execute("UPDATE cash_receipts_daily SET payload_json=?",
+                           (json.dumps(dict(core,cashTotal=553991)),))
+            with self.store.connect() as c:
+                result=projection.report_fact_controls(manual,c,self.store,D)["cash"]
+            self.assertEqual(result[0]["control"],"different")
+            self.assertFalse(result[0]["used_in_report"])
+        invalid=copy.deepcopy(receipts)
+        invalid[0]["data"]["kkm_number"]="unapproved-serial"
+        self.assertEqual(projection._cash_fact_candidate(invalid,{"kkm:1","kkm:2"})[2],1)
+        self.assertEqual(projection._cash_fact_candidate(receipts,set())[2],29)
+
+    def test_visit_fact_control_preserves_unknown_classification(self):
+        visits=[]
+        for i in range(37):
+            r=sample("completed_visits_v1")
+            r["external_id"]=str(i+100)
+            r["data"].update(appointment_id=r["external_id"],
+                             starts_at="2026-12-02T03:00:00.0000000Z",
+                             ends_at="2026-12-02T03:33:20.0000000Z",
+                             actual_seconds="2000.0000000")
+            visits.append(r)
+        visits[-1]["data"].update(ends_at="2026-12-02T05:52:33.4680000Z",
+                                  actual_seconds="10353.4680000")
+        facts=projection._visit_fact_candidate(visits,D)
+        self.assertEqual(facts["completed"],37)
+        self.assertEqual(facts["actual_seconds"],"82353.4680000")
+        self.assertEqual(facts["unclassified"],37)
+        self.assertIsNone(facts["primary"])
+        self.assertIsNone(facts["repeat"])
+        # The agreed category arithmetic, not a change to the pinned sender.
+        classified=copy.deepcopy(visits)
+        for i,r in enumerate(classified):
+            r["data"]["visit_kind"]="primary" if i<2 else "consulted" if i<6 else "repeat"
+        facts=projection._visit_fact_candidate(classified,D)
+        self.assertEqual((facts["primary"],facts["repeat"],facts["unclassified"]),(2,35,0))
+        self.send(self.parts("completed_visits_v1",[visits],start=D,end="2026-12-03")[0])
+        with sqlite3.connect(":memory:") as manual:
+            manual.execute("CREATE TABLE daily_uploads(data_date TEXT,normalized_json TEXT)")
+            manual.execute("INSERT INTO daily_uploads VALUES(?,?)",
+                (D,json.dumps({"overall":{D:{"Первичные":2,"Повторные":31,"Отконсультированные":4}}})))
+            before=list(manual.iterdump())
+            with self.store.connect() as c:
+                result=projection.report_fact_controls(manual,c,self.store,D)["completed_visits"]
+            self.assertEqual(len(result),1)
+            self.assertEqual(result[0]["control"],"total_only_matched")
+            self.assertEqual(result[0]["unclassified"],37)
+            self.assertFalse(result[0]["used_in_report"])
+            self.assertEqual(list(manual.iterdump()),before)
+        full=self.parts("completed_visits_v1",[visits],seq=2,coverage=v2.FULL,
+                        start=D,end="2026-12-03")[0]
+        self.rejected(full,"UNPROVEN_FULL_REPORT")
+
     def test_unregistered_https_routes_are_closed(self):
         app=Flask(__name__)
         v2.register(app)

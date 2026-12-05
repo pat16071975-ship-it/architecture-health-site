@@ -367,6 +367,26 @@ def same_totals(got, expected):
     need(type(got) is dict and canonical(got)==canonical(expected),"CONTROL_TOTALS")
 
 
+def finished_fact_days(c, sid, start):
+    """Read only finished multipart windows, never in-flight accepted parts.
+
+    Coverage is deliberately preserved. A finished partial packet is not an
+    applied full window and cannot become an authoritative report source.
+    """
+    for day_key, snapshot_id, coverage, observed_at, applied_at in c.execute("""
+        SELECT h.day,s.snapshot_id,s.coverage,s.observed_at,s.applied_at
+        FROM day_heads h
+        JOIN snapshots s ON s.stream_id=h.stream_id
+                        AND s.snapshot_id=h.latest_snapshot_id
+        WHERE h.stream_id=? AND h.day>=?
+        ORDER BY h.day
+        """, (sid, start)):
+        rows = [json.loads(row[0]) for row in c.execute(
+            "SELECT row_json FROM snapshot_rows WHERE stream_id=? AND snapshot_id=? "
+            "AND day=? ORDER BY external_id", (sid, snapshot_id, day_key))]
+        yield day_key, coverage, observed_at, applied_at, rows
+
+
 class Registration:
     """One already registered organization/source; seven independent streams."""
     def __init__(self, obj):

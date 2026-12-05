@@ -14,6 +14,8 @@ import sqlite3
 
 import doctor_service_totals
 import management_lab
+import cash_payments
+import completed_visit_totals
 import ident_az_v2 as v2
 
 
@@ -331,6 +333,153 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
            sorted(lab_by_day.values(),key=lambda r:r["date"]), metadata
 
 
+def _cash_fact_candidate(rows, registers):
+    """Only proven positive fiscal receipts; no synthetic invoice or payer facts.
+
+    LEGAL_BY_KKM uses the serial from the receipt, not the fiscal registration
+    number in the register dictionary. The existing sender proves the pair.
+    """
+    sums = {"ooo": 0, "ip": 0}
+    count = 0
+    unresolved = 0
+    for row in rows:
+        d = row["data"]
+        amount = v2.money(d["amount"], 10)
+        if amount <= 0:
+            continue
+        legal = cash_payments.LEGAL_BY_KKM.get(d["kkm_number"])
+        if (d["status"] != "posted" or d["operation_kind"] != "receipt"
+                or d["source_kind"] != "PaymentsIn"
+                or d["kkm_id"] not in registers or legal is None):
+            unresolved += 1
+            continue
+        sums[legal] += amount
+        count += 1
+    # Match the existing cash core's two-decimal report boundary, after exact
+    # integer accumulation at source precision. Do not round individual rows.
+    from decimal import localcontext
+    with localcontext() as ctx:
+        ctx.prec = 50
+        money = lambda n: Decimal(n).scaleb(-10)
+        core = {key: float(money(value)) for key, value in (
+            ("cashOOO", sums["ooo"]), ("cashIP", sums["ip"]),
+            ("cashTotal", sums["ooo"] + sums["ip"]))}
+    return cash_payments.cash_core_payload(core), count, unresolved
+
+
+def _visit_fact_candidate(rows, day):
+    """Preserve completed facts even when the sender cannot classify visits."""
+    categories = {"primary": completed_visit_totals.PRIMARY,
+                  "repeat": completed_visit_totals.REPEAT[0],
+                  "consulted": completed_visit_totals.REPEAT[1]}
+    overall = dict.fromkeys(categories.values(), 0)
+    unknown = 0
+    seconds = 0
+    for row in rows:
+        d = row["data"]
+        v2.need(d["visit_date"] == day and d["status"] == "completed",
+                "VISIT_DAY")
+        seconds += v2.money(d["actual_seconds"], 7)
+        category = categories.get(d["visit_kind"])
+        if category is None:
+            unknown += 1
+        else:
+            overall[category] += 1
+    counts = None if unknown else completed_visit_totals.day_counts(
+        {"overall": {day: overall}}, day)
+    return {"completed": len(rows), "actual_seconds": v2.fmt(seconds, 7),
+            "unclassified": unknown,
+            "primary": None if counts is None else counts[0],
+            "repeat": None if counts is None else counts[1]}
+
+
+def _cash_manual_control(conn, day, candidate, unresolved):
+    if unresolved:
+        return "comparison_impossible"
+    try:
+        row = conn.execute("SELECT payload_json FROM cash_receipts_daily "
+                           "WHERE data_date=?", (day,)).fetchone()
+        if row is None:
+            return "no_manual_control"
+        manual = json.loads(row[0])
+        if not isinstance(manual, dict):
+            return "comparison_impossible"
+        expected = {key: _control_cents(manual[key]) for key in candidate}
+        observed = {key: _control_cents(value) for key, value in candidate.items()}
+        return "matched" if expected == observed else "different"
+    except (sqlite3.Error, ValueError, TypeError, KeyError, ArithmeticError):
+        return "comparison_impossible"
+
+
+def _visit_manual_control(conn, day, candidate):
+    try:
+        row = conn.execute("SELECT normalized_json FROM daily_uploads "
+                           "WHERE data_date=?", (day,)).fetchone()
+        if row is None:
+            return "no_manual_control"
+        manual = completed_visit_totals.day_counts(json.loads(row[0]), day)
+        if manual is None:
+            return "comparison_impossible"
+        if candidate["unclassified"]:
+            # Agreement of the overall count never proves the two categories.
+            return ("total_only_matched" if sum(manual) == candidate["completed"]
+                    else "different")
+        return ("matched" if manual == (candidate["primary"], candidate["repeat"])
+                else "different")
+    except (sqlite3.Error, ValueError, TypeError, KeyError, ArithmeticError):
+        return "comparison_impossible"
+
+
+def report_fact_controls(conn, c, store, start):
+    """Read-view adapter for existing cash and completed-visit profiles.
+
+    The currently pinned PR312 profiles are partial-only: PaymentsIn is not
+    the full cash XLSX (invoice due and allocation are unavailable), and the
+    wire visit_kind is unknown. The accepted fact components can be checked
+    against the existing daily sources, but cannot overwrite report_data.
+    Expose only aggregate control results, never source/patient/receipt IDs.
+    """
+    result = {"cash": [], "completed_visits": []}
+    register_stream = registered_stream(store, "cash_registers_v1")
+    registers = set()
+    if register_stream:
+        head = c.execute("SELECT snapshot_id FROM dictionary_heads "
+                         "WHERE stream_id=?", (register_stream,)).fetchone()
+        if head:
+            registers = {r[0] for r in c.execute(
+                "SELECT external_id FROM snapshot_rows WHERE stream_id=? AND snapshot_id=?",
+                (register_stream, head[0]))}
+    for dataset, key in (("cash_operations_v1", "cash"),
+                         ("completed_visits_v1", "completed_visits")):
+        sid = registered_stream(store, dataset)
+        if sid is None:
+            continue
+        for day, coverage, observed, applied, rows in v2.finished_fact_days(c, sid, start):
+            entry = {"date": day, "coverage": coverage, "observed_at": observed,
+                     "used_in_report": False}
+            if coverage == "unavailable":
+                entry["control"] = "comparison_impossible"
+                entry["reason"] = "SOURCE_UNAVAILABLE"
+            elif dataset == "cash_operations_v1":
+                core, count, unresolved = _cash_fact_candidate(rows, registers)
+                entry.update(confirmed_receipts=count,
+                             unresolved_positive_operations=unresolved,
+                             control=_cash_manual_control(conn, day, core, unresolved),
+                             reason="CASH_REPORT_INCOMPLETE")
+            else:
+                facts = _visit_fact_candidate(rows, day)
+                entry.update(completed=facts["completed"],
+                             unclassified=facts["unclassified"],
+                             control=_visit_manual_control(conn, day, facts),
+                             reason="VISIT_CLASSIFICATION_UNPROVEN" if facts["unclassified"]
+                                    else "VISIT_REPORT_INCOMPLETE")
+            # A finished partial or unavailable snapshot is not a full report,
+            # even if the known aggregate exactly matches a manual reference.
+            # Do not expose candidate money/counts as the displayed report.
+            result[key].append(entry)
+    return result
+
+
 def project(conn, doctor_days, lab_days, mappings, ignored):
     """Failure or unconfigured integration leaves the old API rows intact."""
     metadata={"service_state":"not_activated","automatic_days":[]}
@@ -360,6 +509,8 @@ def project(conn, doctor_days, lab_days, mappings, ignored):
             d,l,proof=merge_services(conn,c,store,v2.private_config(path),
                                      doctor_days,lab_days,mappings,ignored)
             metadata.update(proof)
+            metadata["report_fact_controls"] = report_fact_controls(
+                conn, c, store, proof["comparison_from"])
             return d,l,metadata
     except v2.Rejected as exc:
         metadata.update(service_state="blocked",reason=exc.code)
