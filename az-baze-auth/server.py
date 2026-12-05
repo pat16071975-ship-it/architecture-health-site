@@ -188,51 +188,6 @@ TRANSITIONS_COMPACT_CSS = r"""
 """
 
 
-IDENT_ATTENTION_BANNER = r"""
-<div id="azIdentAttention" hidden role="status" aria-live="polite" style="position:sticky;top:0;z-index:1400;margin:0 auto 12px;width:min(1040px,96%);padding:12px 16px;border:2px solid #a34a41;border-radius:10px;background:#fff0ec;color:#6b2420;font:600 13px/1.5 Montserrat,Arial,sans-serif;box-shadow:0 10px 24px rgba(0,0,0,.12)">
-  <strong id="azIdentAttentionTitle">ТРЕБУЕТ ВНИМАНИЯ</strong>
-  <span id="azIdentAttentionText" style="display:block;font-weight:400"></span>
-</div>
-<script>
-(() => {
-  const box=document.getElementById('azIdentAttention');
-  const label=document.getElementById('azIdentAttentionTitle');
-  const detail=document.getElementById('azIdentAttentionText');
-  if(!box||!label||!detail)return;
-  async function refresh(){
-    try{
-      const response=await fetch('/api/uploads/ident-services-status',{
-        credentials:'same-origin',cache:'no-store'
-      });
-      if(!response.ok)throw new Error('status');
-      const info=await response.json();
-      if(info.state==='ok'){box.hidden=true;return;}
-      label.textContent=info.state==='updating'?'ОБНОВЛЕНИЕ ДАННЫХ IDENT':'ТРЕБУЕТ ВНИМАНИЯ';
-      detail.textContent=String(info.reason||'Не удалось подтвердить полноту выгрузки услуг IDENT.')+
-        (info.last_success?' Последняя полная выгрузка: '+info.last_success+'.':'');
-      box.style.borderColor=info.state==='updating'?'#b59662':'#a34a41';
-      box.style.background=info.state==='updating'?'#fff8e8':'#fff0ec';
-      box.hidden=false;
-    }catch(error){
-      label.textContent='ТРЕБУЕТ ВНИМАНИЯ';
-      detail.textContent='Статус автоматической выгрузки IDENT недоступен.';
-      box.hidden=false;
-    }
-  }
-  refresh();
-  window.setInterval(refresh,60000);
-})();
-</script>
-"""
-
-
-def inject_ident_attention(html):
-    if 'id="azIdentAttention"' in html:
-        return html
-    return re.sub(r"(<body\b[^>]*>)",lambda m:m.group(1)+"\n"+IDENT_ATTENTION_BANNER,
-                  html,count=1,flags=re.IGNORECASE)
-
-
 def _inject_before_head_close(html, fragment):
     if fragment.split('id="', 1)[1].split('"', 1)[0] in html:
         return html
@@ -323,13 +278,6 @@ def tune_report_response(response):
             )
         if getattr(g, "user", None):
             html = section_navigation.inject_navigation(html, request.path)
-            # One visible warning on existing main, uploads and management pages.
-            # The status is polled after page load; no background writes.
-            if (request.path in ("/", "/uploads/", "/reports/",
-                                 "/reports/management/")
-                    and {"section5", "reports"} &
-                    set(app_core.user_permissions(g.user))):
-                html = inject_ident_attention(html)
         response.set_data(html)
 
     return response
