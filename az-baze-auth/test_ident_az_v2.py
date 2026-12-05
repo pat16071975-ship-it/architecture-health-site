@@ -387,22 +387,48 @@ class ReceiverTests(unittest.TestCase):
             with self.store.connect() as c:
                 a,b,meta=projection.merge_services(manual,c,self.store,policy,doctors,lab,mappings,set())
             self.assertEqual(a,[doctors[0],{"date":"2026-12-03","complete":True,"dentists":{"Dent Doctor":120.0},"clinicDocs":{}},
-                                {"date":"2026-12-04","complete":True,"dentists":{"Dent Doctor":500.0},"clinicDocs":{}}])
+                                doctors[1]])
             self.assertEqual(b,[lab[0],{"date":"2026-12-03","services":120.0,"orders":1},
-                                {"date":"2026-12-04","services":500.0,"orders":1}])
+                                lab[1]])
             self.assertEqual(meta["service_state"],"automatic_ready")
-            self.assertEqual([x["date"] for x in meta["automatic_days"]],["2026-12-03","2026-12-04"])
+            self.assertEqual([x["date"] for x in meta["automatic_days"]],["2026-12-03"])
+            self.assertEqual(meta["blocked_days"],["2026-12-04"])
+            self.assertEqual(meta["comparison_days"][2]["status"],"different")
+            self.assertEqual(meta["comparison_days"][2]["manual_control"],"manual_doctor_mismatch")
+            self.assertEqual(meta["comparison_days"][2]["reason"],"MANUAL_CONTROL_MISMATCH")
             self.assertEqual([x["date"] for x in meta["comparison_days"]],[D,"2026-12-03","2026-12-04"])
             self.assertEqual(meta["comparison_days"][0]["manual_doctors"],doctors[0])
             self.assertEqual(meta["comparison_days"][0]["automatic_doctors"]["dentists"],{"Dent Doctor":90.0})
             self.assertFalse(meta["comparison_days"][0]["used_in_report"])
             self.assertEqual(meta["comparison_days"][2]["manual_laboratory"],lab[1])
             self.assertEqual(meta["comparison_days"][2]["automatic_doctors"]["dentists"],{"Dent Doctor":500.0})
-            self.assertTrue(meta["comparison_days"][2]["used_in_report"])
+            self.assertFalse(meta["comparison_days"][2]["used_in_report"])
             self.assertEqual(original,"\n".join(manual.iterdump()))
             wrong=copy.deepcopy(policy);wrong["provider_links"]={"11":"Unknown"}
             with self.store.connect() as c, self.assertRaises(v2.Rejected):
                 projection.merge_services(manual,c,self.store,wrong,doctors,lab,mappings,set())
+
+    def test_manual_service_control_matches_without_requiring_identical_invoice_ids(self):
+        manual_doctor={"date":D,"complete":True,"dentists":{"Dent Doctor":90.00},"clinicDocs":{}}
+        same_doctor={"date":D,"complete":True,"dentists":{"Dent Doctor":90.0},"clinicDocs":{}}
+        manual_lab={"date":D,"services":120.00,"orders":1}
+        automatic_lab={"date":D,"services":120.0,"orders":1}
+        self.assertEqual(projection._manual_control(manual_doctor,manual_lab,same_doctor,automatic_lab),"matched")
+        self.assertEqual(projection._manual_control(None,None,same_doctor,automatic_lab),"no_manual_control")
+        self.assertEqual(projection._manual_control(
+            manual_doctor,manual_lab,
+            dict(same_doctor,dentists={"Dent Doctor":90.01}),automatic_lab),"manual_doctor_mismatch")
+        self.assertEqual(projection._manual_control(
+            manual_doctor,manual_lab,same_doctor,dict(automatic_lab,orders=2)),
+            "manual_lab_control_mismatch")
+        self.assertEqual(projection._manual_control(
+            dict(manual_doctor,complete=False),None,same_doctor,automatic_lab),
+            "manual_doctor_control_incomplete")
+        self.assertEqual(projection._manual_control(
+            None,dict(manual_lab,services=None),same_doctor,automatic_lab),
+            "manual_control_invalid")
+        self.assertEqual(projection._manual_control(
+            None,None,same_doctor,automatic_lab),"no_manual_control")
 
     def test_service_projection_policy_has_no_historical_reference_gate(self):
         value={"activate_from":"2026-12-03","comparison_from":"2026-11-04",
