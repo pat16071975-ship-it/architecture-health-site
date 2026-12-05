@@ -666,6 +666,23 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(source[day]["repeat"],0)
             self.assertEqual(list(manual.iterdump()),before)
             self.assertTrue(proof[0]["used_in_report"])
+            # No stored management record: the same applied visit facts
+            # produce a count-only MTD view, never a financial zero/record.
+            with self.store.connect() as c:
+                out, proof=projection.merge_completed_visits(manual,c,self.store,policy,{},mappings,set())
+            self.assertEqual(out[day],{"date":day,"primary":2,"repeat":35,
+                "dentPrimary":2,"dentRepeat":35,"clinicPrimary":0,"clinicRepeat":0})
+            self.assertTrue(proof[0]["used_in_report"])
+            records={}
+            with patch.object(v2,"configured_store",return_value=self.store), patch.object(
+                    v2,"private_config",return_value=policy), patch.dict("os.environ",{"AZ_IDENT_V2_SERVICE_POLICY":"synthetic"}), patch.object(
+                    projection,"merge_services",return_value=([],[],{"service_state":"automatic_ready",
+                        "comparison_from":day,"automatic_days":[]})):
+                _,_,metadata=projection.project(manual,[],[],mappings,set(),records=records)
+            self.assertEqual(records,{})
+            self.assertEqual(metadata["completed_visit_days"],[out[day]])
+            self.assertTrue(metadata["report_fact_controls"]["completed_visits"][0]["used_in_report"])
+            self.assertEqual(list(manual.iterdump()),before)
             manual.execute("INSERT INTO daily_uploads VALUES(?,?,?)",
                 (day,json.dumps({"overall":{day:{"Первичные":3,"Повторные":31,"Отконсультированные":4}}}),"a"*64))
             with self.store.connect() as c:
@@ -682,6 +699,31 @@ class ReceiverTests(unittest.TestCase):
         open_day=self.parts("completed_visits_v1",[[]],seq=3,coverage=v2.FULL,start="2026-12-04",end="2026-12-05")[0]
         open_day["query_sha256"]=v2.VISIT_QUERY_R2
         self.rejected(open_day,"VISIT_CLOSED_WINDOW")
+        # A complete empty day is real evidence; an absent day is not zero.
+        gap=self.parts("completed_visits_v1",[[]],seq=3,coverage=v2.FULL,
+                       start="2026-12-03",end="2026-12-04")[0]
+        gap["query_sha256"]=v2.VISIT_QUERY_R2
+        self.send(gap)
+        with sqlite3.connect(":memory:") as manual:
+            manual.execute("CREATE TABLE daily_uploads(data_date TEXT,normalized_json TEXT,completed_sha256 TEXT)")
+            with self.store.connect() as c:
+                out,_=projection.merge_completed_visits(manual,c,self.store,policy,{},mappings,set())
+            self.assertEqual(set(out),{day})
+            zero=self.parts("completed_visits_v1",[[]],seq=4,coverage=v2.FULL,
+                            start="2026-12-02",end="2026-12-03")[0]
+            zero["query_sha256"]=v2.VISIT_QUERY_R2
+            self.send(zero)
+            with self.store.connect() as c:
+                out,_=projection.merge_completed_visits(manual,c,self.store,policy,{},mappings,set())
+            self.assertEqual(set(out),{day,"2026-12-02","2026-12-03"})
+            self.assertEqual(out["2026-12-03"]["repeat"],35)
+            partial=self.parts("completed_visits_v1",[[]],seq=5,coverage="partial_window",
+                               start="2026-12-03",end="2026-12-04")[0]
+            partial["query_sha256"]=v2.VISIT_QUERY_R2
+            self.send(partial)
+            with self.store.connect() as c:
+                out,_=projection.merge_completed_visits(manual,c,self.store,policy,{},mappings,set())
+            self.assertNotIn("2026-12-03",out)
 
     def test_unregistered_https_routes_are_closed(self):
         app=Flask(__name__)

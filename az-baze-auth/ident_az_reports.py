@@ -507,11 +507,12 @@ def merge_completed_visits(conn, c, store, policy, records, mappings, ignored):
 
     A complete, closed and applied R2 snapshot is required. Existing manual
     files compare independently; a damaged file or disagreement blocks that
-    day's replacement. No daily gap is treated as a zero, no new financial
-    record/date is created, and no DB or original archive is modified.
+    day's replacement. No daily gap is treated as a zero. Visit-only dates
+    are returned as count-only read-view values, never financial records.
+    No DB or original archive is modified.
     """
     sid = registered_stream(store,"completed_visits_v1")
-    if sid is None or not records:
+    if sid is None:
         return {}, []
     known = approved_names(mappings, ignored)
     start = policy["activate_from"]
@@ -570,7 +571,7 @@ def merge_completed_visits(conn, c, store, policy, records, mappings, ignored):
             continue
         days = {day:counts for day,counts in manual.items() if counts is not None}
         days.update(automatic)
-        targets = sorted(day for day in records if day.startswith(month+"-"))
+        targets = sorted({day for day in records if day.startswith(month+"-")} | set(automatic))
         if not targets:
             continue
         end = date.fromisoformat(targets[-1])
@@ -589,11 +590,11 @@ def merge_completed_visits(conn, c, store, policy, records, mappings, ignored):
                                 if total[field] is not None and value[field] is not None else None)
             if day in automatic:
                 used_days.add(day)
-            if day in records and used_days:
-                # The existing completed-only overlay leaves every monetary
-                # field and the record's financial snapshot date unchanged.
+            if day in targets and used_days:
+                # A missing management record is not a missing visit day.
+                # The count-only result never fabricates financial values.
                 updates[day] = completed_visit_totals.overlay_counts(
-                    records[day],day,{day:dict(total)})
+                    records.get(day,{}),day,{day:dict(total)})
                 for entry in diagnostics:
                     if entry["date"] in used_days:
                         entry["used_in_report"] = True
@@ -636,7 +637,14 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
                 try:
                     updates, visit_control = merge_completed_visits(
                         conn,c,store,v2.private_config(path),records,mappings,ignored)
-                    records.update(updates)
+                    # Keep finance/backup date selection on the existing
+                    # report_data map. Independent visit-only dates travel
+                    # solely as a six-counter MTD read-view.
+                    fields = ("primary","repeat",*completed_visit_totals.DIRECTION_FIELDS)
+                    metadata["completed_visit_days"] = [
+                        {"date":day,**{field:updates[day][field] for field in fields}}
+                        for day in sorted(updates)]
+                    records.update({day:updates[day] for day in updates if day in records})
                     metadata["completed_visit_control"] = visit_control
                     by_day = {item["date"]:item for item in visit_control}
                     for entry in metadata["report_fact_controls"]["completed_visits"]:
