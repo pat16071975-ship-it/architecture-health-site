@@ -430,6 +430,32 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(projection._manual_control(
             None,None,same_doctor,automatic_lab),"no_manual_control")
 
+    def test_invoice_line_control_catches_equal_total_but_different_service(self):
+        maps={"dent":{"Dent A.":"Dent Doctor"},"structure":{},"lab":{}}
+        known=projection.approved_names(maps,set())
+        base={"date":D,"staff":"Dent A.","invoice":"legacy:9876",
+              "group":"Зуботехническая лаборатория",
+              "service":"Тестовая услуга","qty":"1","amount":"90.00"}
+        invoice={"data_date":D,"items":[base],"retail_items":[]}
+        automatic={"data_date":D,
+                   "items":[dict(base,invoice="ord:1")],"retail_items":[]}
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE daily_uploads(data_date TEXT PRIMARY KEY,normalized_json TEXT,services_sha256 TEXT)")
+            db.execute("INSERT INTO daily_uploads VALUES(?,?,?)",(D,json.dumps(invoice),"a"*64))
+            state,detail=projection._manual_line_control(db,D,automatic,known)
+            self.assertEqual(state,"matched")
+            self.assertEqual(detail,{"manual_only_bills":0,"ident_only_bills":0})
+            changed={"data_date":D,
+                     "items":[dict(base,invoice="ord:1",service="Другая услуга")],
+                     "retail_items":[]}
+            state,detail=projection._manual_line_control(db,D,changed,known)
+            self.assertEqual(state,"manual_lines_mismatch")
+            self.assertEqual(detail,{"manual_only_bills":1,"ident_only_bills":1})
+            db.execute("UPDATE daily_uploads SET normalized_json=? WHERE data_date=?",
+                       ("{}",D))
+            self.assertEqual(projection._manual_line_control(db,D,automatic,known)[0],
+                             "manual_line_control_invalid")
+
     def test_service_projection_policy_has_no_historical_reference_gate(self):
         value={"activate_from":"2026-12-03","comparison_from":"2026-11-04",
                "provider_links":{"11":"Dent A."}}
