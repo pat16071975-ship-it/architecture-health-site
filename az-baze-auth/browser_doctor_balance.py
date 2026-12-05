@@ -347,8 +347,8 @@ with sync_playwright() as pw:
         assert page.locator('#generalGrid [data-key="repeat"]').input_value()=='35'
         assert page.locator('#generalGrid [data-key="cashTotal"]').input_value()=='—'
         assert page.locator('#clinicSummary [data-key="clinicPrimary"]').input_value()=='—'
-        page.select_option('#compareRange','ytd')
         page.select_option('#dateViewMode','compare')
+        page.select_option('#compareRange','ytd')
         def metric_cell(table,label,index):
             return page.locator(table+' tr').filter(has=page.get_by_text(label,exact=True)).locator('td').nth(index)
         assert metric_cell('#dateCompareBody','Первичные приёмы',12).inner_text()=='2'
