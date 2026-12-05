@@ -342,6 +342,9 @@ internal static class AzReportLab
         visitBox.Append(newVisitBytes,Now);visitBox.Ack(Ack(visitNew,newVisitBytes[0]),Now);
         Reject(()=>visitBox.Append(AzReportWire.Pack(visitOld,visits,3,Now),Now),"VISIT_R2_DOWNGRADE");
         Reject(()=>Read(visitOld,newVisitBytes[0]),"VISIT_R2_OLD_REJECTS_NEW");
+        var visitPlan=AzReportSchedule.Plan("completed_visits_v1",AzReportSchedule.PriorityStart,
+            Array.Empty<AzV2Packet>(),Now,Zone);
+        Check(visitPlan?.End==Guard.LocalDay(Now,Zone)&&visitPlan.From==visitPlan.End.Value.AddDays(-31),"VISIT_CLOSED_RECENT_PLAN");
         await Transfer(revisedVisits,classified);
         Console.WriteLine("AZ_VISIT_KINDS_R2=PASS; PRIMARY=2; CONSULTED=4; REPEAT=31; LEGACY_RETRY=PASS; DOWNGRADE=REJECTED; OPEN_DAY=PARTIAL");
         string? patient=Field(s.Rows[0],"patient_key");
