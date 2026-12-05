@@ -133,7 +133,7 @@
       if(!balanceOnly){
       row.classList.add('doctor-comparison-row');
       // One table row keeps hide/move controls attached to BOTH lines.
-      row.cells[0].innerHTML='<span class="doctor-comparison-name">'+escape(name)+'</span><span class="doctor-comparison-label">Оплаты / Услуги</span>';
+      row.cells[0].innerHTML='<span class="doctor-comparison-name">'+escape(typeof managementDisplayName==='function'?managementDisplayName(name):name)+'</span><span class="doctor-comparison-label">Оплаты / Услуги</span>';
       columns.forEach((bounds,index)=>{
         const result=calculate(bounds.from,bounds.to,kind,name),cell=row.cells[index+1];
         // Keep the original renderer's historical payment amount and source selection.
