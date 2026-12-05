@@ -20,9 +20,12 @@ internal static class AutonomousLab
         Guard.Require(Journal.FinanceRefreshDue(end,observed,next,zone),"LAB_AT_03");
         Guard.Require(Journal.FinanceRefreshDue(end,observed,observed.AddDays(3),zone),"LAB_OFFLINE_CATCHUP");
         var afternoon=new DateTimeOffset(2026,12,4,8,0,0,TimeSpan.Zero);
-        Guard.Require(!Journal.FinanceRefreshDue(end,next,afternoon.AddTicks(-1),zone),"LAB_BEFORE_15");
-        Guard.Require(Journal.FinanceRefreshDue(end,next,afternoon,zone),"LAB_AT_15");
-        Guard.Require(!Journal.FinanceRefreshDue(end,afternoon,afternoon.AddMinutes(5),zone),"LAB_NO_DUPLICATE");
+        // The 03:00 run has reached today's complete local-day boundary.
+        // Otherwise immediate historical catch-up correctly overrides slots.
+        var afterNight=Guard.LocalDay(next,zone).AddDays(1);
+        Guard.Require(!Journal.FinanceRefreshDue(afterNight,next,afternoon.AddTicks(-1),zone),"LAB_BEFORE_15");
+        Guard.Require(Journal.FinanceRefreshDue(afterNight,next,afternoon,zone),"LAB_AT_15");
+        Guard.Require(!Journal.FinanceRefreshDue(afterNight,afternoon,afternoon.AddMinutes(5),zone),"LAB_NO_DUPLICATE");
         Console.WriteLine("FINANCE_CADENCE=PASS; SLOTS=03:00,15:00; ZONE=Asia/Novosibirsk; HISTORY_CATCHUP=IMMEDIATE; CASES=9");
     }
 
