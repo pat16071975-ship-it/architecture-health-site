@@ -404,6 +404,15 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(meta["comparison_days"][2]["automatic_doctors"]["dentists"],{"Dent Doctor":500.0})
             self.assertFalse(meta["comparison_days"][2]["used_in_report"])
             self.assertEqual(original,"\n".join(manual.iterdump()))
+            # Existing raw XLSX (Dec 4) without successful manual summary must
+            # block auto promotion, not pass as a day with no manual control.
+            with self.store.connect() as c:
+                _without_manual, _lab_without_manual, incomplete=projection.merge_services(
+                    manual,c,self.store,policy,[],[],mappings,set())
+            self.assertEqual(incomplete["comparison_days"][2]["manual_control"],
+                             "manual_control_incomplete")
+            self.assertIn("2026-12-04",incomplete["blocked_days"])
+            self.assertNotIn("2026-12-04",[d["date"] for d in incomplete["automatic_days"]])
             wrong=copy.deepcopy(policy);wrong["provider_links"]={"11":"Unknown"}
             with self.store.connect() as c, self.assertRaises(v2.Rejected):
                 projection.merge_services(manual,c,self.store,wrong,doctors,lab,mappings,set())
@@ -457,6 +466,11 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(detail["ident_only_lines"][0]["service"],"Другая услуга")
             self.assertTrue(all("invoice" not in row and "patient" not in row
                                 for row in detail["manual_only_lines"]+detail["ident_only_lines"]))
+            # Same pre-approved doctor, but different whitespace/case in XLSX.
+            db.execute("UPDATE daily_uploads SET normalized_json=? WHERE data_date=?",
+                       (json.dumps({"data_date":D,"items":[
+                           dict(base,staff=" DENT   A. ")],"retail_items":[]}),D))
+            self.assertEqual(projection._manual_line_control(db,D,automatic,known)[0],"matched")
             db.execute("UPDATE daily_uploads SET normalized_json=? WHERE data_date=?",
                        ("{}",D))
             self.assertEqual(projection._manual_line_control(db,D,automatic,known)[0],
