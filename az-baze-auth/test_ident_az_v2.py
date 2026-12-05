@@ -628,6 +628,61 @@ class ReceiverTests(unittest.TestCase):
                         start=D,end="2026-12-03")[0]
         self.rejected(full,"UNPROVEN_FULL_REPORT")
 
+    def test_visit_r2_classification_full_closed_compatibility_and_read_view(self):
+        day="2026-12-01"
+        end="2026-12-02"
+        visits=[]
+        for i in range(37):
+            r=sample("completed_visits_v1")
+            r["external_id"]=str(i+100)
+            r["data"].update(appointment_id=r["external_id"],visit_date=day,
+                starts_at=day+"T03:00:00.0000000Z",ends_at=day+"T03:00:01.0000000Z",
+                actual_seconds="1.0000000",plan_starts_at=day+"T02:00:00.0000000Z",
+                plan_ends_at=day+"T04:00:00.0000000Z",
+                visit_kind="primary" if i<2 else "consulted" if i<6 else "repeat")
+            r["unavailable_fields"]=[x for x in r["unavailable_fields"]
+                if x not in ("visit_kind","plan_starts_at","plan_ends_at")]
+            visits.append(r)
+        legacy=self.parts("completed_visits_v1",[[sample("completed_visits_v1")]])[0]
+        self.send(legacy)
+        packet=self.parts("completed_visits_v1",[visits],seq=2,coverage=v2.FULL,start=day,end=end)[0]
+        self.rejected(packet,"UNPROVEN_FULL_REPORT")
+        packet["query_sha256"]=v2.VISIT_QUERY_R2
+        self.send(packet)
+        self.assertEqual(self.send(legacy)["status"],"already_accepted")
+        downgrade=self.parts("completed_visits_v1",[[sample("completed_visits_v1")]],seq=3)[0]
+        self.rejected(downgrade,"QUERY_REVISION_DOWNGRADE")
+        self.assertEqual(self.store.status(self.sids["completed_visits_v1"])["last_applied_coverage"],v2.FULL)
+        mappings={"dent":{"Dent A.":"Dent Doctor"},"structure":{},"lab":{}}
+        policy={"activate_from":day,"provider_links":{"11":"Dent A."}}
+        source={day:{"date":day,"cashTotal":900,"primary":0,"repeat":0}}
+        with sqlite3.connect(":memory:") as manual:
+            manual.execute("CREATE TABLE daily_uploads(data_date TEXT,normalized_json TEXT,completed_sha256 TEXT)")
+            before=list(manual.iterdump())
+            with self.store.connect() as c:
+                out, proof=projection.merge_completed_visits(manual,c,self.store,policy,source,mappings,set())
+            self.assertEqual((out[day]["primary"],out[day]["repeat"],out[day]["dentRepeat"]),(2,35,35))
+            self.assertEqual(out[day]["cashTotal"],900)
+            self.assertEqual(source[day]["repeat"],0)
+            self.assertEqual(list(manual.iterdump()),before)
+            self.assertTrue(proof[0]["used_in_report"])
+            manual.execute("INSERT INTO daily_uploads VALUES(?,?,?)",
+                (day,json.dumps({"overall":{day:{"Первичные":3,"Повторные":31,"Отконсультированные":4}}}),"a"*64))
+            with self.store.connect() as c:
+                out, proof=projection.merge_completed_visits(manual,c,self.store,policy,source,mappings,set())
+            self.assertEqual(out,{})
+            self.assertEqual(proof[0]["control"],"different")
+            self.assertFalse(proof[0]["used_in_report"])
+        unknown=copy.deepcopy(visits[0])
+        unknown["data"]["visit_kind"]="unknown"
+        unknown["unavailable_fields"].append("visit_kind")
+        invalid=self.parts("completed_visits_v1",[[unknown]],seq=3,coverage=v2.FULL,start=day,end=end)[0]
+        invalid["query_sha256"]=v2.VISIT_QUERY_R2
+        self.rejected(invalid,"FULL_VISIT_EVIDENCE")
+        open_day=self.parts("completed_visits_v1",[[]],seq=3,coverage=v2.FULL,start="2026-12-04",end="2026-12-05")[0]
+        open_day["query_sha256"]=v2.VISIT_QUERY_R2
+        self.rejected(open_day,"VISIT_CLOSED_WINDOW")
+
     def test_unregistered_https_routes_are_closed(self):
         app=Flask(__name__)
         v2.register(app)

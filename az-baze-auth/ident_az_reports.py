@@ -5,7 +5,7 @@ one matching saved control day. Never merge patient HMACs with legacy names,
 replace manual rows, write report_data, or promote partial cash/visit streams.
 """
 from collections import Counter, defaultdict
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 import json
 import os
@@ -480,7 +480,128 @@ def report_fact_controls(conn, c, store, start):
     return result
 
 
-def project(conn, doctor_days, lab_days, mappings, ignored):
+def _visit_day_projection(rows, day, links, known):
+    facts = _visit_fact_candidate(rows, day)
+    v2.need(not facts["unclassified"], "VISIT_CLASSIFICATION_UNPROVEN")
+    counts = {"primary": facts["primary"], "repeat": facts["repeat"]}
+    directions = dict.fromkeys(completed_visit_totals.DIRECTION_FIELDS, 0)
+    for row in rows:
+        d = row["data"]
+        # Overall counts never depend on knowing a doctor or direction.
+        name = links.get(d["provider_id"])
+        targets = known.get(name, set())
+        if len(targets)!=1:
+            directions = dict.fromkeys(directions, None)
+            break
+        direction, _ = next(iter(targets))
+        prefix = {"dent":"dent", "structure":"clinic"}.get(direction)
+        if prefix:
+            suffix = "Primary" if d["visit_kind"]=="primary" else "Repeat"
+            directions[prefix+suffix] += 1
+    counts.update(directions)
+    return counts
+
+
+def merge_completed_visits(conn, c, store, policy, records, mappings, ignored):
+    """Replace only the existing six completed counters in the read-view.
+
+    A complete, closed and applied R2 snapshot is required. Existing manual
+    files compare independently; a damaged file or disagreement blocks that
+    day's replacement. No daily gap is treated as a zero, no new financial
+    record/date is created, and no DB or original archive is modified.
+    """
+    sid = registered_stream(store,"completed_visits_v1")
+    if sid is None or not records:
+        return {}, []
+    known = approved_names(mappings, ignored)
+    start = policy["activate_from"]
+    fulls = {day: rows for day, coverage, _, applied, rows in
+             v2.finished_fact_days(c, sid, start)
+             if coverage==v2.FULL and applied is not None}
+    if not fulls:
+        return {}, []
+    # Only authoritative day heads are eligible, including correction
+    # invalidation. The newest partial/unavailable snapshot blocks stale use.
+    eligible = {r[0] for r in c.execute(
+        "SELECT day FROM day_heads WHERE stream_id=? AND invalidated=0 "
+        "AND full_snapshot_id=latest_snapshot_id", (sid,))}
+    fulls = {day: rows for day, rows in fulls.items() if day in eligible}
+    if not fulls:
+        return {}, []
+    fields = ("primary","repeat",*completed_visit_totals.DIRECTION_FIELDS)
+    def manual_days(month):
+        result = {}
+        for day, raw, marker in conn.execute(
+            "SELECT data_date,normalized_json,completed_sha256 FROM daily_uploads "
+            "WHERE substr(data_date,1,7)=?", (month,)):
+            try:
+                payload = json.loads(raw)
+                counts = completed_visit_totals.day_counts(payload, day)
+                if counts is None:
+                    if marker:
+                        result[day] = None
+                    continue
+                directions = completed_visit_totals.direction_day_counts(payload, day)
+                result[day] = dict(zip(fields[:2],counts))
+                result[day].update(directions or dict.fromkeys(fields[2:],None))
+            except (ValueError,TypeError,KeyError,ArithmeticError):
+                if marker:
+                    result[day] = None
+        return result
+    updates = {}
+    diagnostics = []
+    for month in sorted({day[:7] for day in fulls}):
+        manual = manual_days(month)
+        automatic = {}
+        for day, rows in sorted(fulls.items()):
+            if day[:7]!=month:
+                continue
+            candidate = _visit_day_projection(rows, day, policy["provider_links"], known)
+            current = manual.get(day)
+            control = "no_manual_control"
+            if day in manual:
+                control = "matched" if current is not None and current==candidate else "different"
+            used = control in ("matched","no_manual_control")
+            if used:
+                automatic[day] = candidate
+            diagnostics.append({"date":day,"control":control,"used_in_report":False,
+                                "eligible":used})
+        if not automatic:
+            continue
+        days = {day:counts for day,counts in manual.items() if counts is not None}
+        days.update(automatic)
+        targets = sorted(day for day in records if day.startswith(month+"-"))
+        if not targets:
+            continue
+        end = date.fromisoformat(targets[-1])
+        cursor = date.fromisoformat(month+"-01")
+        total = dict.fromkeys(fields,0)
+        used_days = set()
+        # A previous stored MTD count is not evidence for a missing individual
+        # day. Only a contiguous set of daily facts can generate new MTD.
+        while cursor<=end:
+            day = cursor.isoformat()
+            if day not in days:
+                break
+            value = days[day]
+            for field in fields:
+                total[field] = (total[field]+value[field]
+                                if total[field] is not None and value[field] is not None else None)
+            if day in automatic:
+                used_days.add(day)
+            if day in records and used_days:
+                # The existing completed-only overlay leaves every monetary
+                # field and the record's financial snapshot date unchanged.
+                updates[day] = completed_visit_totals.overlay_counts(
+                    records[day],day,{day:dict(total)})
+                for entry in diagnostics:
+                    if entry["date"] in used_days:
+                        entry["used_in_report"] = True
+            cursor += timedelta(days=1)
+    return updates, diagnostics
+
+
+def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
     """Failure or unconfigured integration leaves the old API rows intact."""
     metadata={"service_state":"not_activated","automatic_days":[]}
     try:
@@ -511,6 +632,15 @@ def project(conn, doctor_days, lab_days, mappings, ignored):
             metadata.update(proof)
             metadata["report_fact_controls"] = report_fact_controls(
                 conn, c, store, proof["comparison_from"])
+            if records is not None:
+                try:
+                    updates, visit_control = merge_completed_visits(
+                        conn,c,store,v2.private_config(path),records,mappings,ignored)
+                    records.update(updates)
+                    metadata["completed_visit_control"] = visit_control
+                except (sqlite3.Error, v2.Rejected, ValueError, TypeError, KeyError, ArithmeticError):
+                    metadata["completed_visit_control"] = []
+                    metadata["completed_visit_reason"] = "VISIT_PROJECTION_UNAVAILABLE"
             return d,l,metadata
     except v2.Rejected as exc:
         metadata.update(service_state="blocked",reason=exc.code)

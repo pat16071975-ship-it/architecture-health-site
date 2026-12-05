@@ -1352,7 +1352,7 @@ def register_report_storage(app):
         mappings, ignored = _management_doctor_provider_mappings(db())
         doctor_days = doctor_service_totals.service_days(db(), mappings, ignored)
         doctor_days, lab_days, ident_status = ident_az_reports.project(
-            db(), doctor_days, lab_days, mappings, ignored
+            db(), doctor_days, lab_days, mappings, ignored, records=data
         )
         return jsonify(
             data=data,

@@ -35,6 +35,8 @@ DATASET_HASHES = {
 # The registration anchor is immutable. Only this explicitly approved query
 # revision is additional; do not change DATASET_HASHES or the store binding.
 SERVICE_QUERY_R2 = "320a56f29b917ab60b491a4c1cead6e0c77ff245c128157f7b24fce00d228ef0"
+VISIT_QUERY_R2 = "f550c26bb269d12e91701d234134c2efcffb8388c3ef5c036f2eb8ce3028182a"
+QUERY_REVISIONS = {"service_lines_v1": SERVICE_QUERY_R2, "completed_visits_v1": VISIT_QUERY_R2}
 DATA = {
     "providers_v1": "display_name active specialty department_ids source_role",
     "departments_v1": "name parent_id branch_id active",
@@ -228,7 +230,7 @@ def missing(value, allowed=None):
     return result
 
 
-def validate_row(r, ds, start, end, observed, zone):
+def validate_row(r, ds, start, end, observed, zone, visit_kinds_r2=False, full=False):
     fields(r, ROW_KEYS)
     key = pk(r["external_id"], PREFIX[ds])
     need(r["operation"] == "upsert" and r["tombstone"] is None, "SNAPSHOT_OPERATION")
@@ -329,7 +331,10 @@ def validate_row(r, ds, start, end, observed, zone):
         money(d["amount"],10)
         need(d["source_kind"]=="OrderServiceRelation" and d["status"]=="posted","ALLOCATION_SOURCE")
     else:
-        need(d["visit_kind"]=="unknown" and d["source_kind"]=="Receptions"
+        code(d["visit_kind"], *(("unknown","primary","repeat","consulted") if visit_kinds_r2 else ("unknown",)))
+        if visit_kinds_r2 and full:
+            need(d["visit_kind"]!="unknown" and "visit_kind" not in unknown, "FULL_VISIT_EVIDENCE")
+        need(d["source_kind"]=="Receptions"
              and d["status"]=="completed" and d["appointment_id"]==key,"VISIT_SOURCE")
         a,b=ticks(d["starts_at"]),ticks(d["ends_at"])
         need(b>a and b<=observed and money(d["actual_seconds"],7)==b-a,"VISIT_DURATION")
@@ -339,6 +344,12 @@ def validate_row(r, ds, start, end, observed, zone):
         need((d["plan_starts_at"] is None)==(d["plan_ends_at"] is None),"VISIT_PLAN")
         if d["plan_starts_at"] is not None:
             need(ticks(d["plan_ends_at"])>ticks(d["plan_starts_at"]),"VISIT_PLAN")
+        if visit_kinds_r2 and d["visit_kind"]!="unknown":
+            def local_day(value):
+                return datetime.fromisoformat(value[:19]).replace(tzinfo=timezone.utc).astimezone(zone).date()
+            need(d["plan_starts_at"] is not None and
+                 local_day(d["plan_starts_at"])==local_day(d["ends_at"])==row_date,
+                 "VISIT_KIND_DAY")
     return key,row_date.isoformat(),unknown
 
 
@@ -428,9 +439,9 @@ class Registration:
 
 def query_allowed(dataset, registered, supplied):
     return supplied == registered or (
-        dataset == "service_lines_v1"
-        and registered == DATASET_HASHES["service_lines_v1"]
-        and supplied == SERVICE_QUERY_R2
+        dataset in QUERY_REVISIONS
+        and registered == DATASET_HASHES[dataset]
+        and supplied == QUERY_REVISIONS[dataset]
     )
 
 
@@ -448,7 +459,8 @@ def validate(raw, reg, sid, now):
     need(ticks(p["query_started_at"])<=observed<=ticks(utc(now+timedelta(minutes=5))),"OBSERVATION_TIME")
     code(p["coverage"],FULL,"partial_window","unavailable")
     coverage=p["coverage"]
-    need(ds not in PARTIAL_ONLY or coverage!=FULL,"UNPROVEN_FULL_REPORT")
+    visit_kinds_r2 = ds=="completed_visits_v1" and p["query_sha256"]==VISIT_QUERY_R2
+    need(ds not in PARTIAL_ONLY or coverage!=FULL or visit_kinds_r2,"UNPROVEN_FULL_REPORT")
     need(p["currency"]==("RUB" if ds in MONEY else None),"CURRENCY")
     schema=fields(p["schema"],("version","money_scale","qty_scale"))
     need(canonical(schema)==canonical({"version":1,"money_scale":10 if ds in MONEY else None,
@@ -460,6 +472,8 @@ def validate(raw, reg, sid, now):
         start,end=day(p["date_from"]),day(p["date_to_exclusive"])
         local=datetime.fromisoformat(p["observed_at"][:19]).replace(tzinfo=timezone.utc).astimezone(reg.zone).date()
         need(1<=(end-start).days<=31 and end<=local+timedelta(days=1),"FACT_WINDOW")
+        if visit_kinds_r2 and coverage==FULL:
+            need(end<=local,"VISIT_CLOSED_WINDOW")
     count=uint(p["part_count"],1,2**31-1);idx=uint(p["part_index"],1,count)
     c=fields(p["control"],CONTROL)
     need(type(p["rows"]) is list and uint(c["row_count"])==len(p["rows"]),"ROW_COUNT")
@@ -471,7 +485,7 @@ def validate(raw, reg, sid, now):
              and c["totals"]==c["snapshot_totals"]=={} and unavailable,"UNAVAILABLE_SHAPE")
     seen=set(); parsed=[]
     for r in p["rows"]:
-        key, d, unknown=validate_row(r,ds,start,end,observed,reg.zone)
+        key, d, unknown=validate_row(r,ds,start,end,observed,reg.zone,visit_kinds_r2,coverage==FULL)
         need(key not in seen and unknown<=unavailable,"ROW_CONTROL")
         seen.add(key)
         parsed.append((key,d,canonical(r)))
@@ -629,8 +643,8 @@ class Store:
                         need(query_allowed(p["dataset"],
                              self.reg.streams[sid]["query_sha256"],previous_query),
                              "STORED_QUERY_BINDING",503)
-                        need(previous_query != SERVICE_QUERY_R2
-                             or p["query_sha256"] == SERVICE_QUERY_R2,
+                        need(previous_query != QUERY_REVISIONS.get(p["dataset"])
+                             or p["query_sha256"] == previous_query,
                              "QUERY_REVISION_DOWNGRADE",409)
                     need(c.execute("SELECT 1 FROM batches WHERE stream_id=? AND snapshot_id=?",(sid,snap)).fetchone() is None,
                          "SNAPSHOT_REUSE",409)
