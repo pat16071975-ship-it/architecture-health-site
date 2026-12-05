@@ -350,9 +350,18 @@ internal static class AzReportLab
         Check(!IndependentStreams.DueAtAzSlot(at15.AddMinutes(1),at15,Zone),"NO_DUPLICATE_SLOT");
         Check(AzReportSchedule.Plan(s.Dataset,AzReportSchedule.PriorityStart,new[]{recent},at15,Zone)!.End==
             Guard.LocalDay(at15,Zone).AddDays(1),"FIXED_15");
+        var at2130=at15.AddHours(6).AddMinutes(30);
+        Check(!IndependentStreams.DueAtAzSlot(at2130.AddTicks(-1),at15,Zone),"BEFORE_2130");
+        Check(IndependentStreams.DueAtAzSlot(at2130,at15,Zone),"AT_2130");
+        Check(!IndependentStreams.DueAtAzSlot(at2130.AddMinutes(1),at2130,Zone),"NO_DUPLICATE_2130");
+        Check(AzReportSchedule.Plan(s.Dataset,AzReportSchedule.PriorityStart,new[]{recent},at2130,Zone)!.End==
+            Guard.LocalDay(at2130,Zone).AddDays(1),"FIXED_2130");
+        var next03=at15.AddHours(12);
+        Check(!IndependentStreams.DueAtAzSlot(next03.AddTicks(-1),at2130,Zone),"BEFORE_NEXT_03");
+        Check(IndependentStreams.DueAtAzSlot(next03,at2130,Zone),"AT_NEXT_03");
         Check(!IndependentStreams.Due(Now,Now.AddMinutes(-4),IndependentStreams.CrmPeriod,false),"CRM_4M_NOT_DUE");
         Check(IndependentStreams.Due(Now,Now.AddMinutes(-5),IndependentStreams.CrmPeriod,false),"CRM_5M_DUE");
-        Console.WriteLine("AZ_REPORTS=PASS; FACT_PROFILES=4/4; SUPPORT_DICTIONARIES=3/3; QUERY_RESOURCES=7/7; EXACT_MONEY=PASS; GROUP_PATH=PASS; INVOICE_CONTROLS=PASS; COMPANY_ALLOCATION=PASS; VISITS_FACTS=PASS; FISCAL_LINKS=PASS; HMAC=PASS; SYNTHETIC_HTTP=7/7; MULTIPART=PASS; LOST_ACK=PASS; HISTORY_FIXED_03_15=PASS; CRM_5M=PASS; SQL=NONE; HTTP_EXTERNAL=NONE");
+        Console.WriteLine("AZ_REPORTS=PASS; FACT_PROFILES=4/4; SUPPORT_DICTIONARIES=3/3; QUERY_RESOURCES=7/7; EXACT_MONEY=PASS; GROUP_PATH=PASS; INVOICE_CONTROLS=PASS; COMPANY_ALLOCATION=PASS; VISITS_FACTS=PASS; FISCAL_LINKS=PASS; HMAC=PASS; SYNTHETIC_HTTP=7/7; MULTIPART=PASS; LOST_ACK=PASS; HISTORY_FIXED_03_15_2130=PASS; CRM_5M=PASS; SQL=NONE; HTTP_EXTERNAL=NONE");
     }
     internal static void Protected(Settings cfg)
     {
