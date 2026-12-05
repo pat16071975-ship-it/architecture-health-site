@@ -6,7 +6,7 @@ on:
       - 'integrations/ident-006-sender/src/Journal.cs'
       - '.github/workflows/ident-007-autonomous-package-sourceonly.yml'
   push:
-    branches: ['feat/ident-007-encrypted-sql-20261203', 'feat/ident-007-finance-12h-20261203', 'feat/ident-007-crm-v11-20261203', 'feat/ident-007-az-reports-v11-20261204']
+    branches: ['feat/ident-007-encrypted-sql-20261203', 'feat/ident-007-finance-12h-20261203', 'feat/ident-007-crm-v11-20261203', 'feat/ident-007-az-reports-v11-20261204', 'feat/ident007-fixed-0315-20261205']
     paths:
       - 'integrations/ident-007-autonomous-host/**'
       - '.github/workflows/ident-007-autonomous-package-sourceonly.yml'
