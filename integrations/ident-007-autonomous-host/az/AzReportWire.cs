@@ -52,7 +52,7 @@ internal static class AzReportWire
             Guard.Require(Regex.IsMatch(Text(row.GetProperty("source_version"),16),@"\A[0-9a-f]{16}\z"),"AZ_WIRE_VERSION");
         _=data;
     }
-    private static void Row(JsonElement row,string dataset,AzWindow window)
+    private static void Row(JsonElement row,string dataset,AzWindow window,bool visitKindsR2=false,bool full=false)
     {
         var data=Crm.Fields(row.GetProperty("data"),DataKeys[dataset],
             dataset=="service_payment_allocations_v1"?"source_status company_id":"source_status");
@@ -125,7 +125,13 @@ internal static class AzReportWire
         else if(dataset=="completed_visits_v1")
         {
             Prefixed(row.GetProperty("external_id"),"");RowDate("visit_date");
-            Code(data["visit_kind"],"unknown");Code(data["source_kind"],"Receptions");Code(data["status"],"completed");
+            if(visitKindsR2)
+            {
+                Code(data["visit_kind"],"unknown","primary","repeat","consulted");
+                if(full)Guard.Require(Text(data["visit_kind"])!="unknown","AZ_VISIT_KIND_REQUIRED");
+            }
+            else Code(data["visit_kind"],"unknown");
+            Code(data["source_kind"],"Receptions");Code(data["status"],"completed");
             var start=AzV2Packet.Time(Text(data["starts_at"],40));var end=AzV2Packet.Time(Text(data["ends_at"],40));
             Guard.Require(end>start&&Money(data["actual_seconds"],7)==new BigInteger((end-start).Ticks),"AZ_WIRE_DURATION");
             Optional("plan_starts_at",Time);Optional("plan_ends_at",Time);
@@ -191,10 +197,15 @@ internal static class AzReportWire
             window=new(a,b);
         }
         // Known incomplete report profiles cannot silently become full reports.
-        if(dataset is "cash_operations_v1" or "service_payment_allocations_v1" or "completed_visits_v1")
+        bool visitKindsR2=dataset=="completed_visits_v1"&&
+            Text(root.GetProperty("query_sha256"))==AzV2Binding.VisitKindsR2Query;
+        if(dataset is "cash_operations_v1" or "service_payment_allocations_v1"||
+           (dataset=="completed_visits_v1"&&!visitKindsR2))
             Guard.Require(coverage!="full_window","AZ_UNPROVEN_FULL_REPORT");
+        if(visitKindsR2&&coverage=="full_window")
+            Guard.Require(window.End.HasValue&&window.End.Value<=Guard.LocalDay(AzV2Packet.Time(Text(root.GetProperty("observed_at"),40)),Guard.Zone(binding.Zone)),"AZ_VISIT_CLOSED_WINDOW");
         var rows=root.GetProperty("rows").EnumerateArray().ToArray();
-        foreach(var r in rows)Row(r,dataset,window);
+        foreach(var r in rows)Row(r,dataset,window,visitKindsR2,coverage=="full_window");
         CompareTotals(root.GetProperty("control").GetProperty("totals"),Totals(dataset,rows,coverage));
     }
     internal static void ValidateSnapshot(IReadOnlyList<byte[]> parts,AzV2Binding binding)
@@ -216,7 +227,8 @@ internal static class AzReportWire
     }
     internal static IReadOnlyList<byte[]> Pack(AzV2Binding binding,AzReportData result,long first,DateTimeOffset now)
     {
-        Guard.Require(result.ServiceControlsR2==(binding.RevisionQueryHash is not null),"AZ_CONTROL_REVISION_WIRE");
+        Guard.Require(result.ServiceControlsR2==(binding.RevisionQueryHash==AzV2Binding.ServiceControlsR2Query)&&
+            result.VisitKindsR2==(binding.RevisionQueryHash==AzV2Binding.VisitKindsR2Query),"AZ_CONTROL_REVISION_WIRE");
         Guard.Require(binding.Dataset==result.Dataset&&first>=1,"AZ_PACK_BINDING");
         var rows=result.Rows.Select(r=>JsonSerializer.SerializeToElement(r)).ToArray();
         string snapshot=Guid.NewGuid().ToString("D");

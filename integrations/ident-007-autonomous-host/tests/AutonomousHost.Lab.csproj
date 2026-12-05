@@ -38,6 +38,7 @@
     <EmbeddedResource Include="../az/sql/service_payment_allocations_v1.sql" LogicalName="ident.az.service_payment_allocations_v1.sql" />
     <EmbeddedResource Include="../az/sql/cash_operations_v1.sql" LogicalName="ident.az.cash_operations_v1.sql" />
     <EmbeddedResource Include="../az/sql/completed_visits_v1.sql" LogicalName="ident.az.completed_visits_v1.sql" />
+    <EmbeddedResource Include="../az/sql/completed_visits_v1_kinds_r2.sql" LogicalName="ident.az.completed_visits_v1_kinds_r2.sql" />
     <EmbeddedResource Include="../az/sql/providers_v1.sql" LogicalName="ident.az.providers_v1.sql" />
     <EmbeddedResource Include="../az/sql/departments_v1.sql" LogicalName="ident.az.departments_v1.sql" />
     <EmbeddedResource Include="../az/sql/cash_registers_v1.sql" LogicalName="ident.az.cash_registers_v1.sql" />

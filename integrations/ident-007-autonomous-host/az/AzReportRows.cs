@@ -69,6 +69,7 @@ internal sealed record AzReportData(string Dataset,AzWindow Window,DateTimeOffse
 {
     internal AzServiceDiagnostics? ServiceDiagnostics{get;init;}
     internal bool ServiceControlsR2{get;init;}
+    internal bool VisitKindsR2{get;init;}
 }
 // Local aggregate evidence only; never included in the v2 envelope. Amounts
 // are the existing emitted/control totals, NOT inferred payments or amounts
@@ -248,7 +249,21 @@ internal static class AzNormalize
         // Same-patient/same-timestamp matches are not invented allocations.
         return Row("pi:"+Id(r.NeedInt("ID")),data,missing);
     }
-    internal static Dictionary<string,object?> Visit(AzRaw r,AzPatientKeys keys,AzWindow w,TimeZoneInfo z,DateTime asOf)
+    // The previously compared IDENT reference uses first consultation and
+    // treatment timestamps, not the first row in a truncated visit history.
+    // Unknown or contradictory/cross-day evidence remains unknown.
+    internal static string VisitKind(DateTime start,DateTime end,DateTime? plan,
+        DateTime? firstConsultation,DateTime? firstTreat)
+    {
+        if(end.Date!=start.Date||plan is null||plan.Value.Date!=start.Date||
+           firstConsultation is null||firstConsultation>start||
+           (firstTreat.HasValue&&firstTreat.Value<firstConsultation.Value))
+            return "unknown";
+        if(firstConsultation==start)return "primary";
+        if(firstTreat.HasValue&&firstTreat.Value<start)return "repeat";
+        return "consulted";
+    }
+    internal static Dictionary<string,object?> Visit(AzRaw r,AzPatientKeys keys,AzWindow w,TimeZoneInfo z,DateTime asOf,bool kindsR2=false)
     {
         var start=r.NeedDate("ReceptionStarted");var end=r.NeedDate("ReceptionEnded");
         var day=DateOnly.FromDateTime(start);
@@ -256,7 +271,9 @@ internal static class AzNormalize
             r.Int("ID_ReceptionCancelReasons") is null,"AZ_VISIT_NOT_COMPLETED");
         var startUtc=ToUtc(start,z);var endUtc=ToUtc(end,z);
         Guard.Require(endUtc>startUtc,"AZ_VISIT_TIME");
-        var missing=new List<string>{"visit_kind"};
+        string kind=kindsR2?VisitKind(start,end,r.Date("PlanStart"),r.Date("FirstConsultation"),r.Date("FirstTreat")):"unknown";
+        var missing=new List<string>();
+        if(kind=="unknown")missing.Add("visit_kind");
         string? planStart=null,planEnd=null;
         try
         {
@@ -268,7 +285,7 @@ internal static class AzNormalize
         string? branch=Id(r.Int("ID_OwnCompanies"),"branch:");
         if(branch is null)missing.Add("department_id");
         var data=Obj(("visit_date",Guard.Day(day)),("patient_key",keys.Get(r.NeedInt("ID_Patients"))),
-            ("provider_id",Id(r.NeedInt("ID_Staffs"))),("department_id",branch),("visit_kind","unknown"),
+            ("provider_id",Id(r.NeedInt("ID_Staffs"))),("department_id",branch),("visit_kind",kind),
             ("source_kind","Receptions"),("status","completed"),("starts_at",Utc(startUtc)),("ends_at",Utc(endUtc)),
             ("actual_seconds",AzMoney.Format(new BigInteger((endUtc-startUtc).Ticks),7)),
             ("plan_starts_at",planStart),("plan_ends_at",planEnd),("appointment_id",id));
@@ -401,12 +418,17 @@ internal static class AzNormalize
         catch(Blocked ex){return new(false,null,null,null,null,null,null,null,null,null,DiagnosticCode(ex.Message));}
     }
     internal static AzReportData Build(string dataset,AzWindow window,DateTimeOffset started,DateTimeOffset observed,
-        IReadOnlyList<IReadOnlyList<AzRaw>> sets,AzPatientKeys keys,TimeZoneInfo z,DateTime asOf,bool correctedServiceControls=false)
+        IReadOnlyList<IReadOnlyList<AzRaw>> sets,AzPatientKeys keys,TimeZoneInfo z,DateTime asOf,bool correctedServiceControls=false,bool visitKindsR2=false)
     {
         Guard.Require(!correctedServiceControls||dataset=="service_lines_v1","AZ_CONTROL_REVISION_DATASET");
+        Guard.Require(!visitKindsR2||dataset=="completed_visits_v1","AZ_VISIT_REVISION_DATASET");
         Guard.Require(sets.Count==(dataset=="service_lines_v1"?4:dataset=="service_payment_allocations_v1"?2:1),"AZ_SQL_RESULTS");
         var rows=new List<Dictionary<string,object?>>();var ids=new HashSet<string>(StringComparer.Ordinal);
         bool complete=dataset is not ("service_payment_allocations_v1" or "cash_operations_v1" or "completed_visits_v1");
+        // R2 can prove the completed-count cohort only for closed local days
+        // and only if every selected row is classified. Current day remains
+        // provisional; an unknown category cannot promote the entire window.
+        if(visitKindsR2)complete=window.End.HasValue&&window.End.Value<=DateOnly.FromDateTime(asOf);
         // For those three streams the observed facts are usable, but the
         // complete old report semantics are not yet established.
         var groups=sets.Count>1?new AzGroups(sets[1]):null;
@@ -437,7 +459,7 @@ internal static class AzNormalize
             Add(()=>dataset switch{
                 "service_lines_v1"=>Service(r,groups!,keys,window),
                 "service_payment_allocations_v1"=>Company(r,groups!,keys,window),
-                "completed_visits_v1"=>Visit(r,keys,window,z,asOf),
+                "completed_visits_v1"=>Visit(r,keys,window,z,asOf,visitKindsR2),
                 "providers_v1"=>Provider(r),"departments_v1"=>Department(r),"cash_registers_v1"=>Register(r),
                 _=>throw new Blocked("AZ_DATASET")});
         AzServiceDiagnostics? diagnosis=null;
@@ -450,9 +472,11 @@ internal static class AzNormalize
             complete&=rendered.Matches&&payments.Matches;
             diagnosis=new(sets[0].Count,rows.Count,sets[0].Count-rows.Count,reasons,rendered,payments);
         }
+        if(visitKindsR2)complete&=rows.Count==sets[0].Count&&
+            rows.All(row=>((Dictionary<string,object?>)row["data"]!)["visit_kind"] is string kind&&kind!="unknown");
         string[] fields=rows.SelectMany(x=>(string[])x["unavailable_fields"]!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         // An empty partial result cannot be reinterpreted as a complete zero.
         return new(dataset,window,started,observed,complete?"full_window":"partial_window",
-            rows.OrderBy(x=>(string)x["external_id"]!,StringComparer.Ordinal).ToList(),fields){ServiceDiagnostics=diagnosis,ServiceControlsR2=correctedServiceControls};
+            rows.OrderBy(x=>(string)x["external_id"]!,StringComparer.Ordinal).ToList(),fields){ServiceDiagnostics=diagnosis,ServiceControlsR2=correctedServiceControls,VisitKindsR2=visitKindsR2};
     }
 }

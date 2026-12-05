@@ -304,6 +304,46 @@ internal static class AzReportLab
         var visits=Build("completed_visits_v1",keys,new[]{Visit(401,201)});
         Check(visits.Coverage=="partial_window"&&visits.Rows.Count==1&&Field(visits.Rows[0],"visit_kind")=="unknown"&&
             Field(visits.Rows[0],"actual_seconds")=="1800.3330000","VISIT_DURATION");
+        // Synthetic reconstruction of the previously verified 2+4+31 reference.
+        AzRaw VisitR2(int i)
+        {
+            var start=Local().AddMilliseconds(123);
+            var end=Local(0,10,30).AddMilliseconds(456);
+            return Raw(("ID",500+i),("ID_Patients",201+i),("ID_Staffs",71),("ID_OwnCompanies",1),
+                ("PlanStart",Local(0,9)),("PlanEnd",Local(0,11)),("PatientAppeared",Local(0,9,55)),
+                ("ReceptionStarted",start),("ReceptionEnded",end),("ReceptionCanceled",null),
+                ("ID_ReceptionCancelReasons",null),("DateTimeChanged",Local(0,11)),("RowVersion",null),
+                ("FirstConsultation",i<2?start:start.AddDays(-10)),
+                ("FirstTreat",i<6?null:start.AddDays(-5)));
+        }
+        var classified=AzNormalize.Build("completed_visits_v1",Window,At.AddSeconds(-1),At,
+            new IReadOnlyList<AzRaw>[]{Enumerable.Range(0,37).Select(VisitR2).ToArray()},keys,Zone,Local(1,14),visitKindsR2:true);
+        Check(classified.Coverage=="full_window"&&classified.Rows.Count==37&&
+            classified.Rows.Count(r=>Field(r,"visit_kind")=="primary")==2&&
+            classified.Rows.Count(r=>Field(r,"visit_kind")=="consulted")==4&&
+            classified.Rows.Count(r=>Field(r,"visit_kind")=="repeat")==31,"VISIT_KINDS_REFERENCE");
+        var revisedVisits=Bind("completed_visits_v1") with{RevisionQueryHash=AzV2Binding.VisitKindsR2Query};
+        Check(Guard.Hash(Encoding.UTF8.GetBytes(AzReportQueries.ReadActive(revisedVisits)))==revisedVisits.ActiveQueryHash,"VISIT_R2_HASH");
+        Check(AzNormalize.VisitKind(Local(),Local(1,10),Local(0,9),Local(),null)=="unknown"&&
+            AzNormalize.VisitKind(Local(),Local(0,11),Local(0,9),null,null)=="unknown"&&
+            AzNormalize.VisitKind(Local(),Local(0,11),Local(0,9),Local(),Local(-1))=="unknown","VISIT_UNKNOWN_BOUNDARIES");
+        var current=AzNormalize.Build("completed_visits_v1",Window,At.AddSeconds(-1),At,
+            new IReadOnlyList<AzRaw>[]{new[]{VisitR2(0)}},keys,Zone,Local(0,14),visitKindsR2:true);
+        Check(current.Coverage=="partial_window","VISIT_OPEN_DAY");
+        var visitOld=Bind("completed_visits_v1");
+        var visitNew=visitOld with{RevisionQueryHash=AzV2Binding.VisitKindsR2Query};
+        var legacyVisitBytes=AzReportWire.Pack(visitOld,visits,1,Now);
+        var visitBoxFiles=new Files();var visitBox=Open(visitOld,visitBoxFiles,Now);
+        visitBox.Append(legacyVisitBytes,Now);
+        visitBox=Open(visitNew,visitBoxFiles,Now);
+        Check(visitBox.PendingBytes(Now).SequenceEqual(legacyVisitBytes[0]),"VISIT_R2_LEGACY_PENDING");
+        visitBox.Ack(Ack(visitOld,legacyVisitBytes[0]),Now);
+        var newVisitBytes=AzReportWire.Pack(visitNew,classified,2,Now);
+        visitBox.Append(newVisitBytes,Now);visitBox.Ack(Ack(visitNew,newVisitBytes[0]),Now);
+        Reject(()=>visitBox.Append(AzReportWire.Pack(visitOld,visits,3,Now),Now),"VISIT_R2_DOWNGRADE");
+        Reject(()=>Read(visitOld,newVisitBytes[0]),"VISIT_R2_OLD_REJECTS_NEW");
+        await Transfer(revisedVisits,classified);
+        Console.WriteLine("AZ_VISIT_KINDS_R2=PASS; PRIMARY=2; CONSULTED=4; REPEAT=31; LEGACY_RETRY=PASS; DOWNGRADE=REJECTED; OPEN_DAY=PARTIAL");
         string? patient=Field(s.Rows[0],"patient_key");
         Check(patient==Field(company.Rows[0],"patient_key")&&patient==Field(cash.Rows[0],"patient_key")&&patient==Field(visits.Rows[0],"patient_key")&&
             patient is not null&&patient.Length==66,"STABLE_PSEUDONYM");

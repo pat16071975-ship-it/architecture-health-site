@@ -10,6 +10,8 @@ internal sealed record AzV2Binding(string Source,string Stream,string Dataset,st
 {
     internal const string ServiceLegacyQuery="693693b886d1053b7cd875f4d864b37d547a29e5bd35a98bb1bba52183ef31d7";
     internal const string ServiceControlsR2Query="320a56f29b917ab60b491a4c1cead6e0c77ff245c128157f7b24fce00d228ef0";
+    internal const string VisitLegacyQuery="2301b3fe513e44e60803d681eaef272b03f0265adeed68e458d1f4e3b331a445";
+    internal const string VisitKindsR2Query="f550c26bb269d12e91701d234134c2efcffb8388c3ef5c036f2eb8ce3028182a";
     // QueryHash stays the immutable registered anchor used by old encrypted
     // files. The explicit revision is the only additional permitted hash.
     internal string? RevisionQueryHash{get;init;}
@@ -26,7 +28,8 @@ internal sealed record AzV2Binding(string Source,string Stream,string Dataset,st
         Guard.Require(Datasets.Contains(Dataset)&&Guard.Hex(QueryHash)&&Guard.Hex(TokenHash),
             "V2_PROFILE_BINDING");
         Guard.Require(RevisionQueryHash is null||(Dataset=="service_lines_v1"&&QueryHash==ServiceLegacyQuery&&
-            RevisionQueryHash==ServiceControlsR2Query),"V2_QUERY_REVISION");
+            RevisionQueryHash==ServiceControlsR2Query)||(Dataset=="completed_visits_v1"&&QueryHash==VisitLegacyQuery&&
+            RevisionQueryHash==VisitKindsR2Query),"V2_QUERY_REVISION");
         Guard.Require(Scope is "whole_source_database" or "registered_branches","V2_SCOPE");
         Guard.Require(Origin.IsAbsoluteUri&&Origin.Scheme=="https"&&Origin.Port==443&&
             Origin.HostNameType==UriHostNameType.Dns&&Origin.IdnHost.Contains('.')&&
