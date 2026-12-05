@@ -71,8 +71,20 @@ async function loadFreshness(){
 
     const managementDates=Object.keys(management.data||{}).sort();
     const latestManagement=managementDates[managementDates.length-1]||'';
-    setFresh('fresh-dashboard',latestManagement?`Данные по ${fmtDate(latestManagement)} включительно`:'Данные ещё не загружены',latestManagement?'':'warn');
-    setFresh('fresh-management',latestManagement?`Данные по ${fmtDate(latestManagement)} включительно`:'Данные ещё не загружены',latestManagement?'':'warn');
+    // report_data is manually saved; service days are applied independently from IDENT.
+    const manual=latestManagement?`Ручные данные по ${fmtDate(latestManagement)}`:'Ручные данные отсутствуют';
+    const integration=management.identIntegration||{};
+    const applied=integration.service_state==='automatic_ready'&&Array.isArray(integration.automatic_days)
+      ?integration.automatic_days.filter(x=>/^\d{4}-\d{2}-\d{2}$/.test(x?.date||'')).sort((a,b)=>a.date.localeCompare(b.date))
+      :[];
+    const latestApplied=applied[applied.length-1]?.date||'';
+    const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Novosibirsk',
+      year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+    const pick=type=>parts.find(p=>p.type===type)?.value||'';
+    const localToday=pick('year')+'-'+pick('month')+'-'+pick('day');
+    const ident=latestApplied?`Услуги IDENT за ${fmtDate(latestApplied)}${latestApplied===localToday?' (день не завершён)':''}`:'Услуги IDENT не подтверждены';
+    setFresh('fresh-dashboard',manual,latestManagement?'':'warn');
+    setFresh('fresh-management',ident+' · '+manual,latestApplied?'':'warn');
 
     const expenseTo=finrez?.expenses?.period?.to||'';
     if(latestManagement&&expenseTo){
