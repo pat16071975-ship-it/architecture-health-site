@@ -358,7 +358,7 @@
   function doctorPeriodData(def,year){
     const data=periodData(def,year),from=`${year}-${String(def.sm).padStart(2,'0')}-01`,to=paidMonthEnd(`${year}-${String(def.em).padStart(2,'0')}-01`);
     const pd={...data,bounds:{from,to},paidParts:doctorPeriodParts(data.rows,{from,to})};
-    return {...pd,visits:window.azManagementIdentDaily?.periodVisits?.(data.rows,from,to),cash:window.azManagementIdentDaily?.periodCash?.(data.rows,from,to),economics:paidEconomicsForPeriod(pd,year)};
+    return {...pd,visits:window.azManagementIdentDaily?.periodVisits?.(data.rows,from,to),cashPeriod:window.azManagementIdentDaily?.periodCash?.(data.rows,from,to),economics:paidEconomicsForPeriod(pd,year)};
   }
 
 
@@ -366,8 +366,8 @@
   function addSub(tbody,label,cls,colspan){const tr=document.createElement('tr');tr.className='sub-row '+cls;tr.innerHTML=`<td colspan="${colspan}">${label}</td>`;tbody.appendChild(tr)}
   function addMetric(tbody,label,cls,pds,getter,formatter,important=false,key='',doctorMetric=false){
     const values=pds.map(pd=>{
-      if(pd.cash&&Object.hasOwn(pd.cash.values,key))return pd.cash.values[key];
-      if(pd.cash&&key==='execution')return pd.cash.aligned&&pd.a?.plan>0&&pd.cash.values.factTotal!==null?pd.cash.values.factTotal/pd.a.plan:null;
+      if(pd.cashPeriod&&Object.hasOwn(pd.cashPeriod.values,key))return pd.cashPeriod.values[key];
+      if(pd.cashPeriod&&key==='execution')return pd.cashPeriod.aligned&&pd.a?.plan>0&&pd.cashPeriod.values.factTotal!==null?pd.cashPeriod.values.factTotal/pd.a.plan:null;
       if(pd.visits&&Object.hasOwn(pd.visits.values,key))return pd.visits.values[key];
       const numerator={convDent:'dentPrimary',convClinic:'clinicPrimary',totalConv:'primary'}[key];
       if(pd.visits&&numerator&&(!pd.visits.aligned||pd.visits.values[numerator]===null))return null;
@@ -376,7 +376,7 @@
     const tr=document.createElement('tr');tr.className=cls+(important?' important':'');
     tr.innerHTML='<td>'+label+'</td>'+values.map((v,i)=>{const out=v===null||v===undefined?'<span class="empty">—</span>':formatter(v);const st=styles[i]?` style="background:${styles[i]}"`:'';return `<td class="heat-cell"${st}>${out==='—'?'<span class="empty">—</span>':out}</td>`}).join('');
     pds.forEach((pd,i)=>{
-      if(pd.cash&&Object.hasOwn(pd.cash.values,key))tr.cells[i+1].title='Касса: срезы по '+pd.cash.dates.join(', ');
+      if(pd.cashPeriod&&Object.hasOwn(pd.cashPeriod.values,key))tr.cells[i+1].title='Касса: срезы по '+pd.cashPeriod.dates.join(', ');
       if(pd.visits&&Object.hasOwn(pd.visits.values,key))tr.cells[i+1].title='Приёмы: срезы по '+pd.visits.dates.join(', ');
     });
     tbody.appendChild(tr);
@@ -435,8 +435,8 @@
     const year=+document.getElementById('year').value,defs=getPeriodDefs(mode,year),pds=defs.map(d=>doctorPeriodData(d,year));
     const head=document.getElementById('periodCompareHead'),tbody=document.getElementById('periodCompareBody'),note=document.getElementById('periodSummaryNote');if(!head||!tbody)return;
     document.getElementById('periodTitle').textContent=mode==='quarter'?'Кварталы '+year:mode==='half'?'Полугодия '+year:'Год '+year;
-    head.innerHTML='<tr><th>Показатель</th>'+pds.map(pd=>`<th><span class="period-name">${pd.def.name}</span><span class="period-months">${pd.def.months}<br>данных: ${pd.rows.length} из ${pd.expected} мес.${!pd.a&&pd.paidParts.length?'<br>есть выручка врачей':''}${pd.visits?'<br>приёмы: '+pd.visits.dates.length+' мес.':''}${pd.cash?'<br>касса: '+pd.cash.dates.length+' мес.':''}</span></th>`).join('')+'</tr>';
-    tbody.innerHTML='';const cols=pds.length+1,any=pds.some(x=>x.a||x.paidParts.length||x.visits||x.cash);
+    head.innerHTML='<tr><th>Показатель</th>'+pds.map(pd=>`<th><span class="period-name">${pd.def.name}</span><span class="period-months">${pd.def.months}<br>данных: ${pd.rows.length} из ${pd.expected} мес.${!pd.a&&pd.paidParts.length?'<br>есть выручка врачей':''}${pd.visits?'<br>приёмы: '+pd.visits.dates.length+' мес.':''}${pd.cashPeriod?'<br>касса: '+pd.cashPeriod.dates.length+' мес.':''}</span></th>`).join('')+'</tr>';
+    tbody.innerHTML='';const cols=pds.length+1,any=pds.some(x=>x.a||x.paidParts.length||x.visits||x.cashPeriod);
     note.textContent=any?'Периоды показаны рядом для сравнения. Цветовой градиент применяется только к сопоставимым показателям: меньшее значение красноватое, большее — зеленоватое. Потери, отказы и недошедшие не окрашиваются.':'За выбранный год пока нет сохранённых данных.';
     addGroup(tbody,'Основные показатели','group-general',cols);addSub(tbody,'План и выполнение','sub-general',cols);
     addMetric(tbody,'План','row-general',pds,a=>a.plan,fmtMoney,false,'plan');addMetric(tbody,'Должно быть','row-general row-secondary',pds,a=>a.due,fmtMoney,false,'due');addMetric(tbody,'Факт','row-general',pds,a=>a.factTotal,fmtMoney,true,'factTotal');addMetric(tbody,'Выставлено счетов','row-general row-billed',pds,a=>a.billedTotal,fmtMoney,false,'billedTotal');addMetric(tbody,'ДС ООО','row-general row-secondary',pds,a=>a.cashOOO,fmtMoney,false,'cashOOO');addMetric(tbody,'ДС ИП','row-general row-secondary',pds,a=>a.cashIP,fmtMoney,false,'cashIP');addMetric(tbody,'% выполнения плана месяца','row-general',pds,a=>a.execution,fmtPct,true,'execution');
