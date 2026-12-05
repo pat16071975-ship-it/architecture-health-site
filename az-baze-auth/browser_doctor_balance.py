@@ -330,6 +330,37 @@ with sync_playwright() as pw:
         assert page.locator('#labGrid [data-key="managementLabPaid"]').input_value().split()==['570','000','₽']
         assert 'полная сумма' in page.locator('#labGrid [data-key="managementLabPaid"]').get_attribute('title')
         print(f'LAB_NO_LABEL_NO_WIDTH_GROWTH_{width}=PASS; EXACT_CORRECTION=PASS')
+        # Visit-only date in the existing management UI: no new cash record,
+        # no additional row or column and no write request. Use a year with
+        # no stored finance dates to prove the period view independently.
+        page.evaluate("""() => {
+          window.visitTestBefore=JSON.stringify(SERVER_STORE);
+          azManagementIdentDaily.configure([], {completed_visit_days:[
+            {date:'2025-12-02',primary:2,repeat:35,dentPrimary:2,dentRepeat:35,
+             clinicPrimary:null,clinicRepeat:null}
+          ]});
+        }""")
+        page.locator('#reportDate').fill('2025-12-02')
+        page.locator('#reportDate').dispatch_event('change')
+        page.select_option('#dateViewMode','single')
+        assert page.locator('#generalGrid [data-key="primary"]').input_value()=='2'
+        assert page.locator('#generalGrid [data-key="repeat"]').input_value()=='35'
+        assert page.locator('#generalGrid [data-key="cashTotal"]').input_value()=='—'
+        assert page.locator('#clinicSummary [data-key="clinicPrimary"]').input_value()=='—'
+        page.select_option('#compareRange','ytd')
+        page.select_option('#dateViewMode','compare')
+        def metric_cell(table,label,index):
+            return page.locator(table+' tr').filter(has=page.get_by_text(label,exact=True)).locator('td').nth(index)
+        assert metric_cell('#dateCompareBody','Первичные приёмы',12).inner_text()=='2'
+        assert metric_cell('#dateCompareBody','Повторные приёмы',12).inner_text()=='35'
+        assert metric_cell('#dateCompareBody','Факт',12).inner_text()=='—'
+        page.select_option('#year','2025')
+        page.select_option('#mode','year')
+        assert metric_cell('#periodCompareBody','Первичные приёмы',1).inner_text()=='2'
+        assert metric_cell('#periodCompareBody','Повторные приёмы',1).inner_text()=='35'
+        assert metric_cell('#periodCompareBody','Факт',1).inner_text()=='—'
+        assert page.evaluate('JSON.stringify(SERVER_STORE)===window.visitTestBefore')
+        print(f'IDENT_VISITS_WITHOUT_MANUAL_{width}=PASS; SINGLE=PASS; COMPARE=PASS; YEAR=PASS; NO_FINANCIAL_RECORD=PASS')
         assert not errors, errors
         assert not writes, writes
         page.close()

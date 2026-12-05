@@ -63,6 +63,33 @@ test('manual mismatch is visible in the existing date status, without new column
   assert.match(status,/ручных 2, IDENT 3/);
 });
 
+test('visit-only date is an independent MTD view, without creating cash records',()=>{
+  const a={date:'2026-12-04',primary:2,repeat:35,dentPrimary:2,dentRepeat:35,clinicPrimary:null,clinicRepeat:null};
+  const b={date:'2026-12-05',primary:3,repeat:39,dentPrimary:3,dentRepeat:39,clinicPrimary:null,clinicRepeat:null};
+  const store={'2026-12-03':{date:'2026-12-03',cashTotal:900,primary:1,repeat:10}};
+  const before=JSON.stringify(store);
+  view.configure([],{completed_visit_days:[a,b]});
+  assert.equal(view.latestDate(store),b.date);
+  assert.equal(view.visit(a.date).repeat,35);
+  assert.equal(view.visitMetric(a.date,'ppDay'),0.5);
+  assert.equal(view.visitMetric(a.date,'clinicPPDay'),null);
+  assert.equal(view.visitMetric(a.date,'cashTotal'),undefined);
+  assert.equal(view.visitMetric(a.date,'totalConv'),null);
+  assert.equal(view.visit('2026-12-06'),null);
+  assert.match(view.dateStatus(a.date,false),/Ручная запись отсутствует.*завершённые приёмы/);
+  const p=view.periodVisits(Object.values(store),'2026-12-01','2026-12-31');
+  assert.equal(p.values.repeat,39);
+  assert.equal(p.values.clinicPrimary,null);
+  assert.equal(p.aligned,false);
+  assert.deepEqual(p.dates,[b.date]);
+  assert.equal(JSON.stringify(store),before);
+  view.configure([],{completed_visit_days:[a,a,b,{date:'2026-12-06',primary:null,repeat:0}]});
+  assert.equal(view.visit(a.date),null);
+  assert.equal(view.visit('2026-12-06'),null);
+  view.configure([],null);
+  assert.equal(view.visit(b.date),null);
+});
+
 test('original paid fields and columns survive; no additional money widgets',()=>{
   const index=fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
   const menu=fs.readFileSync(path.join(__dirname,'menu.html'),'utf8');
