@@ -132,28 +132,6 @@
     }
     box.querySelector('input').value=formatMoney(value);
   }
-  function doctorColumn(doc,tableId,type,date){
-    const table=doc.getElementById(tableId)?.closest('table');
-    if(!table)return;
-    const head=table.querySelector('thead tr');
-    if(head&&!head.querySelector('[data-ident-header]')){
-      const th=doc.createElement('th');th.dataset.identHeader='1';
-      th.textContent='Начислено (IDENT)';
-      th.title='Выставленные услуги за выбранный день, отдельно от подтверждённых оплат';
-      head.appendChild(th);
-    }
-    table.querySelectorAll('tbody tr').forEach(tr=>{
-      const input=tr.querySelector('input[data-doctor]');
-      if(!input)return;
-      let cell=tr.querySelector('[data-ident-cell]');
-      if(!cell){
-        cell=doc.createElement('td');cell.dataset.identCell='1';
-        const value=doc.createElement('span');value.className='az-ident-daily-value';
-        cell.appendChild(value);tr.appendChild(cell);
-      }
-      cell.querySelector('span').textContent=formatMoney(amountFor(date,type,input.dataset.doctor));
-    });
-  }
   function render(date){
     if(typeof document==='undefined')return;
     const doc=document;
@@ -162,8 +140,6 @@
     metric(doc,'dentSummary','identDent','Начислено стоматология (IDENT)',totalFor(date,'dentists'));
     metric(doc,'clinicSummary','identClinic','Начислено клиника (IDENT)',totalFor(date,'clinicDocs'));
     metric(doc,'labGrid','identLab','Услуги ЗТЛ за день (IDENT)',laboratoryFor(date));
-    doctorColumn(doc,'dentDoctors','dentists',date);
-    doctorColumn(doc,'clinicDoctors','clinicDocs',date);
   }
   const api={configure,day,amountFor,totalFor,totalDoctors,laboratoryFor,latestDate,
     displayName,stableName,dateStatus,formatMoney,render};
