@@ -109,8 +109,8 @@ class ExactManagementMapping(unittest.TestCase):
         ui=(ROOT/"reports"/"management-ident-daily.js").read_text(encoding="utf-8")
         self.assertNotIn('doctorColumn(',ui)
         self.assertNotIn('totalFor(',ui)
-        self.assertIn("noManual&&inp.readOnly",self.index)
-        self.assertIn("v===null?'—'",self.index)
+        self.assertIn("autoWithoutManual&&inp.readOnly",self.index)
+        self.assertIn("autoWithoutManual&&v===null?'—'",self.index)
         self.assertNotIn("Начислено стоматология (IDENT)",self.period)
 
 
