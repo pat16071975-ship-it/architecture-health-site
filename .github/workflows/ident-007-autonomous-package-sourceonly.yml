@@ -1,5 +1,10 @@
 name: IDENT-007 autonomous collector package
 on:
+  pull_request:
+    paths:
+      - 'integrations/ident-007-autonomous-host/**'
+      - 'integrations/ident-006-sender/src/Journal.cs'
+      - '.github/workflows/ident-007-autonomous-package-sourceonly.yml'
   push:
     branches: ['feat/ident-007-encrypted-sql-20261203', 'feat/ident-007-finance-12h-20261203', 'feat/ident-007-crm-v11-20261203', 'feat/ident-007-az-reports-v11-20261204']
     paths:
@@ -8,6 +13,8 @@ on:
       - 'integrations/ident-006-sender/**'
       - 'integrations/ident-007-05-handoff/**'
       - 'integrations/ident-007-03-windows-executor/**'
+env:
+  AZ_EXACT_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
 permissions:
   contents: read
 jobs:
@@ -18,6 +25,7 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
         with:
           dotnet-version: '10.0.404'
@@ -92,17 +100,17 @@ jobs:
           $manifest=(Get-FileHash -LiteralPath (Join-Path $prod 'runtime/package-manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant()
           $installer=(Get-FileHash -LiteralPath (Join-Path $prod 'Install-Ident007.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
           $sender=(Get-FileHash -LiteralPath (Join-Path $prod 'sender-install.ps1') -Algorithm SHA256).Hash.ToLowerInvariant()
-          $info=[ordered]@{source_commit=$env:GITHUB_SHA; manifest_sha256=$manifest; installer_sha256=$installer; sender_installer_sha256=$sender; build='PRODUCTION'; target='Windows x64'; live_ident_tested=$false}
+          $info=[ordered]@{source_commit=$env:AZ_EXACT_HEAD; manifest_sha256=$manifest; installer_sha256=$installer; sender_installer_sha256=$sender; build='PRODUCTION'; target='Windows x64'; live_ident_tested=$false}
           [IO.File]::WriteAllText((Join-Path $prod 'PACKAGE-INFO.json'),($info|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
           $out=Join-Path $env:RUNNER_TEMP 'ident007-artifact'
           [void][IO.Directory]::CreateDirectory($out)
-          $zip=Join-Path $out "IDENT-007-autonomous-$($env:GITHUB_SHA.Substring(0,8)).zip"
+          $zip=Join-Path $out "IDENT-007-autonomous-$($env:AZ_EXACT_HEAD.Substring(0,8)).zip"
           [IO.Compression.ZipFile]::CreateFromDirectory($prod,$zip,[IO.Compression.CompressionLevel]::Optimal,$false)
           $sha=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
           [IO.File]::WriteAllText((Join-Path $out 'SHA256.txt'),("$sha  "+[IO.Path]::GetFileName($zip)+[Environment]::NewLine),[Text.UTF8Encoding]::new($false))
-          $receipt=[ordered]@{source_commit=$env:GITHUB_SHA; zip_sha256=$sha; manifest_sha256=$manifest; installer_sha256=$installer; sender_installer_sha256=$sender; synthetic_autonomous='PASS'; live_ident_tested=$false; physical_installation=$false}
+          $receipt=[ordered]@{source_commit=$env:AZ_EXACT_HEAD; zip_sha256=$sha; manifest_sha256=$manifest; installer_sha256=$installer; sender_installer_sha256=$sender; synthetic_autonomous='PASS'; live_ident_tested=$false; physical_installation=$false}
           [IO.File]::WriteAllText((Join-Path $out 'BUILD-RECEIPT.json'),($receipt|ConvertTo-Json),[Text.UTF8Encoding]::new($false))
-          Write-Host "INSTALL_PACKAGE=PASS; ZIP_SHA256=$sha; MANIFEST_SHA256=$manifest; INSTALLER_SHA256=$installer; SENDER_INSTALLER_SHA256=$sender; EXACT_HEAD=$env:GITHUB_SHA"
+          Write-Host "INSTALL_PACKAGE=PASS; ZIP_SHA256=$sha; MANIFEST_SHA256=$manifest; INSTALLER_SHA256=$installer; SENDER_INSTALLER_SHA256=$sender; EXACT_HEAD=$env:AZ_EXACT_HEAD"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: IDENT-007-autonomous-package
