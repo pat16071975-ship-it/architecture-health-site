@@ -167,6 +167,33 @@ def _manual_control(manual_doctor, manual_lab, automatic_doctor, automatic_lab):
     return "matched"
 
 
+def _manual_line_control(conn, day, auto_payload, known):
+    """Independent invoice-line verification, without trusting legacy bill IDs.
+
+    A differing service/group/quantity can hide behind equal doctor totals.
+    We compare grouped bill signatures and expose only aggregate discrepancy
+    counts (no patient names, invoice numbers or source rows in the API).
+    """
+    try:
+        row=conn.execute(
+            "SELECT normalized_json FROM daily_uploads "
+            "WHERE data_date=? AND services_sha256 IS NOT NULL AND services_sha256<>''",
+            (day,),
+        ).fetchone()
+        if row is None:
+            return "no_manual_control", None
+        manual=json.loads(row[0])
+        v2.need(type(manual) is dict and manual.get("data_date")==day,
+                "MANUAL_LINE_CONTROL_INVALID")
+        left=bill_signatures(manual,known)
+        right=bill_signatures(auto_payload,known)
+        diff={"manual_only_bills":sum((left-right).values()),
+              "ident_only_bills":sum((right-left).values())}
+        return ("matched" if left==right else "manual_lines_mismatch"),diff
+    except (sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+        return "manual_line_control_invalid",None
+
+
 def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, ignored):
     """All callers use the same source snapshot. No writes in either real DB."""
     policy=policy_value(policy)
@@ -227,6 +254,14 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
                 comparison["automatic_doctors"]=doctors[0]
                 comparison["automatic_laboratory"]=laboratory[0]
                 control=_manual_control(manual_doctors.get(d),manual_lab.get(d),doctors[0],laboratory[0])
+                line_control="no_manual_control"
+                if manual_doctors.get(d) is not None or manual_lab.get(d) is not None:
+                    line_control,detail=_manual_line_control(conn,d,payload,known)
+                    if detail is not None:
+                        comparison["line_discrepancies"]=detail
+                comparison["manual_line_control"]=line_control
+                if control in ("matched","no_manual_control") and line_control not in ("matched","no_manual_control"):
+                    control=line_control
                 comparison["manual_control"]=control
                 comparison["status"]="complete" if control in ("matched","no_manual_control") else "different"
                 if d>=policy["activate_from"]:
