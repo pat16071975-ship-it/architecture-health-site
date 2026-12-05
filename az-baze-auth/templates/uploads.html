@@ -428,8 +428,7 @@
     const download=document.getElementById('identComparisonDownload');
     title.textContent=details.title;
     message.textContent=details.message;
-    download.hidden=true;
-    download.onclick=null;
+    if(download){download.hidden=true;download.onclick=null;}
     if(comparison&&typeof comparison==='object'){
       const titles={
         identical:'Данные совпадают',
@@ -444,7 +443,7 @@
         const differences=(comparison.log?.days||[]).filter(day=>day.classification!=='exact');
         message.textContent=details.message+'\nРазличаются данные в '+differences.length+
           ' дн. Подробный журнал содержит суммы, позиции услуг, врачей и источник каждого сравнения.';
-        download.hidden=false;
+        if(download){download.hidden=false;
         download.onclick=()=>{
           // Do not export patient identities, tokens, provider registry or raw DB records.
           const journal=comparison.log||{};
@@ -458,7 +457,7 @@
           link.click();
           link.remove();
           window.setTimeout(()=>URL.revokeObjectURL(url),1500);
-        };
+        };}
       }else{
         message.textContent=details.message+'\n'+
           (comparison.reason||'Не удалось сопоставить источники за одинаковый период.');
