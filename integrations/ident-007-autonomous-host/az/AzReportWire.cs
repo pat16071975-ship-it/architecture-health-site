@@ -264,13 +264,13 @@ internal static class AzReportSchedule
     internal static AzWindow? Plan(string dataset,DateOnly start,AzV2Packet[] history,DateTimeOffset now,TimeZoneInfo zone)
     {
         if(AzReportQueries.Dictionary(dataset))
-            return IndependentStreams.Due(now,history.LastOrDefault()?.Observed,IndependentStreams.AzPeriod,false)?AzWindow.Dictionary():null;
+            return IndependentStreams.DueAtAzSlot(now,history.LastOrDefault()?.Observed,zone)?AzWindow.Dictionary():null;
         DateOnly todayEnd=Guard.LocalDay(now,zone).AddDays(1);
         Guard.Require(start<todayEnd,"AZ_HISTORY_START");
         DateOnly recentStart=todayEnd.AddDays(-31);if(recentStart<start)recentStart=start;
         var recent=history.LastOrDefault(p=>p.From is DateOnly f&&p.End is DateOnly e&&
             e==Guard.LocalDay(p.Observed,zone).AddDays(1)&&f==(e.AddDays(-31)<start?start:e.AddDays(-31)));
-        if(IndependentStreams.Due(now,recent?.Observed,IndependentStreams.AzPeriod,false))return new(recentStart,todayEnd);
+        if(IndependentStreams.DueAtAzSlot(now,recent?.Observed,zone))return new(recentStart,todayEnd);
         // Initial catch-up includes incomplete attempts as attempts, not as
         // full coverage. The receiver records gaps; a partial range must not
         // block unrelated ranges or streams indefinitely.
