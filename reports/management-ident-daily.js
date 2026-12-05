@@ -5,7 +5,7 @@
   'use strict';
   const OLD='Назыров Уктам Алиевич';
   const CORRECT='Назыров Уктамжон Жумавоевич';
-  let verified=new Map(), serviceDays=new Map();
+  let verified=new Map(), serviceDays=new Map(), comparisons=new Map();
   const stableName=name=>name===CORRECT?OLD:name;
   const displayName=name=>name===OLD?CORRECT:name;
   function validDate(value){
@@ -14,8 +14,11 @@
       new Date(value+'T12:00:00Z').toISOString().slice(0,10)===value;
   }
   function configure(days,integration){
-    verified=new Map();serviceDays=new Map();
+    verified=new Map();serviceDays=new Map();comparisons=new Map();
     if(integration?.service_state!=='automatic_ready' || !Array.isArray(integration.automatic_days))return;
+    if(Array.isArray(integration.comparison_days))
+      for(const row of integration.comparison_days)
+        if(validDate(row?.date)&&!comparisons.has(row.date))comparisons.set(row.date,row);
     const seen=new Set(),dupes=new Set();
     for(const proof of integration.automatic_days){
       if(!validDate(proof?.date)||typeof proof?.observed_at!=='string')continue;
@@ -36,6 +39,7 @@
   function latestDate(store){
     const dates=Object.keys(store||{}).filter(validDate);
     for(const date of verified.keys())if(day(date))dates.push(date);
+    for(const [date,row] of comparisons)if(row?.status==='different'||row?.reason)dates.push(date);
     return dates.sort().pop()||null;
   }
   function clinicToday(){
@@ -51,6 +55,15 @@
       day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}).format(new Date(iso));
   }
   function dateStatus(date,manual){
+    const comparison=comparisons.get(date);
+    if(comparison&&(comparison.status==='different'||comparison.reason)){
+      const details=comparison.line_discrepancies||{};
+      const count=details.manual_only_bills!=null||details.ident_only_bills!=null?
+        ' Несовпадающих счетов: ручных '+(details.manual_only_bills??0)+
+        ', IDENT '+(details.ident_only_bills??0)+'.':'';
+      return 'ТРЕБУЕТ ВНИМАНИЯ: услуги IDENT за '+date.split('-').reverse().join('.')+
+        ' не заменили ручной источник. Контроль: '+String(comparison.manual_control||comparison.reason||'неполный')+'.'+count;
+    }
     if(!day(date))return null;
     const state=date===clinicToday()?'предварительные услуги':'услуги';
     const when=observed(date);
