@@ -344,9 +344,15 @@ internal static class AzReportLab
         var recent=Read(binding,parts[0]) with{From=plan.From,End=plan.End,Observed=Now};
         var old=AzReportSchedule.Plan(s.Dataset,AzReportSchedule.PriorityStart,new[]{recent},Now.AddMinutes(1),Zone);
         Check(old is not null&&old.From==AzReportSchedule.PriorityStart,"HISTORY_IMMEDIATE");
-        Check(AzReportSchedule.Plan(s.Dataset,AzReportSchedule.PriorityStart,new[]{recent},Now.AddHours(12),Zone)!.End==
-            Guard.LocalDay(Now.AddHours(12),Zone).AddDays(1),"720_MINUTES");
-        Console.WriteLine("AZ_REPORTS=PASS; FACT_PROFILES=4/4; SUPPORT_DICTIONARIES=3/3; QUERY_RESOURCES=7/7; EXACT_MONEY=PASS; GROUP_PATH=PASS; INVOICE_CONTROLS=PASS; COMPANY_ALLOCATION=PASS; VISITS_FACTS=PASS; FISCAL_LINKS=PASS; HMAC=PASS; SYNTHETIC_HTTP=7/7; MULTIPART=PASS; LOST_ACK=PASS; HISTORY_12H=PASS; SQL=NONE; HTTP_EXTERNAL=NONE");
+        var at15=Now.AddMinutes(29).AddSeconds(57); // 15:00 Novosibirsk, exactly
+        Check(!IndependentStreams.DueAtAzSlot(at15.AddTicks(-1),recent.Observed,Zone),"BEFORE_15");
+        Check(IndependentStreams.DueAtAzSlot(at15,recent.Observed,Zone),"AT_15");
+        Check(!IndependentStreams.DueAtAzSlot(at15.AddMinutes(1),at15,Zone),"NO_DUPLICATE_SLOT");
+        Check(AzReportSchedule.Plan(s.Dataset,AzReportSchedule.PriorityStart,new[]{recent},at15,Zone)!.End==
+            Guard.LocalDay(at15,Zone).AddDays(1),"FIXED_15");
+        Check(!IndependentStreams.Due(Now,Now.AddMinutes(-4),IndependentStreams.CrmPeriod,false),"CRM_4M_NOT_DUE");
+        Check(IndependentStreams.Due(Now,Now.AddMinutes(-5),IndependentStreams.CrmPeriod,false),"CRM_5M_DUE");
+        Console.WriteLine("AZ_REPORTS=PASS; FACT_PROFILES=4/4; SUPPORT_DICTIONARIES=3/3; QUERY_RESOURCES=7/7; EXACT_MONEY=PASS; GROUP_PATH=PASS; INVOICE_CONTROLS=PASS; COMPANY_ALLOCATION=PASS; VISITS_FACTS=PASS; FISCAL_LINKS=PASS; HMAC=PASS; SYNTHETIC_HTTP=7/7; MULTIPART=PASS; LOST_ACK=PASS; HISTORY_FIXED_03_15=PASS; CRM_5M=PASS; SQL=NONE; HTTP_EXTERNAL=NONE");
     }
     internal static void Protected(Settings cfg)
     {
