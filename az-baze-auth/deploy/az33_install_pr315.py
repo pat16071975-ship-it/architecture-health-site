@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import socket
 import sqlite3
 import stat
@@ -174,8 +175,13 @@ except Exception as exc:
     print('PROJECTION_CODE='+code)
     sys.exit(1)
 """
+    # Retain this account's normal OS group memberships: the running AZ
+    # worker may read the root-owned 0640 registration via a supplementary
+    # group. Empty extra_groups would remove legitimate read access.
+    user=pwd.getpwuid(sm.st_uid).pw_name
+    groups=os.getgrouplist(user,sm.st_gid)
     result=subprocess.run([str(ROOT/'venv/bin/python'),'-B','-c',child],
-        cwd=str(ROOT), user=sm.st_uid, group=sm.st_gid, extra_groups=[],
+        cwd=str(ROOT), user=sm.st_uid, group=sm.st_gid, extra_groups=groups,
         input=json.dumps(mappings,ensure_ascii=False),text=True,
         capture_output=True,timeout=60)
     if result.returncode:
