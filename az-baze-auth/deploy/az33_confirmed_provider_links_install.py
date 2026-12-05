@@ -103,9 +103,8 @@ with closing(sqlite3.connect("file:/var/lib/az-baze/auth.db?mode=ro",uri=True)) 
             # Correct FIO has already been confirmed by the owner. Never
             # silently display the known obsolete name after mapping the ID.
             if provider=="9138":
-                need(display=="Назыров Уктамжон Жумавоевич" or
-                     display=="Назыров Уктам Алиевич" or
-                     alias=="Назыров У. Ж.","NAZYROV_RECORD_MISMATCH")
+                need(display in ("Назыров Уктамжон Жумавоевич",
+                                 "Назыров Уктам Алиевич"),"NAZYROV_RECORD_MISMATCH")
         doctors,laboratory,meta=az.merge_services(
             manual,c,store,policy,[],[],mappings,ignored)
         blocked=collections.Counter(x.get("reason","UNKNOWN")
