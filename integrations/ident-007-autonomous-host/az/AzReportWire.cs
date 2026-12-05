@@ -199,13 +199,27 @@ internal static class AzReportWire
         // Known incomplete report profiles cannot silently become full reports.
         bool visitKindsR2=dataset=="completed_visits_v1"&&
             Text(root.GetProperty("query_sha256"))==AzV2Binding.VisitKindsR2Query;
-        if(dataset is "cash_operations_v1" or "service_payment_allocations_v1"||
+        bool cashCoreR2=dataset=="cash_operations_v1"&&
+            Text(root.GetProperty("query_sha256"))==AzV2Binding.CashCoreR2Query;
+        if(dataset=="service_payment_allocations_v1"||(dataset=="cash_operations_v1"&&!cashCoreR2)||
            (dataset=="completed_visits_v1"&&!visitKindsR2))
             Guard.Require(coverage!="full_window","AZ_UNPROVEN_FULL_REPORT");
+        if(cashCoreR2&&coverage=="full_window")
+            Guard.Require(window.End.HasValue&&window.End.Value<=Guard.LocalDay(AzV2Packet.Time(Text(root.GetProperty("observed_at"),40)),Guard.Zone(binding.Zone)),"AZ_CASH_CLOSED_WINDOW");
         if(visitKindsR2&&coverage=="full_window")
             Guard.Require(window.End.HasValue&&window.End.Value<=Guard.LocalDay(AzV2Packet.Time(Text(root.GetProperty("observed_at"),40)),Guard.Zone(binding.Zone)),"AZ_VISIT_CLOSED_WINDOW");
         var rows=root.GetProperty("rows").EnumerateArray().ToArray();
-        foreach(var r in rows)Row(r,dataset,window,visitKindsR2,coverage=="full_window");
+        foreach(var r in rows)
+        {
+            Row(r,dataset,window,visitKindsR2,coverage=="full_window");
+            if(cashCoreR2&&coverage=="full_window")
+            {
+                var d=r.GetProperty("data");
+                if(Money(d.GetProperty("amount"))>0)
+                    Guard.Require(Text(d.GetProperty("operation_kind"))=="receipt"&&Text(d.GetProperty("status"))=="posted"&&
+                        !Null(d.GetProperty("kkm_id"))&&!Null(d.GetProperty("kkm_number"))&&!Null(d.GetProperty("occurred_at")),"AZ_FULL_CASH_CORE");
+            }
+        }
         CompareTotals(root.GetProperty("control").GetProperty("totals"),Totals(dataset,rows,coverage));
     }
     internal static void ValidateSnapshot(IReadOnlyList<byte[]> parts,AzV2Binding binding)
@@ -228,7 +242,8 @@ internal static class AzReportWire
     internal static IReadOnlyList<byte[]> Pack(AzV2Binding binding,AzReportData result,long first,DateTimeOffset now)
     {
         Guard.Require(result.ServiceControlsR2==(binding.RevisionQueryHash==AzV2Binding.ServiceControlsR2Query)&&
-            result.VisitKindsR2==(binding.RevisionQueryHash==AzV2Binding.VisitKindsR2Query),"AZ_CONTROL_REVISION_WIRE");
+            result.VisitKindsR2==(binding.RevisionQueryHash==AzV2Binding.VisitKindsR2Query)&&
+            result.CashCoreR2==(binding.RevisionQueryHash==AzV2Binding.CashCoreR2Query),"AZ_CONTROL_REVISION_WIRE");
         Guard.Require(binding.Dataset==result.Dataset&&first>=1,"AZ_PACK_BINDING");
         var rows=result.Rows.Select(r=>JsonSerializer.SerializeToElement(r)).ToArray();
         string snapshot=Guid.NewGuid().ToString("D");
@@ -279,7 +294,7 @@ internal static class AzReportSchedule
             return IndependentStreams.DueAtAzSlot(now,history.LastOrDefault()?.Observed,zone)?AzWindow.Dictionary():null;
         // The classified visit profile covers only closed local calendar days.
         // Other existing profiles retain their original recent window.
-        bool closedVisits=dataset=="completed_visits_v1";
+        bool closedVisits=dataset is "completed_visits_v1" or "cash_operations_v1";
         DateOnly todayEnd=Guard.LocalDay(now,zone).AddDays(closedVisits?0:1);
         if(closedVisits&&start>=todayEnd)
         {

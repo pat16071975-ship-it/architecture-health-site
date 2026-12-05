@@ -70,6 +70,7 @@ internal sealed record AzReportData(string Dataset,AzWindow Window,DateTimeOffse
     internal AzServiceDiagnostics? ServiceDiagnostics{get;init;}
     internal bool ServiceControlsR2{get;init;}
     internal bool VisitKindsR2{get;init;}
+    internal bool CashCoreR2{get;init;}
 }
 // Local aggregate evidence only; never included in the v2 envelope. Amounts
 // are the existing emitted/control totals, NOT inferred payments or amounts
@@ -418,21 +419,53 @@ internal static class AzNormalize
         }
         catch(Blocked ex){return new(false,null,null,null,null,null,null,null,null,null,DiagnosticCode(ex.Message));}
     }
+    // Completeness of the positive fiscal receipt component, not the whole
+    // legacy cash workbook: invoice due and allocations remain unavailable.
+    internal static bool CashCoreControls(IReadOnlyList<Dictionary<string,object?>> rows,
+        IReadOnlyList<AzRaw> controls,AzWindow window)
+    {
+        try
+        {
+            var actual=new Dictionary<string,(long Count,BigInteger Net,BigInteger Positive)>(StringComparer.Ordinal);
+            foreach(var row in rows)
+            {
+                var d=(Dictionary<string,object?>)row["data"]!;
+                string day=(string)d["operation_date"]!;
+                var amount=Guard.Money((string)d["amount"]!,10);
+                if(amount>0&&(d["operation_kind"] as string!="receipt"||d["status"] as string!="posted"||
+                    d["kkm_id"] is null||d["kkm_number"] is null))return false;
+                actual.TryGetValue(day,out var a);
+                actual[day]=(checked(a.Count+1),a.Net+amount,a.Positive+BigInteger.Max(amount,BigInteger.Zero));
+            }
+            var expected=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var r in controls)
+            {
+                var day=DateOnly.FromDateTime(r.NeedDate("control_day"));string key=Guard.Day(day);
+                if(!window.Contains(day)||!expected.Add(key)||!actual.TryGetValue(key,out var a)||
+                    a.Count!=r.Long("payment_count")||a.Net!=r.NeedMoney("net_amount")||
+                    a.Positive!=r.NeedMoney("positive_amount"))return false;
+            }
+            return expected.Count==actual.Count;
+        }
+        catch(Blocked){return false;}
+        catch(OverflowException){return false;}
+    }
     internal static AzReportData Build(string dataset,AzWindow window,DateTimeOffset started,DateTimeOffset observed,
-        IReadOnlyList<IReadOnlyList<AzRaw>> sets,AzPatientKeys keys,TimeZoneInfo z,DateTime asOf,bool correctedServiceControls=false,bool visitKindsR2=false)
+        IReadOnlyList<IReadOnlyList<AzRaw>> sets,AzPatientKeys keys,TimeZoneInfo z,DateTime asOf,bool correctedServiceControls=false,bool visitKindsR2=false,bool cashCoreR2=false)
     {
         Guard.Require(!correctedServiceControls||dataset=="service_lines_v1","AZ_CONTROL_REVISION_DATASET");
         Guard.Require(!visitKindsR2||dataset=="completed_visits_v1","AZ_VISIT_REVISION_DATASET");
-        Guard.Require(sets.Count==(dataset=="service_lines_v1"?4:dataset=="service_payment_allocations_v1"?2:1),"AZ_SQL_RESULTS");
+        Guard.Require(!cashCoreR2||dataset=="cash_operations_v1","AZ_CASH_REVISION_DATASET");
+        Guard.Require(sets.Count==(dataset=="service_lines_v1"?4:dataset=="service_payment_allocations_v1"||cashCoreR2?2:1),"AZ_SQL_RESULTS");
         var rows=new List<Dictionary<string,object?>>();var ids=new HashSet<string>(StringComparer.Ordinal);
         bool complete=dataset is not ("service_payment_allocations_v1" or "cash_operations_v1" or "completed_visits_v1");
         // R2 can prove the completed-count cohort only for closed local days
         // and only if every selected row is classified. Current day remains
         // provisional; an unknown category cannot promote the entire window.
-        if(visitKindsR2)complete=window.End.HasValue&&window.End.Value<=DateOnly.FromDateTime(asOf);
+        if(visitKindsR2||cashCoreR2)complete=window.End.HasValue&&window.End.Value<=DateOnly.FromDateTime(asOf);
         // For those three streams the observed facts are usable, but the
         // complete old report semantics are not yet established.
-        var groups=sets.Count>1?new AzGroups(sets[1]):null;
+        var groups=dataset is "service_lines_v1" or "service_payment_allocations_v1"?new AzGroups(sets[1]):null;
         var reasons=new Dictionary<string,int>(StringComparer.Ordinal);
         void Reject(string reason)
         {
@@ -473,11 +506,12 @@ internal static class AzNormalize
             complete&=rendered.Matches&&payments.Matches;
             diagnosis=new(sets[0].Count,rows.Count,sets[0].Count-rows.Count,reasons,rendered,payments);
         }
+        if(cashCoreR2)complete&=CashCoreControls(rows,sets[1],window);
         if(visitKindsR2)complete&=rows.Count==sets[0].Count&&
             rows.All(row=>((Dictionary<string,object?>)row["data"]!)["visit_kind"] is string kind&&kind!="unknown");
         string[] fields=rows.SelectMany(x=>(string[])x["unavailable_fields"]!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         // An empty partial result cannot be reinterpreted as a complete zero.
         return new(dataset,window,started,observed,complete?"full_window":"partial_window",
-            rows.OrderBy(x=>(string)x["external_id"]!,StringComparer.Ordinal).ToList(),fields){ServiceDiagnostics=diagnosis,ServiceControlsR2=correctedServiceControls,VisitKindsR2=visitKindsR2};
+            rows.OrderBy(x=>(string)x["external_id"]!,StringComparer.Ordinal).ToList(),fields){ServiceDiagnostics=diagnosis,ServiceControlsR2=correctedServiceControls,VisitKindsR2=visitKindsR2,CashCoreR2=cashCoreR2};
     }
 }

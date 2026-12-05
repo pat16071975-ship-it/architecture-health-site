@@ -21,7 +21,10 @@ internal static class AzReportQueries
     {
         binding.Validate();
         if(binding.RevisionQueryHash is null)return Read(binding.Dataset);
-        string resource=binding.Dataset=="completed_visits_v1"?"ident.az.completed_visits_v1_kinds_r2.sql":"ident.az.service_lines_v1_controls_r2.sql";
+        string resource=binding.Dataset switch{
+            "completed_visits_v1"=>"ident.az.completed_visits_v1_kinds_r2.sql",
+            "cash_operations_v1"=>"ident.az.cash_operations_v1_core_r2.sql",
+            _=>"ident.az.service_lines_v1_controls_r2.sql"};
         using var s=typeof(AzReportQueries).Assembly.GetManifestResourceStream(resource)
             ??throw new Blocked("AZ_SQL_REVISION_RESOURCE");
         using var reader=new StreamReader(s,new UTF8Encoding(false,true));

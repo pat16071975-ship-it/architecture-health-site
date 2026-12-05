@@ -301,6 +301,34 @@ internal static class AzReportLab
         Check(cash.Coverage=="partial_window"&&cash.Rows.Count==3&&Field(cash.Rows[0],"kkm_number")=="SYNTHETIC-SERIAL"&&
             Field(cash.Rows[0],"invoice_id") is null&&Field(cash.Rows[0],"provider_id") is null&&Field(cash.Rows[1],"kkm_number") is null&&
             Field(cash.Rows[2],"kkm_number") is null,"FISCAL_EXACT_NO_DUPLICATION");
+        // Recreate the agreed 29-payment reference without patient identities.
+        var cashRows=Enumerable.Range(0,29).Select(i=>{
+            string amount=i==20?"166640":i==28?"360350":"1000";
+            return Payment(100+i,1000+i,amount,amount,200+i,i<21?9:10);
+        }).ToArray();
+        AzRaw cashControl(long count,string total,string positive)=>Raw(("control_day",Local(0,0)),
+            ("payment_count",count),("net_amount",Money(total)),("positive_amount",Money(positive)));
+        AzReportData CashR2(AzRaw[] source,AzRaw[] control,DateTime asOf)=>AzNormalize.Build("cash_operations_v1",Window,
+            At.AddSeconds(-1),At,new IReadOnlyList<AzRaw>[]{source,control},keys,Zone,asOf,cashCoreR2:true);
+        var cashFull=CashR2(cashRows,new[]{cashControl(29,"553990","553990")},Local(1,14));
+        Check(cashFull.Coverage=="full_window"&&cashFull.Rows.Count==29,"CASH_CORE_REFERENCE");
+        Check(CashR2(cashRows[..28],new[]{cashControl(29,"553990","553990")},Local(1,14)).Coverage=="partial_window","CASH_CORE_MISSING_ROW");
+        Check(CashR2(cashRows,new[]{cashControl(29,"553991","553991")},Local(1,14)).Coverage=="partial_window","CASH_CORE_TOTAL_MISMATCH");
+        Check(CashR2(cashRows,new[]{cashControl(29,"553990","553990")},Local(0,14)).Coverage=="partial_window","CASH_CORE_OPEN_DAY");
+        Check(CashR2(new[]{Payment(1,201,"200","199",31)},new[]{cashControl(1,"200","200")},Local(1,14)).Coverage=="partial_window","CASH_CORE_UNPROVEN_CHECK");
+        var cashOld=Bind("cash_operations_v1");
+        var cashNew=cashOld with{RevisionQueryHash=AzV2Binding.CashCoreR2Query};
+        Check(Guard.Hash(Encoding.UTF8.GetBytes(AzReportQueries.ReadActive(cashNew)))==cashNew.ActiveQueryHash,"CASH_R2_HASH");
+        var oldCashBytes=AzReportWire.Pack(cashOld,cash,1,Now);
+        var cashFiles=new Files();var cashBox=Open(cashOld,cashFiles,Now);
+        cashBox.Append(oldCashBytes,Now);cashBox=Open(cashNew,cashFiles,Now);
+        Check(cashBox.PendingBytes(Now).SequenceEqual(oldCashBytes[0]),"CASH_LEGACY_PENDING");
+        cashBox.Ack(Ack(cashOld,oldCashBytes[0]),Now);
+        var newCashBytes=AzReportWire.Pack(cashNew,cashFull,2,Now);
+        cashBox.Append(newCashBytes,Now);cashBox.Ack(Ack(cashNew,newCashBytes[0]),Now);
+        Reject(()=>cashBox.Append(AzReportWire.Pack(cashOld,cash,3,Now),Now),"CASH_R2_DOWNGRADE");
+        await Transfer(cashNew,cashFull);
+        Console.WriteLine("AZ_CASH_CORE_R2=PASS; RECEIPTS=29; TOTAL=553990; LEGACY_RETRY=PASS; MISSING_ROW=PARTIAL; UNKNOWN_CHECK=PARTIAL; PAID_ALLOCATIONS=UNCHANGED");
         var visits=Build("completed_visits_v1",keys,new[]{Visit(401,201)});
         Check(visits.Coverage=="partial_window"&&visits.Rows.Count==1&&Field(visits.Rows[0],"visit_kind")=="unknown"&&
             Field(visits.Rows[0],"actual_seconds")=="1800.3330000","VISIT_DURATION");
