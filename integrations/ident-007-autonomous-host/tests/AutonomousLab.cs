@@ -26,7 +26,15 @@ internal static class AutonomousLab
         Guard.Require(!Journal.FinanceRefreshDue(afterNight,next,afternoon.AddTicks(-1),zone),"LAB_BEFORE_15");
         Guard.Require(Journal.FinanceRefreshDue(afterNight,next,afternoon,zone),"LAB_AT_15");
         Guard.Require(!Journal.FinanceRefreshDue(afterNight,afternoon,afternoon.AddMinutes(5),zone),"LAB_NO_DUPLICATE");
-        Console.WriteLine("FINANCE_CADENCE=PASS; SLOTS=03:00,15:00; ZONE=Asia/Novosibirsk; HISTORY_CATCHUP=IMMEDIATE; CASES=9");
+        var evening=new DateTimeOffset(2026,12,4,14,30,0,TimeSpan.Zero); // Dec 4 21:30 Novosibirsk.
+        Guard.Require(!Journal.FinanceRefreshDue(afterNight,afternoon,evening.AddTicks(-1),zone),"LAB_BEFORE_2130");
+        Guard.Require(Journal.FinanceRefreshDue(afterNight,afternoon,evening,zone),"LAB_AT_2130");
+        Guard.Require(!Journal.FinanceRefreshDue(afterNight,evening,evening.AddMinutes(5),zone),"LAB_2130_NO_DUPLICATE");
+        var nextNight=new DateTimeOffset(2026,12,4,20,0,0,TimeSpan.Zero); // Dec 5 03:00 local.
+        Guard.Require(!Journal.FinanceRefreshDue(afterNight,evening,nextNight.AddTicks(-1),zone),"LAB_AFTER_2130_BEFORE_03");
+        Guard.Require(Journal.FinanceRefreshDue(afterNight,evening,nextNight,zone),"LAB_NEXT_03");
+        Guard.Require(!Journal.FinanceRefreshDue(afterNight,nextNight,nextNight.AddMinutes(5),zone),"LAB_NEXT_03_NO_DUPLICATE");
+        Console.WriteLine("FINANCE_CADENCE=PASS; SLOTS=03:00,15:00,21:30; ZONE=Asia/Novosibirsk; HISTORY_CATCHUP=IMMEDIATE; CASES=15");
     }
 
     internal static SecureString Password()
