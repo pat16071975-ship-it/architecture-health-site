@@ -36,8 +36,9 @@ DATASET_HASHES = {
 # revision is additional; do not change DATASET_HASHES or the store binding.
 SERVICE_QUERY_R2 = "320a56f29b917ab60b491a4c1cead6e0c77ff245c128157f7b24fce00d228ef0"
 VISIT_QUERY_R2 = "f550c26bb269d12e91701d234134c2efcffb8388c3ef5c036f2eb8ce3028182a"
+VISIT_QUERY_R3 = "f4761a94f515571b294c8ef5e8e570332186e78955769e4995ab79610d0352e2"
 CASH_QUERY_R2 = "f4dadb3bcf57e2a6f99906767373c67bff6a40b1ee7852d39ad6b33cc08f38e4"
-QUERY_REVISIONS = {"service_lines_v1": SERVICE_QUERY_R2, "completed_visits_v1": VISIT_QUERY_R2,
+QUERY_REVISIONS = {"service_lines_v1": SERVICE_QUERY_R2, "completed_visits_v1": VISIT_QUERY_R3,
                    "cash_operations_v1": CASH_QUERY_R2}
 DATA = {
     "providers_v1": "display_name active specialty department_ids source_role",
@@ -443,7 +444,8 @@ def query_allowed(dataset, registered, supplied):
     return supplied == registered or (
         dataset in QUERY_REVISIONS
         and registered == DATASET_HASHES[dataset]
-        and supplied == QUERY_REVISIONS[dataset]
+        and (supplied == QUERY_REVISIONS[dataset] or
+             (dataset == "completed_visits_v1" and supplied == VISIT_QUERY_R2))
     )
 
 
@@ -461,7 +463,7 @@ def validate(raw, reg, sid, now):
     need(ticks(p["query_started_at"])<=observed<=ticks(utc(now+timedelta(minutes=5))),"OBSERVATION_TIME")
     code(p["coverage"],FULL,"partial_window","unavailable")
     coverage=p["coverage"]
-    visit_kinds_r2 = ds=="completed_visits_v1" and p["query_sha256"]==VISIT_QUERY_R2
+    visit_kinds_r2 = ds=="completed_visits_v1" and p["query_sha256"] in (VISIT_QUERY_R2,VISIT_QUERY_R3)
     cash_core_r2 = ds=="cash_operations_v1" and p["query_sha256"]==CASH_QUERY_R2
     need(ds not in PARTIAL_ONLY or coverage!=FULL or visit_kinds_r2 or cash_core_r2,"UNPROVEN_FULL_REPORT")
     need(p["currency"]==("RUB" if ds in MONEY else None),"CURRENCY")
@@ -659,6 +661,9 @@ class Store:
                         need(previous_query != QUERY_REVISIONS.get(p["dataset"])
                              or p["query_sha256"] == previous_query,
                              "QUERY_REVISION_DOWNGRADE",409)
+                        if p["dataset"] == "completed_visits_v1" and previous_query == VISIT_QUERY_R2:
+                            need(p["query_sha256"] in (VISIT_QUERY_R2,VISIT_QUERY_R3),
+                                 "QUERY_REVISION_DOWNGRADE",409)
                     need(c.execute("SELECT 1 FROM batches WHERE stream_id=? AND snapshot_id=?",(sid,snap)).fetchone() is None,
                          "SNAPSHOT_REUSE",409)
                 else:
