@@ -793,6 +793,44 @@ class ReceiverTests(unittest.TestCase):
             self.assertNotIn("2026-12-03",out)
 
 
+
+    def test_visit_r3_corrected_query_compatibility_and_downgrade(self):
+        ds="completed_visits_v1"
+        sid=self.sids[ds]
+        old=self.parts(ds,[[sample(ds)]])[0]
+        self.send(old)
+        day="2026-12-01"
+        end="2026-12-02"
+        visit=sample(ds)
+        visit["data"].update(visit_date=day,visit_kind="primary",
+            starts_at=day+"T03:00:00.0000000Z",ends_at=day+"T03:00:01.0000000Z",
+            actual_seconds="1.0000000",plan_starts_at=day+"T02:00:00.0000000Z",
+            plan_ends_at=day+"T04:00:00.0000000Z")
+        visit["unavailable_fields"]=[x for x in visit["unavailable_fields"]
+            if x not in ("visit_kind","plan_starts_at","plan_ends_at")]
+        prior=self.parts(ds,[[visit]],seq=2,coverage=v2.FULL,start=day,end=end)[0]
+        prior["query_sha256"]=v2.VISIT_QUERY_R2
+        self.send(prior)
+        self.rejected(self.parts(ds,[[sample(ds)]],seq=3)[0],"QUERY_REVISION_DOWNGRADE")
+        corrected=self.parts(ds,[[visit]],seq=3,coverage=v2.FULL,start=day,end=end)[0]
+        corrected["query_sha256"]=v2.VISIT_QUERY_R3
+        self.assertEqual(self.send(corrected)["status"],"accepted")
+        self.assertEqual(self.send(prior)["status"],"already_accepted")
+        self.assertEqual(self.send(old)["status"],"already_accepted")
+        self.assertEqual(self.send(corrected)["status"],"already_accepted")
+        self.assertEqual(self.store.status(sid)["last_applied_coverage"],v2.FULL)
+        self.assertEqual(self.store.status(sid)["last_applied_snapshot_id"],corrected["snapshot_id"])
+        downgrade=self.parts(ds,[[visit]],seq=4,coverage=v2.FULL,start=day,end=end)[0]
+        downgrade["query_sha256"]=v2.VISIT_QUERY_R2
+        self.rejected(downgrade,"QUERY_REVISION_DOWNGRADE")
+        self.rejected(self.parts(ds,[[sample(ds)]],seq=4)[0],"QUERY_REVISION_DOWNGRADE")
+        unknown=copy.deepcopy(downgrade);unknown["query_sha256"]="a"*64
+        self.rejected(unknown,"PACKET_BINDING")
+        foreign=self.parts("service_lines_v1",[[service()]])[0]
+        foreign["query_sha256"]=v2.VISIT_QUERY_R3
+        self.rejected(foreign,"PACKET_BINDING")
+        self.assertEqual(self.store.status(sid)["max_sequence"],3)
+
     def test_invoice_amounts_existing_sources_no_payment_reclassification(self):
         scale=10**10
         a=service("osr:1",D,"ord:1",amount=100)
