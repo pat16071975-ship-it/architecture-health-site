@@ -258,11 +258,93 @@ internal static class AzReportLab
         Check(box.History().Length==1&&box.History()[0].Coverage==result.Coverage,"HISTORY");
         Check(await Cycle(box).Tick(CancellationToken.None)==FlowStep.Idle,"NO_DUPLICATE_SNAPSHOT");
     }
+
+    private static void TestInvoiceHistoryChanges(AzPatientKeys keys)
+    {
+        var start=AzReportSchedule.PriorityStart;var end=Guard.LocalDay(Now,Zone).AddDays(1);
+        var a=start.AddDays(1);var b=start.AddDays(2);var c=start.AddDays(7);var d=start.AddDays(8);
+        var e=start.AddDays(12);var unchanged=start.AddDays(20);
+        SortedDictionary<DateOnly,string> Index(params (DateOnly day,object?[] row)[] input)
+        {
+            using var index=new AzInvoiceDayIndex();
+            foreach(var x in input.OrderBy(x=>x.day))index.Add(x.day,x.row);
+            return index.Complete();
+        }
+        // Every mutation changes just one relevant business fact. Keep the
+        // synthetic timestamp identical, so this also detects silent edits.
+        object?[] Row(int id,string price,string discount)=>new object?[]{id,price,discount,Local()};
+        var first=Index((a,Row(11,"100","0")),(b,Row(12,"100","0")),(c,Row(13,"100","0")),
+            (e,Row(14,"100","0")),(unchanged,Row(15,"100","0")));
+        var original=AzInvoiceChangeState.Refresh(null,first,Array.Empty<AzV2Packet>(),0,start,end,Now);
+        Check(original.Pending.Count==0&&original.Next(Array.Empty<AzV2Packet>()) is null,"INVOICE_BOOTSTRAP_NO_HISTORY");
+        var second=Index((a,Row(11,"90","0")),(b,Row(12,"100","10")),
+            (d,Row(13,"100","0")),(unchanged,Row(15,"100","0")));
+        var changed=AzInvoiceChangeState.Refresh(original,second,Array.Empty<AzV2Packet>(),0,start,end,Now.AddSeconds(1));
+        Check(changed.Pending.Keys.SequenceEqual(new[]{a,b,c,d,e}),"INVOICE_PRICE_DISCOUNT_MOVE_DELETE");
+        Check(changed.Next(Array.Empty<AzV2Packet>())==new AzWindow(a,b.AddDays(1)),"INVOICE_CONTIGUOUS_HISTORICAL_WINDOW");
+        var roundTrip=AzInvoiceChangeState.Decode(changed.Encode(start),start,end,0,Now.AddSeconds(1));
+        Check(roundTrip.Pending.SequenceEqual(changed.Pending)&&roundTrip.Days.SequenceEqual(changed.Days),"INVOICE_RESTART_STATE");
+        var stable=AzInvoiceChangeState.Refresh(original,first,Array.Empty<AzV2Packet>(),0,start,end,Now.AddSeconds(1));
+        Check(stable.Pending.Count==0,"INVOICE_UNCHANGED_NOT_QUEUED");
+        Reject(()=>AzInvoiceChangeState.Decode(changed.Encode(start),start.AddDays(1),end,0,Now),"INVOICE_WRONG_SCOPE");
+
+        var binding=Bind("service_lines_v1") with{RevisionQueryHash=AzV2Binding.ServiceControlsR2Query};
+        var initial=ServiceR2(keys);
+        var f=new Files();var box=Open(binding,f,Now);
+        var oldBytes=AzReportWire.Pack(binding,initial,1,Now).Single();
+        box.Append(new[]{oldBytes},Now);box.Ack(Ack(binding,oldBytes),Now);
+        var prior=Read(binding,oldBytes) with{From=a,End=b.AddDays(1)};
+        var bootstrap=AzInvoiceChangeState.Refresh(null,first,new[]{prior},1,start,end,Now);
+        Check(bootstrap.Pending.Keys.SequenceEqual(new[]{a,b}),"INVOICE_BOOTSTRAP_RECONCILES_DELIVERED");
+        var recent=new AzWindow(end.AddDays(-31),end);
+        Check(AzReportSchedule.PreferInvoiceChange(recent,changed.Next(Array.Empty<AzV2Packet>()),start,end)==recent,
+            "INVOICE_REGULAR_RECENT_PRIORITY");
+        Check(AzReportSchedule.PreferInvoiceChange(new AzWindow(start,start.AddDays(31)),changed.Next(Array.Empty<AzV2Packet>()),start,end)==
+            new AzWindow(a,b.AddDays(1)),"INVOICE_CORRECTION_BEFORE_OLD_SWEEP");
+        var partial=prior with{Sequence=2,Coverage="partial_window"};
+        Check(bootstrap.Next(new[]{prior,partial}) is null,"INVOICE_PARTIAL_DEFERRED");
+        var retry=AzInvoiceChangeState.Refresh(bootstrap,first,new[]{prior,partial},2,start,end,Now.AddSeconds(1));
+        Check(retry.Pending.Count==2&&retry.Next(new[]{prior,partial})==new AzWindow(a,b.AddDays(1)),
+            "INVOICE_PARTIAL_RETRY_NEXT_SCAN");
+
+        // Exercise the real packet/outbox path. First packet remains immutable;
+        // the correction has a different total and two removed service lines.
+        var index0=Index((Day,Row(1,"100.25","20.50")),(Day,Row(2,"100.25","0")),(Day,Row(3,"0","0")));
+        var index1=Index((Day,Row(1,"90","10")));
+        var planned=AzInvoiceChangeState.Refresh(null,index0,box.History(),box.Acked,start,end,Now);
+        planned=AzInvoiceChangeState.Refresh(planned,index1,box.History(),box.Acked,start,end,Now);
+        Check(planned.Next(box.History())==Window,"INVOICE_REAL_QUEUE_PLAN");
+        var correction=AzNormalize.Build("service_lines_v1",Window,At.AddSeconds(-1),At,
+            new IReadOnlyList<AzRaw>[]{new[]{R2Line(1,101,201,71,"90",1,"10")},Groups,
+                new[]{R2Rendered(101,"90","80")},new[]{R2Payment(101,"90","80","0",false)}},
+            keys,Zone,Local(1,14),correctedServiceControls:true);
+        Check(correction.Coverage=="full_window"&&correction.Rows.Count==1&&
+            Field(correction.Rows[0],"billed_amount")=="80.0000000000","INVOICE_CORRECTED_TOTAL_AND_DELETE");
+        var newBytes=AzReportWire.Pack(binding,correction,2,Now).Single();
+        Check(!oldBytes.SequenceEqual(newBytes),"INVOICE_DISTINCT_VERSION");
+        f.Interrupt=true;Reject(()=>box.Append(new[]{newBytes},Now),"INVOICE_INTERRUPT_COMMIT");
+        f.Interrupt=false;box=Open(binding,f,Now);
+        planned=AzInvoiceChangeState.Decode(planned.Encode(start),start,end,box.Acked,Now);
+        Check(box.Acked==1&&!box.HasPending&&planned.Next(box.History())==Window,"INVOICE_RESTART_UNCOMMITTED");
+        box.Append(new[]{newBytes},Now);box=Open(binding,f,Now);
+        Check(box.PendingBytes(Now).SequenceEqual(newBytes)&&planned.Next(box.History())==Window,"INVOICE_LOST_ACK_RETAINED");
+        box.Ack(Ack(binding,newBytes),Now);box=Open(binding,f,Now);
+        Check(box.Acked==2&&!box.HasPending&&planned.Next(box.History()) is null&&box.History().Length==2,
+            "INVOICE_ACK_RESOLVES");
+        Check(f.Bytes.Values.Any(x=>x.SequenceEqual(oldBytes))&&f.Bytes.Values.Any(x=>x.SequenceEqual(newBytes)),
+            "INVOICE_OLD_AND_NEW_IMMUTABLE");
+        var done=AzInvoiceChangeState.Refresh(planned,index1,box.History(),box.Acked,start,end,Now.AddSeconds(1));
+        Check(done.Pending.Count==0&&done.Next(box.History()) is null,"INVOICE_NO_DUPLICATE_AFTER_ACK");
+        Reject(()=>AzInvoiceChangeState.Decode(done.Encode(start),start,end,1,Now.AddSeconds(1)),"INVOICE_ACK_ROLLBACK");
+        Console.WriteLine("AZ_INVOICE_HISTORY_REFRESH=PASS; PRICE=PASS; DISCOUNT=PASS; OLD_NEW_DAY=PASS; DELETE=PASS; PARTIAL_RETRY=PASS; DURABLE_ACK=PASS; RESTART=PASS; REGULAR_PRIORITY=PASS; NO_DUPLICATE=PASS; SQL=NONE");
+    }
+
     internal static async Task Run()
     {
         using var keys=new AzPatientKeys(Org,Source,Enumerable.Repeat((byte)7,32).ToArray());
         var s=Services(keys);
         TestServiceRevision(keys);
+        TestInvoiceHistoryChanges(keys);
         var company=Build("service_payment_allocations_v1",keys,new[]{Line(1,101,201,71,"1000",2,placement:11,company:true),
             Line(2,102,202,72,"200",1,company:true),Line(3,103,203,72,"500",1,company:true,companyState:2)},Groups);
         Check(company.Coverage=="partial_window"&&company.Rows.Count==2&&Field(company.Rows[0],"recognition_date")==Guard.Day(Day)&&
