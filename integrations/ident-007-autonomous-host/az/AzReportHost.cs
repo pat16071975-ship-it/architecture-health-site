@@ -176,6 +176,19 @@ internal sealed class AzInvoiceChangeTracker(Settings cfg,AzV2Binding binding,by
     }
 
     internal AzWindow? Plan(AzWindow? normal,AzV2Packet[] history,long acked,DateTimeOffset now,CancellationToken ct)
+        =>PlanCore(normal,history,acked,now,ct,(start,end)=>AzReportSql.InvoiceIndex(cfg,binding,start,end,ct));
+
+#if IDENT007_AUTONOMOUS_LAB
+    internal AzWindow? PlanSynthetic(AzWindow? normal,AzV2Packet[] history,long acked,DateTimeOffset now,
+        Func<DateOnly,DateOnly,SortedDictionary<DateOnly,string>> scan)
+    {
+        PrivateStore.AssertService();AutonomousLab.RequireSynthetic(cfg);
+        return PlanCore(normal,history,acked,now,CancellationToken.None,scan);
+    }
+#endif
+
+    private AzWindow? PlanCore(AzWindow? normal,AzV2Packet[] history,long acked,DateTimeOffset now,CancellationToken ct,
+        Func<DateOnly,DateOnly,SortedDictionary<DateOnly,string>> scan)
     {
         var start=AzReportSchedule.PriorityStart;var end=Guard.LocalDay(now,cfg.Zone).AddDays(1);
         ct.ThrowIfCancellationRequested();
@@ -188,7 +201,7 @@ internal sealed class AzInvoiceChangeTracker(Settings cfg,AzV2Binding binding,by
                 if(!loaded){state=Load(start,end,acked,now);loaded=true;}
                 if(IndependentStreams.DueAtAzSlot(now,state?.Scanned,cfg.Zone))
                 {
-                    var fresh=AzReportSql.InvoiceIndex(cfg,binding,start,end,ct);
+                    var fresh=scan(start,end);
                     var next=AzInvoiceChangeState.Refresh(state,fresh,history,acked,start,end,now);
                     ct.ThrowIfCancellationRequested();
                     // Commit the changed baseline AND pending days together,
