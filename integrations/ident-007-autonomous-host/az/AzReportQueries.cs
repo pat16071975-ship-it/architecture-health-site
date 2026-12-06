@@ -22,6 +22,7 @@ internal static class AzReportQueries
         binding.Validate();
         if(binding.RevisionQueryHash is null)return Read(binding.Dataset);
         string resource=binding.Dataset switch{
+            "completed_visits_v1" when binding.RevisionQueryHash==AzV2Binding.VisitKindsR3Query=>"ident.az.completed_visits_v1_kinds_r3.sql",
             "completed_visits_v1"=>"ident.az.completed_visits_v1_kinds_r2.sql",
             "cash_operations_v1"=>"ident.az.cash_operations_v1_core_r2.sql",
             _=>"ident.az.service_lines_v1_controls_r2.sql"};

@@ -198,7 +198,7 @@ internal static class AzReportWire
         }
         // Known incomplete report profiles cannot silently become full reports.
         bool visitKindsR2=dataset=="completed_visits_v1"&&
-            Text(root.GetProperty("query_sha256"))==AzV2Binding.VisitKindsR2Query;
+            AzV2Binding.IsVisitKindsQuery(Text(root.GetProperty("query_sha256")));
         bool cashCoreR2=dataset=="cash_operations_v1"&&
             Text(root.GetProperty("query_sha256"))==AzV2Binding.CashCoreR2Query;
         if(dataset=="service_payment_allocations_v1"||(dataset=="cash_operations_v1"&&!cashCoreR2)||
@@ -242,7 +242,7 @@ internal static class AzReportWire
     internal static IReadOnlyList<byte[]> Pack(AzV2Binding binding,AzReportData result,long first,DateTimeOffset now)
     {
         Guard.Require(result.ServiceControlsR2==(binding.RevisionQueryHash==AzV2Binding.ServiceControlsR2Query)&&
-            result.VisitKindsR2==(binding.RevisionQueryHash==AzV2Binding.VisitKindsR2Query)&&
+            result.VisitKindsR2==AzV2Binding.IsVisitKindsQuery(binding.RevisionQueryHash)&&
             result.CashCoreR2==(binding.RevisionQueryHash==AzV2Binding.CashCoreR2Query),"AZ_CONTROL_REVISION_WIRE");
         Guard.Require(binding.Dataset==result.Dataset&&first>=1,"AZ_PACK_BINDING");
         var rows=result.Rows.Select(r=>JsonSerializer.SerializeToElement(r)).ToArray();

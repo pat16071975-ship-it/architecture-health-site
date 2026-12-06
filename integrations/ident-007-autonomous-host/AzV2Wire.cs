@@ -12,13 +12,16 @@ internal sealed record AzV2Binding(string Source,string Stream,string Dataset,st
     internal const string ServiceControlsR2Query="320a56f29b917ab60b491a4c1cead6e0c77ff245c128157f7b24fce00d228ef0";
     internal const string VisitLegacyQuery="2301b3fe513e44e60803d681eaef272b03f0265adeed68e458d1f4e3b331a445";
     internal const string VisitKindsR2Query="f550c26bb269d12e91701d234134c2efcffb8388c3ef5c036f2eb8ce3028182a";
+    internal const string VisitKindsR3Query="f4761a94f515571b294c8ef5e8e570332186e78955769e4995ab79610d0352e2";
     internal const string CashLegacyQuery="33d852e53f6cca79396fb0ea89c1137e4449df9f18a4a2a14fafc77426b44b2f";
     internal const string CashCoreR2Query="f4dadb3bcf57e2a6f99906767373c67bff6a40b1ee7852d39ad6b33cc08f38e4";
     // QueryHash stays the immutable registered anchor used by old encrypted
     // files. The explicit revision is the only additional permitted hash.
     internal string? RevisionQueryHash{get;init;}
     internal string ActiveQueryHash=>RevisionQueryHash??QueryHash;
-    internal bool AcceptsQuery(string query)=>query==QueryHash||query==ActiveQueryHash;
+    internal static bool IsVisitKindsQuery(string? query)=>query is VisitKindsR2Query or VisitKindsR3Query;
+    internal bool AcceptsQuery(string query)=>query==QueryHash||query==ActiveQueryHash||
+        (Dataset=="completed_visits_v1"&&RevisionQueryHash==VisitKindsR3Query&&query==VisitKindsR2Query);
     internal static readonly HashSet<string> Datasets=new(StringComparer.Ordinal){
         "providers_v1","departments_v1","service_catalog_v1","cash_registers_v1","patient_analytics_v1",
         "cash_operations_v1","service_payment_allocations_v1","paid_services_period_v1","service_lines_v1",
@@ -31,7 +34,7 @@ internal sealed record AzV2Binding(string Source,string Stream,string Dataset,st
             "V2_PROFILE_BINDING");
         Guard.Require(RevisionQueryHash is null||(Dataset=="service_lines_v1"&&QueryHash==ServiceLegacyQuery&&
             RevisionQueryHash==ServiceControlsR2Query)||(Dataset=="completed_visits_v1"&&QueryHash==VisitLegacyQuery&&
-            RevisionQueryHash==VisitKindsR2Query)||(Dataset=="cash_operations_v1"&&QueryHash==CashLegacyQuery&&
+            IsVisitKindsQuery(RevisionQueryHash))||(Dataset=="cash_operations_v1"&&QueryHash==CashLegacyQuery&&
             RevisionQueryHash==CashCoreR2Query),"V2_QUERY_REVISION");
         Guard.Require(Scope is "whole_source_database" or "registered_branches","V2_SCOPE");
         Guard.Require(Origin.IsAbsoluteUri&&Origin.Scheme=="https"&&Origin.Port==443&&

@@ -460,6 +460,32 @@ internal static class AzReportLab
             new[]{recentVisit},Now,Zone);
         Check(currentVisitPlan?.From==Guard.LocalDay(Now,Zone)&&currentVisitPlan.End==Guard.LocalDay(Now,Zone).AddDays(1),
             "VISIT_PROVISIONAL_CURRENT_DAY_PRESERVED");
+        var visitR3=visitOld with{RevisionQueryHash=AzV2Binding.VisitKindsR3Query};
+        var r2Sql=AzReportQueries.ReadActive(visitNew);
+        var r3Sql=AzReportQueries.ReadActive(visitR3);
+        Check(r2Sql.Contains("LEFT JOIN dbo.Patients p ON p.ID=r.ID_Patients",StringComparison.Ordinal)&&
+            r3Sql==r2Sql.Replace("p.ID=r.ID_Patients","p.ID_Persons=r.ID_Patients",StringComparison.Ordinal)&&
+            r3Sql.Contains("LEFT JOIN dbo.Patients p ON p.ID_Persons=r.ID_Patients",StringComparison.Ordinal)&&
+            Guard.Hash(Encoding.UTF8.GetBytes(r3Sql))==AzV2Binding.VisitKindsR3Query,"VISIT_R3_ONLY_PK_AND_HASH");
+        // R2 was pinned but unexecutable on the live source. Preserve any
+        // earlier exact packets, and never downgrade from the corrected query.
+        var r3Files=new Files();var r3Box=Open(visitOld,r3Files,Now);
+        r3Box.Append(legacyVisitBytes,Now);r3Box.Ack(Ack(visitOld,legacyVisitBytes[0]),Now);
+        r3Box=Open(visitNew,r3Files,Now);
+        r3Box.Append(newVisitBytes,Now);
+        r3Box=Open(visitR3,r3Files,Now);
+        Check(r3Box.PendingBytes(Now).SequenceEqual(newVisitBytes[0]),"VISIT_R3_R2_PENDING_EXACT");
+        r3Box.Ack(Ack(visitNew,newVisitBytes[0]),Now);
+        Reject(()=>r3Box.Append(AzReportWire.Pack(visitOld,visits,3,Now),Now),"VISIT_R3_NO_LEGACY_DOWNGRADE");
+        var r3Bytes=AzReportWire.Pack(visitR3,classified,3,Now);
+        r3Box.Append(r3Bytes,Now);r3Box.Ack(Ack(visitR3,r3Bytes[0]),Now);
+        r3Box=Open(visitR3,r3Files,Now);
+        Check(r3Box.History().Select(p=>p.QueryHash).SequenceEqual(new[]{
+            visitOld.QueryHash,AzV2Binding.VisitKindsR2Query,AzV2Binding.VisitKindsR3Query}),"VISIT_R3_HISTORY");
+        Reject(()=>r3Box.Append(AzReportWire.Pack(visitNew,classified,4,Now),Now),"VISIT_R3_NO_R2_DOWNGRADE");
+        Reject(()=>Read(visitNew,r3Bytes[0]),"VISIT_R2_REJECTS_R3");
+        await Transfer(visitR3,classified);
+        Console.WriteLine("AZ_VISIT_PATIENT_KEY_R3=PASS; ONLY_JOIN=PASS; QUERY_HASH=PASS; EXACT_R2_RETRY=PASS; HISTORY=PASS; DOWNGRADE=REJECTED; PRIMARY=2; CONSULTED=4; REPEAT=31; SQL=NONE");
         await Transfer(revisedVisits,classified);
         Console.WriteLine("AZ_VISIT_KINDS_R2=PASS; PRIMARY=2; CONSULTED=4; REPEAT=31; LEGACY_RETRY=PASS; DOWNGRADE=REJECTED; OPEN_DAY=PARTIAL");
         string? patient=Field(s.Rows[0],"patient_key");
