@@ -542,6 +542,48 @@ internal static class AzReportLab
         }
         box=Open(b,store,DateTimeOffset.UtcNow);
         Check(box.Acked==1&&!box.HasPending&&box.History().Length==1,"DPAPI_ACK_RESTART");
+        // Actual Windows protected state, not just serialization in memory.
+        // The lab-only delegate cannot reach the SQL inventory in production.
+        byte[] changeBinding=creds.StoreBinding(b);
+        string indexPath=Path.Combine(PrivateStore.State,"az-v2-invoice-index-"+b.Stream+"-"+b.ActiveQueryHash+".bin");
+        string indexPurpose="az-v2-invoice-index-v1/"+b.Stream+"/"+b.ActiveQueryHash;
+        bool existingIndex=File.Exists(indexPath);int scans=0;
+        SortedDictionary<DateOnly,string> Scan(DateOnly from,DateOnly to)
+        {
+            scans++;Check(from==AzReportSchedule.PriorityStart&&from<=Day&&to>Day,"DPAPI_INVOICE_SCOPE");
+            using var index=new AzInvoiceDayIndex();index.Add(Day,new object?[]{101,1,"100.25","20.50"});
+            return index.Complete();
+        }
+        var tracker=new AzInvoiceChangeTracker(cfg,b,changeBinding);
+        Check(tracker.PlanSynthetic(null,box.History(),box.Acked,Now,Scan)==Window&&
+            scans==(existingIndex?0:1),"DPAPI_INVOICE_INDEX_PLAN");
+        byte[] indexCipher=PrivateStore.Read(indexPath,Dpapi.PrivateStoreLimit,true);
+        byte[] indexPlain=Dpapi.Transform(indexCipher,changeBinding,indexPurpose,false);
+        try
+        {
+            var loaded=AzInvoiceChangeState.Decode(indexPlain,AzReportSchedule.PriorityStart,
+                Guard.LocalDay(Now,cfg.Zone).AddDays(1),box.Acked,Now);
+            Check(!indexCipher.SequenceEqual(indexPlain)&&loaded.Pending.Count==1&&loaded.Pending[Day]==1,
+                "DPAPI_INVOICE_INDEX_CIPHERTEXT");
+            var restarted=new AzInvoiceChangeTracker(cfg,b,changeBinding);
+            int before=scans;
+            Check(restarted.PlanSynthetic(null,box.History(),box.Acked,Now,Scan)==Window&&scans==before,
+                "DPAPI_INVOICE_INDEX_RESTART");
+            var regular=new AzWindow(Day,Day.AddDays(1));
+            Check(restarted.PlanSynthetic(regular,box.History(),box.Acked,Now.AddHours(12),
+                (_,_)=>throw new Retry("LAB_INVOICE_SCAN_FAILURE"))==regular,"DPAPI_INVOICE_INDEX_FAILSAFE");
+            byte[] after=PrivateStore.Read(indexPath,Dpapi.PrivateStoreLimit,true);
+            try{Check(after.SequenceEqual(indexCipher),"DPAPI_INVOICE_FAILED_SCAN_NO_ADVANCE");}
+            finally{System.Security.Cryptography.CryptographicOperations.ZeroMemory(after);}
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(indexCipher);
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(indexPlain);
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(changeBinding);
+        }
+        Console.WriteLine("AZ_INVOICE_INDEX_PROTECTED=PASS; DPAPI=PASS; RESTART=PASS; FAILED_SCAN_NO_ADVANCE=PASS; SQL=NONE");
+
         // Verify the stable protected key against the already committed
         // plaintext only inside service memory, never expose either in logs.
         byte[] bytes=store.Read(store.Names().Single(x=>x.StartsWith("part-",StringComparison.Ordinal)));
