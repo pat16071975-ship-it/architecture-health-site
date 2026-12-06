@@ -1,8 +1,9 @@
 """Independent, read-only service projection for the existing AZ reports.
 
-Only complete service snapshots, after an explicit source-ID mapping and
-one matching saved control day. Never merge patient HMACs with legacy names,
-replace manual rows, write report_data, or promote partial cash/visit streams.
+Applied complete IDENT facts take priority in the existing read view.
+Saved XLSX exports are independent comparison evidence, not an activation
+gate. Never merge patient HMACs with legacy names, write report_data, or
+promote unsupported source coverage to full coverage.
 """
 from collections import Counter, defaultdict
 from datetime import date, timedelta
@@ -298,16 +299,14 @@ def merge_services(conn, c, store, policy, doctor_days, lab_days, mappings, igno
                 comparison["status"]="complete" if control in ("matched","no_manual_control") else "different"
                 if d>=policy["activate_from"]:
                     if control not in ("matched","no_manual_control"):
-                        # The accepted source remains immutable, but the prior
-                        # manual read-view wins until the divergence is resolved.
+                        # A valid IDENT snapshot is the automatic source.
+                        # Keep the discrepancy for the later XLSX reconciliation.
                         comparison["reason"]="MANUAL_CONTROL_MISMATCH"
-                        metadata["blocked_days"].append(d)
-                    else:
-                        new_doctors.extend(doctors)
-                        new_lab.extend(laboratory)
-                        comparison["used_in_report"]=True
-                        metadata["automatic_days"].append({"date":d,"observed_at":observed,
-                            "latest_coverage":latest,"control":control})
+                    new_doctors.extend(doctors)
+                    new_lab.extend(laboratory)
+                    comparison["used_in_report"]=True
+                    metadata["automatic_days"].append({"date":d,"observed_at":observed,
+                        "latest_coverage":latest,"control":control})
             except v2.Rejected as exc:
                 # An unmapped/new provider blocks only this day's aggregate,
                 # never the raw IDENT snapshot or unrelated days.
@@ -433,8 +432,9 @@ def merge_cash_core(conn,c,store,policy,records):
             except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
                 candidate=None
                 control="comparison_impossible"
-            use=control in ("no_manual_control","matched")
-            if use:
+            # A damaged or differing manual control cannot suppress a valid
+            # automatic day. An unresolved automatic fiscal receipt still can.
+            if candidate is not None:
                 auto[day]=candidate
             diagnostics.append({"date":day,"control":control,"used_in_report":False})
         if not auto:
@@ -455,21 +455,23 @@ def merge_cash_core(conn,c,store,policy,records):
             if day in auto:
                 used.add(day)
             if day in targets and used:
-                # A stored MTD cash value is a second independent control.
-                # A mismatch never replaces the existing displayed cash.
+                # Compare the saved MTD value, but use the complete automatic
+                # day in the existing report cells without rewriting the XLSX.
                 record=records.get(day,{})
                 try:
                     matches=all(record.get(field) in (None,"") or
                                 _control_cents(record[field])==total[field]
                                 for field in CASH_CORE_FIELDS)
-                    v2.need(matches and all(n<=9007199254740991 for n in total.values()),
-                            "CASH_MTD_MISMATCH")
+                    mtd_control="matched" if matches else "different"
+                except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
+                    mtd_control="comparison_impossible"
+                if all(n<=9007199254740991 for n in total.values()):
                     updates[day]={"date":day,**{field:total[field]/100 for field in CASH_CORE_FIELDS}}
                     for proof in diagnostics:
                         if proof["date"] in used:
                             proof["used_in_report"]=True
-                except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
-                    pass
+                        if proof["date"]==day:
+                            proof["mtd_control"]=mtd_control
             cursor+=timedelta(days=1)
     return updates,diagnostics
 
@@ -613,8 +615,8 @@ def merge_completed_visits(conn, c, store, policy, records, mappings, ignored):
     """Replace only the existing six completed counters in the read-view.
 
     A complete, closed and applied R2 snapshot is required. Existing manual
-    files compare independently; a damaged file or disagreement blocks that
-    day's replacement. No daily gap is treated as a zero. Visit-only dates
+    files compare independently; a damaged file or disagreement is recorded
+    without suppressing valid automatic data. No daily gap is treated as a zero. Visit-only dates
     are returned as count-only read-view values, never financial records.
     No DB or original archive is modified.
     """
@@ -669,7 +671,7 @@ def merge_completed_visits(conn, c, store, policy, records, mappings, ignored):
             control = "no_manual_control"
             if day in manual:
                 control = "matched" if current is not None and current==candidate else "different"
-            used = control in ("matched","no_manual_control")
+            used = all(candidate.get(field) is not None for field in fields)
             if used:
                 automatic[day] = candidate
             diagnostics.append({"date":day,"control":control,"used_in_report":False,
@@ -709,6 +711,174 @@ def merge_completed_visits(conn, c, store, policy, records, mappings, ignored):
     return updates, diagnostics
 
 
+
+def invoice_amounts(service_rows, allocation_rows, cash_rows):
+    """Invoice amount, identified payments, and remaining amount.
+
+    Read only already accepted financial facts. Payment identification uses
+    the existing invoice/line IDs, not amount equality, a guessed FIFO or a
+    patient-name match. An unlinked receipt is kept separate. The remaining
+    amount after identified payments is a candidate, not confirmed debt
+    when patient allocation coverage is incomplete.
+    """
+    bills = {}
+    lines = {}
+    allocations = set()
+    receipts = set()
+    unassigned = 0
+    outside = 0
+
+    for row in service_rows:
+        d = row["data"]
+        key = d["invoice_id"]
+        lid = row["external_id"]
+        cohort = (d["patient_key"], d["provider_id"], d["department_id"], d["report_date"])
+        amount = v2.money(d["billed_amount"], 10)
+        v2.need(d["status"]=="posted" and amount>=0 and lid not in lines,"INVOICE_LINE")
+        bill = bills.setdefault(key,{"cohort":cohort,"billed":0,"paid":0,"company_paid":0,
+                                     "patient_paid":0,"line_count":0})
+        v2.need(bill["cohort"]==cohort,"INVOICE_COHORT")
+        bill["billed"] += amount
+        bill["line_count"] += 1
+        lines[lid] = (key,amount)
+
+    for row in allocation_rows:
+        d = row["data"]
+        rid = row["external_id"]
+        v2.need(rid not in allocations,"INVOICE_DUPLICATE_ALLOCATION")
+        allocations.add(rid)
+        amount = v2.money(d["amount"],10)
+        v2.need(amount>=0 and d["status"]=="posted","INVOICE_ALLOCATION")
+        key = d["invoice_id"]
+        if key not in bills:
+            outside += amount
+            continue
+        bill = bills[key]
+        line = lines.get(d["service_line_id"])
+        v2.need(line is not None and line[0]==key and amount<=line[1]
+                and d["patient_key"]==bill["cohort"][0]
+                and d["provider_id"]==bill["cohort"][1]
+                and d["recognition_date"]>=bill["cohort"][3],"INVOICE_ALLOCATION_LINK")
+        bill["paid"] += amount
+        bill["company_paid"] += amount
+
+    # Cash operations remain cash operations. The current sender leaves
+    # invoice_id null for PaymentsIn. Such rows cannot become paid invoices
+    # by amount or patient equality, even if a control XLSX happens to match.
+    for row in cash_rows:
+        d = row["data"]
+        rid = row["external_id"]
+        v2.need(rid not in receipts,"INVOICE_DUPLICATE_RECEIPT")
+        receipts.add(rid)
+        amount = v2.money(d["amount"],10)
+        key = d.get("invoice_id")
+        if key is None:
+            unassigned += amount
+            continue
+        if key not in bills:
+            outside += amount
+            continue
+        bill = bills[key]
+        patient, provider, department, _ = bill["cohort"]
+        v2.need(d["status"]=="posted" and d["patient_key"]==patient and
+                d["department_id"]==department and d["provider_id"] in (None,provider),
+                "INVOICE_RECEIPT_LINK")
+        bill["paid"] += amount
+        bill["patient_paid"] += amount
+
+    for bill in bills.values():
+        # No guessing of a different invoice or hiding an overpayment.
+        bill["remaining_after_identified"] = bill["billed"] - bill["paid"]
+        bill["overpaid"] = max(0,-bill["remaining_after_identified"])
+    return bills,unassigned,outside
+
+
+def _invoice_fact_windows(c, store, dataset, start, allowed_coverage):
+    """One latest finished snapshot per day, with explicit coverage."""
+    sid = registered_stream(store,dataset)
+    if sid is None:
+        return {}
+    days = {}
+    for day,coverage,observed,applied,rows in v2.finished_fact_days(c,sid,start):
+        if coverage not in allowed_coverage:
+            continue
+        if coverage==v2.FULL and applied is None:
+            continue
+        days[day] = (coverage,rows)
+    return days
+
+
+def project_invoice_amounts(c, store, policy, records):
+    """Compute available invoice sums on the unchanged management read view.
+
+    Identified paid and remaining-after-identified are tracked independently
+    from the complete manual paid report. Use automatic billed values when
+    every service day in the MTD interval is covered. Never manufacture a
+    zero debt/paid report or change the meaning of its period closing balance.
+    No patient IDs or invoice IDs leave the protected source projection.
+    """
+    start = policy.get("comparison_from",policy["activate_from"])
+    services = _invoice_fact_windows(c,store,"service_lines_v1",start,{v2.FULL})
+    if not services:
+        return {"coverage":"unavailable","days":[]}
+    cash = _invoice_fact_windows(c,store,"cash_operations_v1",start,{v2.FULL,"partial_window"})
+    allocated = _invoice_fact_windows(c,store,"service_payment_allocations_v1",start,
+                                      {v2.FULL,"partial_window"})
+    # Build invoice cohorts from the complete observations, including old
+    # invoices. Each latest snapshot row is consumed once. A date correction
+    # that yields conflicting IDs fails closed instead of double counting.
+    all_services = [row for day,(_,rows) in sorted(services.items()) for row in rows]
+    all_allocated = [row for day,(_,rows) in sorted(allocated.items()) for row in rows]
+    all_cash = [row for day,(_,rows) in sorted(cash.items()) for row in rows]
+    bills,unassigned,outside = invoice_amounts(all_services,all_allocated,all_cash)
+    money = lambda n: v2.fmt(n,10)
+    invoice_days = defaultdict(lambda: {"billed":0,"identified_paid":0,"remaining_after_identified":0,
+                                         "invoice_count":0,"overpaid":0})
+    for bill in bills.values():
+        day = bill["cohort"][3]
+        item = invoice_days[day]
+        item["invoice_count"] += 1
+        for key in ("billed","remaining_after_identified","overpaid"):
+            item[key] += bill[key]
+        item["identified_paid"] += bill["paid"]
+
+    days = []
+    mtd = 0
+    current_month = None
+    contiguous = False
+    last = None
+    for day in sorted(services):
+        month = day[:7]
+        if month!=current_month:
+            current_month, mtd = month,0
+            contiguous = day==month+"-01"
+        elif last is not None:
+            contiguous = contiguous and date.fromisoformat(day)==date.fromisoformat(last)+timedelta(days=1)
+        last = day
+        item = invoice_days[day]
+        mtd += item["billed"]
+        entry = {"date":day,"invoice_count":item["invoice_count"],
+                 **{key:money(item[key]) for key in ("billed","identified_paid","remaining_after_identified","overpaid")},
+                 "paid_coverage":"partial","used_in_report":False}
+        if contiguous and day>=policy["activate_from"] and day in records:
+            # serviceBilled is the existing MTD field. No additional column.
+            record = records[day]
+            previous = record.get("serviceBilled")
+            cents = _control_cents(money(mtd))
+            v2.need(0<=cents<=9007199254740991,"INVOICE_REPORT_RANGE")
+            try:
+                entry["manual_billed_control"] = ("no_manual_control" if previous in (None,"") else
+                    "matched" if _control_cents(previous)==cents else "different")
+            except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
+                entry["manual_billed_control"] = "comparison_impossible"
+            records[day] = dict(record,serviceBilled=cents/100)
+            entry["used_in_report"] = True
+        days.append(entry)
+    return {"coverage":"partial","days":days,"unassigned_cash_net":money(unassigned),
+            "identified_outside_invoice_history":money(outside),
+            "reason":"PATIENT_INVOICE_ALLOCATION_UNAVAILABLE"}
+
+
 def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
     """Failure or unconfigured integration leaves the old API rows intact."""
     metadata={"service_state":"not_activated","automatic_days":[]}
@@ -741,6 +911,16 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
             metadata["report_fact_controls"] = report_fact_controls(
                 conn, c, store, proof["comparison_from"])
             if records is not None:
+                try:
+                    # Stage the overlay: malformed or incomplete source input
+                    # cannot leave a half-updated response.
+                    candidate_records = dict(records)
+                    metadata["invoice_amounts"] = project_invoice_amounts(
+                        c,store,v2.private_config(path),candidate_records)
+                    records.update(candidate_records)
+                except (sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+                    metadata["invoice_amounts"]={"coverage":"unavailable","days":[],
+                                                 "reason":"INVOICE_PROJECTION_UNAVAILABLE"}
                 try:
                     cash, cash_control = merge_cash_core(conn,c,store,v2.private_config(path),records)
                     metadata["cash_core_days"]=[cash[day] for day in sorted(cash)]
