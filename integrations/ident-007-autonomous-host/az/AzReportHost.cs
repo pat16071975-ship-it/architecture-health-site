@@ -124,6 +124,92 @@ internal sealed class AzReportCredentials:IDisposable
     public void Dispose()
     {foreach(var t in tokens.Values)CryptographicOperations.ZeroMemory(t);CryptographicOperations.ZeroMemory(secret);CryptographicOperations.ZeroMemory(seal);}
 }
+
+internal sealed class AzInvoiceChangeTracker(Settings cfg,AzV2Binding binding,byte[] storeBinding)
+{
+    // One instance per already locked service_lines stream. The state contains
+    // dates, digests and ACK sequence barriers only. No raw invoice/PII data.
+    private readonly string path=Path.Combine(PrivateStore.State,"az-v2-invoice-index-"+binding.Stream+"-"+binding.ActiveQueryHash+".bin");
+    private readonly string purpose="az-v2-invoice-index-v1/"+binding.Stream+"/"+binding.ActiveQueryHash;
+    private AzInvoiceChangeState? state;
+    private bool loaded;
+    private DateTimeOffset retryAfter=DateTimeOffset.MinValue;
+
+    private AzInvoiceChangeState? Load(DateOnly start,DateOnly end,long acked,DateTimeOffset now)
+    {
+        if(!File.Exists(path)&&!Directory.Exists(path))return null;
+        byte[] cipher=PrivateStore.Read(path,Dpapi.PrivateStoreLimit,true),raw=Array.Empty<byte>();
+        try{raw=Dpapi.Transform(cipher,storeBinding,purpose,false);return AzInvoiceChangeState.Decode(raw,start,end,acked,now);}
+        finally{CryptographicOperations.ZeroMemory(cipher);CryptographicOperations.ZeroMemory(raw);}
+    }
+
+    private void Save(AzInvoiceChangeState next,DateOnly start)
+    {
+        byte[] raw=next.Encode(start),cipher=Array.Empty<byte>();
+        try
+        {
+            cipher=Dpapi.Transform(raw,storeBinding,purpose,true);
+            if(File.Exists(path)||Directory.Exists(path))
+            {
+                byte[] old=PrivateStore.Read(path,Dpapi.PrivateStoreLimit,true);
+                CryptographicOperations.ZeroMemory(old);
+            }
+            var drive=new DriveInfo(Path.GetPathRoot(path)!);
+            if(drive.AvailableFreeSpace<checked(cfg.Reserve+(long)cipher.Length+65536))
+                throw new Retry("AZ_INVOICE_INDEX_CAPACITY");
+            PrivateStore.Publish(path,cipher,replace:true);
+        }
+        finally{CryptographicOperations.ZeroMemory(raw);CryptographicOperations.ZeroMemory(cipher);}
+    }
+
+    private void Status(string status,DateTimeOffset now)
+    {
+        try
+        {
+            string target=Path.Combine(PrivateStore.State,"az-v2-invoice-index-status-"+binding.Stream+".json");
+            if(File.Exists(target))_=PrivateStore.Read(target,8192,true);
+            PrivateStore.Publish(target,JsonSerializer.SerializeToUtf8Bytes(new{
+                status,time_utc=AzNormalize.Utc(now),pending_days=state?.Pending.Count,
+                last_scan_utc=state is null?null:AzNormalize.Utc(state.Scanned)}),replace:true);
+        }
+        catch{} // Diagnostics are not part of the queue or its ACK protocol.
+    }
+
+    internal AzWindow? Plan(AzWindow? normal,AzV2Packet[] history,long acked,DateTimeOffset now,CancellationToken ct)
+    {
+        var start=AzReportSchedule.PriorityStart;var end=Guard.LocalDay(now,cfg.Zone).AddDays(1);
+        ct.ThrowIfCancellationRequested();
+        // Keep the original current window schedule even when detection is
+        // unavailable. Detection never changes credentials, report SQL or ACKs.
+        if(now>=retryAfter)
+        {
+            try
+            {
+                if(!loaded){state=Load(start,end,acked,now);loaded=true;}
+                if(IndependentStreams.DueAtAzSlot(now,state?.Scanned,cfg.Zone))
+                {
+                    var fresh=AzReportSql.InvoiceIndex(cfg,binding,start,end,ct);
+                    var next=AzInvoiceChangeState.Refresh(state,fresh,history,acked,start,end,now);
+                    ct.ThrowIfCancellationRequested();
+                    // Commit the changed baseline AND pending days together,
+                    // before any packet extraction. A restart can replan them.
+                    Save(next,start);state=next;Status("INDEX_READY",now);
+                }
+            }
+            catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
+            catch(Exception)
+            {
+                ct.ThrowIfCancellationRequested();
+                retryAfter=now.AddMinutes(5);Status("INDEX_RETRY_REGULAR_SCHEDULE_PRESERVED",now);
+                // No failed scan can advance the baseline or clear a day.
+                return normal;
+            }
+        }
+        if(!loaded||state is null||state.Acked>acked)return normal;
+        return AzReportSchedule.PreferInvoiceChange(normal,state.Next(history),start,end);
+    }
+}
+
 internal static class AzReportHost
 {
     private static void Report(AzV2Binding b,string code,AzV2Outbox? box)
@@ -183,7 +269,13 @@ internal static class AzReportHost
                         var receiver=new AzV2Receiver(b,()=>creds.Token(dataset));resources.Add(receiver);
                         var keys=creds.PatientKeys();resources.Add(keys);
                         AzWindow? plan=null;
-                        var cycle=new AzV2Cycle(box,receiver,(_,now)=>(plan=AzReportSchedule.Plan(dataset,AzReportSchedule.PriorityStart,box.History().Where(p=>p.QueryHash==b.ActiveQueryHash).ToArray(),now,cfg.Zone)) is not null,
+                        var invoiceChanges=dataset=="service_lines_v1"?new AzInvoiceChangeTracker(cfg,b,creds.StoreBinding(b)):null;
+                        var cycle=new AzV2Cycle(box,receiver,(_,now)=>{
+                            var history=box.History().Where(p=>p.QueryHash==b.ActiveQueryHash).ToArray();
+                            plan=AzReportSchedule.Plan(dataset,AzReportSchedule.PriorityStart,history,now,cfg.Zone);
+                            if(invoiceChanges is not null)plan=invoiceChanges.Plan(plan,history,box.Acked,now,ct);
+                            return plan is not null;
+                        },
                             (seq,_,cancel)=>Task.Run<IReadOnlyList<byte[]>>(()=>{
                                 var window=plan??throw new Blocked("AZ_PLAN_MISSING");
                                 var result=AzReportSql.Extract(cfg,b,window,keys,cancel);
