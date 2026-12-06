@@ -14,6 +14,9 @@ $approvedPr=$approvedPr -or ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and
 $approvedPr=$approvedPr -or ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and
     $env:GITHUB_HEAD_REF -ceq 'feat/ident007-invoice-history-refresh-20261206' -and
     $env:GITHUB_BASE_REF -ceq 'feat/ident007-completed-visit-kind-r2-20261205')
+$approvedPr=$approvedPr -or ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and
+    $env:GITHUB_HEAD_REF -ceq 'fix/ident007-visit-patient-key-r3-20261206' -and
+    $env:GITHUB_BASE_REF -ceq 'feat/ident007-invoice-history-refresh-20261206')
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
    $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    (-not (($env:GITHUB_REF -cin $allowedRefs) -or $approvedPr))){throw 'DISPOSABLE_ONLY'}
