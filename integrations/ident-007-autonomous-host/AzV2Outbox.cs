@@ -143,6 +143,9 @@ internal sealed class AzV2Outbox
         // Once the corrected profile has been committed, it cannot downgrade.
         if(binding.RevisionQueryHash is not null&&Last?.QueryHash==binding.ActiveQueryHash)
             Guard.Require(items[0].QueryHash==binding.ActiveQueryHash,"V2_QUERY_DOWNGRADE");
+        if(binding.Dataset=="completed_visits_v1"&&binding.RevisionQueryHash==AzV2Binding.VisitKindsR3Query&&
+            Last?.QueryHash==AzV2Binding.VisitKindsR2Query)
+            Guard.Require(AzV2Binding.IsVisitKindsQuery(items[0].QueryHash),"V2_QUERY_DOWNGRADE");
     }
     private void Add(AzV2Packet[] items,string stage)
     {
