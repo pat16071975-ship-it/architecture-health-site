@@ -8,12 +8,13 @@ WHERE EXISTS(SELECT 1 FROM dbo.Orders o WHERE o.ID_Patients=p.ID_Persons AND o.I
 ORDER BY p.ID_Persons;
 SELECT o.ID AS order_id,o.ID_Patients AS patient_id,o.ID_Staffs AS provider_id,
  o.ID_OwnCompanies AS branch_id,o.DateTimeOrder AS order_time,o.DateTimeBill AS bill_time,
- l.ID AS line_id,l.CountService AS quantity,pr.Price AS price,l.DiscountSum AS discount,
+ l.ID AS line_id,fc.ID_ServiceFolders AS direction_id,l.CountService AS quantity,pr.Price AS price,l.DiscountSum AS discount,
  l.DeferredDiscountSum AS deferred,l.IsWarranty AS warranty,l.ID_Returns AS return_id,
  l.ID_Companies AS company_id,l.CompanyPaymentState AS company_state,l.DateTimeCompanyPaid AS company_paid_at
 FROM dbo.Orders o
 LEFT JOIN dbo.OrderServiceRelation l ON l.ID_Orders=o.ID
 LEFT JOIN dbo.ServiceItemPrices pr ON pr.ID=l.ID_ServicePrices
+LEFT JOIN dbo.ServiceFolderContents fc ON fc.ID=l.ID_ServiceGroupCodes
 WHERE o.IsBillFormed=1 AND o.DateTimeBill<@to
 ORDER BY o.ID_Patients,o.DateTimeOrder,o.ID,l.ID;
 SELECT m.ID AS payment_id,m.ID_Patients AS patient_id,m.ID_OwnCompanies AS branch_id,

@@ -357,12 +357,40 @@ internal static class AzReportLab
         Check(values[71].Paid==Money("15000")&&values[72].Opening==Money("7000")&&
             values[72].Paid==Money("3500")&&values[72].Closing==Money("3500"),"Q08_SIGNED_TARGET");
         Reject(()=>AzPaidPeriod.Calculate(orders,movements.Select(p=>p with{Direction=4}).ToArray(),from,to),
-            "Q08_UNSUPPORTED_HISTORY");
+            "Q08_DIRECTION_SOURCE");
+        // Preserve actual native targeting, including exact proportional
+        // direction shares, and never spend a staff-bound advance elsewhere.
+        var directed=new[]{
+            new AzPaidPeriod.Order(10,1,71,2,Local(0,9),Local(0,10),Money("1000"),
+                new Dictionary<int,BigInteger>{{4,Money("600")},{5,Money("400")}})};
+        var directPay=new[]{
+            new AzPaidPeriod.Payment(11,1,2,Local(0,8),null,null,Money("500")),
+            new AzPaidPeriod.Payment(12,1,2,Local(0,11),71,4,Money("300"))};
+        Check(AzPaidPeriod.Calculate(directed,directPay,from,to)[71].Paid==Money("800"),"Q08_DIRECTION_RATIO");
+        var priority=new[]{
+            new AzPaidPeriod.Payment(21,1,2,Local(0,7),71,4,Money("100")),
+            new AzPaidPeriod.Payment(22,1,2,Local(0,8),71,null,Money("400")),
+            new AzPaidPeriod.Payment(23,1,2,Local(0,11),null,4,Money("500"))};
+        Check(AzPaidPeriod.Calculate(directed,priority,from,to)[71].Paid==Money("1000"),"Q08_DIRECTION_PRIORITY");
+        var twoStaff=new[]{
+            new AzPaidPeriod.Order(31,1,71,2,Local(0,9),Local(0,10),Money("100"),
+                new Dictionary<int,BigInteger>{{4,Money("100")}}),
+            new AzPaidPeriod.Order(32,1,72,2,Local(0,10),Local(0,11),Money("100"),
+                new Dictionary<int,BigInteger>{{4,Money("100")}})};
+        var staffOnly=AzPaidPeriod.Calculate(twoStaff,new[]{
+            new AzPaidPeriod.Payment(33,1,2,Local(0,8),72,4,Money("100"))},from,to);
+        Check(staffOnly[71].Paid==0&&staffOnly[72].Paid==Money("100"),"Q08_DIRECTION_STAFF");
+        var rounding=directed.Select(o=>o with{Amount=Money("2"),
+            Directions=new Dictionary<int,BigInteger>{{4,Money("1")},{5,Money("1")}}}).ToArray();
+        Reject(()=>AzPaidPeriod.Calculate(rounding,new[]{
+            new AzPaidPeriod.Payment(34,1,2,Local(0,8),null,null,Money("0.01")),
+            new AzPaidPeriod.Payment(35,1,2,Local(0,11),71,4,Money("1"))},from,to),
+            "Q08_DIRECTION_ROUNDING_UNPROVEN");
         var window=new AzWindow(new DateOnly(Day.Year,Day.Month,1),Day.AddDays(1));
         var fact=Raw(("patient_id",1),("initial_balance",Money("0")));
         AzRaw LineQ(int id,int staff,DateTime at,DateTime bill,string amount)=>Raw(
             ("patient_id",1),("order_id",id),("line_id",id),("provider_id",staff),("branch_id",2),
-            ("order_time",at),("bill_time",bill),("quantity",1),("price",Money(amount)),("discount",Money("0")),
+            ("order_time",at),("bill_time",bill),("direction_id",4),("quantity",1),("price",Money(amount)),("discount",Money("0")),
             ("deferred",Money("0")),("warranty",false),("return_id",null),("company_id",null),
             ("company_state",null),("company_paid_at",null));
         var history=orders.Select(o=>LineQ(o.Id,o.Provider,o.At,o.Bill,AzMoney.Format(o.Amount))).ToArray();
@@ -376,7 +404,7 @@ internal static class AzReportLab
         var parts=AzReportWire.Pack(b,result,1,Now);
         Check(parts.Count>0&&Guard.Hex(b.QueryHash),"Q08_WIRE");
         Reject(()=>AzReportWire.Pack(b,result with{Coverage="full_window"},1,Now),"Q08_UNPROVEN_FULL");
-        Console.WriteLine("AZ_Q08_SOURCE=PASS; SIGNED_MOVEMENTS=PASS; STAFF_ADVANCE=PASS; OLD_NEW_PERIOD=PASS; HMAC=PASS; PARTIAL_ONLY=YES; QUERY_SHA256="+b.QueryHash);
+        Console.WriteLine("AZ_Q08_SOURCE=PASS; SIGNED_MOVEMENTS=PASS; STAFF_ADVANCE=PASS; DIRECTION_PRIORITY=PASS; EXACT_RATIO=PASS; UNPROVEN_ROUNDING_REJECTED=PASS; OLD_NEW_PERIOD=PASS; HMAC=PASS; PARTIAL_ONLY=YES; QUERY_SHA256="+b.QueryHash);
     }
     internal static async Task Run()
     {

@@ -10,42 +10,79 @@ internal static class AzPaidPeriod
 {
     internal const string Dataset="paid_services_period_v1";
     private static readonly BigInteger Cent=BigInteger.Pow(10,8);
-    internal sealed record Order(int Id,int Patient,int Provider,int Branch,DateTime At,DateTime Bill,BigInteger Amount);
+    internal sealed record Order(int Id,int Patient,int Provider,int Branch,DateTime At,DateTime Bill,BigInteger Amount,
+        IReadOnlyDictionary<int,BigInteger>? Directions=null);
     internal sealed record Payment(int Id,int Patient,int Branch,DateTime At,int? Staff,int? Direction,BigInteger Amount);
     internal sealed record Amounts(BigInteger Opening,BigInteger Billed,BigInteger Paid,BigInteger Closing);
-    private sealed record Endpoint(Dictionary<int,BigInteger> Paid,Dictionary<int,BigInteger> Funds);
+    private sealed record Endpoint(Dictionary<int,BigInteger> Paid,Dictionary<(int Staff,int Direction),BigInteger> Funds);
     private static void CentExact(BigInteger n)=>Guard.Require(n%Cent==0,"Q08_UNPROVEN_PRECISION");
 
     private static Endpoint Replay(Order[] orders,Payment[] payments,DateTime end)
     {
         var selected=orders.Where(o=>o.Bill<end).OrderBy(o=>o.At).ToArray();
         var paid=selected.ToDictionary(o=>o.Id,_=>BigInteger.Zero);
-        var funds=new Dictionary<int,BigInteger>();
-        BigInteger Fund(int key)=>funds.GetValueOrDefault(key);
+        bool directional=payments.Any(p=>p.Direction.HasValue);
+        var remaining=selected.ToDictionary(o=>o.Id,o=>directional
+            ?o.Directions!.ToDictionary(x=>x.Key,x=>x.Value)
+            :new Dictionary<int,BigInteger>{{0,o.Amount}});
+        var funds=new Dictionary<(int Staff,int Direction),BigInteger>();
+        BigInteger Fund((int Staff,int Direction) key)=>funds.GetValueOrDefault(key);
         void Spend(DateTime time)
         {
             foreach(var o in selected)
             {
                 if(o.At>time)break;
-                // With no direction-targeted operation, the sum spent on
-                // all directions of one order is invariant at provider grain.
-                // Staff-bound advances are used before the general advance.
-                foreach(int bucket in new[]{o.Provider,0})
+                var debt=remaining[o.Id];
+                if(debt.Values.All(n=>n==0))continue;
+                // Native SpendMoney filters positive advances for this patient
+                // and staff, then spends staff+direction, direction-only,
+                // staff-only (untargeted directions before targeted), general.
+                // The targeted set is captured before spending.
+                var eligible=funds.Where(x=>x.Value>0&&(x.Key.Staff==0||x.Key.Staff==o.Provider))
+                    .Select(x=>x.Key).ToArray();
+                var targeted=eligible.Where(k=>k.Direction!=0).Select(k=>k.Direction).ToHashSet();
+                void Apply((int Staff,int Direction) bucket,int direction,BigInteger n)
                 {
-                    BigInteger n=BigInteger.Min(BigInteger.Max(0,Fund(bucket)),o.Amount-paid[o.Id]);
-                    paid[o.Id]+=n;funds[bucket]=Fund(bucket)-n;
+                    Guard.Require(n>=0&&n<=debt[direction]&&n<=Fund(bucket),"Q08_DIRECTION_SPEND");
+                    debt[direction]-=n;paid[o.Id]+=n;funds[bucket]=Fund(bucket)-n;
                 }
+                void Direct((int Staff,int Direction) bucket)
+                {
+                    if(debt.TryGetValue(bucket.Direction,out var owed)&&owed>0)
+                        Apply(bucket,bucket.Direction,BigInteger.Min(Fund(bucket),owed));
+                }
+                void Ratio((int Staff,int Direction) bucket,IEnumerable<int> candidates)
+                {
+                    var ids=candidates.Where(k=>debt[k]>0).ToArray();
+                    BigInteger total=ids.Aggregate(BigInteger.Zero,(n,k)=>n+debt[k]);
+                    BigInteger spend=BigInteger.Min(BigInteger.Max(0,Fund(bucket)),total);
+                    if(spend==0)return;
+                    if(spend==total){foreach(int k in ids)Apply(bucket,k,debt[k]);return;}
+                    // The native proportional split is proven; accept only
+                    // exact-cent shares. The native rounding/remainder order
+                    // has not been fully established, so do not invent it.
+                    var shares=ids.Select(k=>{
+                        BigInteger q=BigInteger.DivRem(spend*debt[k],total,out var rest);
+                        Guard.Require(rest.IsZero&&q%Cent==0,"Q08_DIRECTION_ROUNDING_UNPROVEN");
+                        return (Direction:k,Amount:q);
+                    }).ToArray();
+                    foreach(var share in shares)Apply(bucket,share.Direction,share.Amount);
+                }
+                foreach(var k in eligible.Where(k=>k.Staff==o.Provider&&k.Direction!=0))Direct(k);
+                foreach(var k in eligible.Where(k=>k.Staff==0&&k.Direction!=0))Direct(k);
+                Ratio((o.Provider,0),debt.Keys.Where(k=>!targeted.Contains(k)));
+                Ratio((o.Provider,0),debt.Keys.Where(targeted.Contains));
+                Ratio((0,0),debt.Keys);
             }
         }
         foreach(var p in payments.Where(p=>p.At<end).OrderBy(p=>p.At))
         {
-            // The original method spends prior positive advances on orders
-            // available at the event, then accumulates the signed movement.
+            // Spend prior positive advances on available orders, then add
+            // the signed movement to its original staff/direction bucket.
             Spend(p.At);
-            int k=p.Staff??0;funds[k]=Fund(k)+p.Amount;
+            var k=(p.Staff??0,p.Direction??0);funds[k]=Fund(k)+p.Amount;
         }
         Spend(DateTime.MaxValue);
-        // Unresolved negative advances are not a proven patient balance.
         Guard.Require(funds.Values.All(n=>n>=0),"Q08_NEGATIVE_REMAINDER");
         return new(paid,funds);
     }
@@ -70,7 +107,11 @@ internal static class AzPaidPeriod
     {
         Guard.Require(from<to&&orders.All(o=>o.Bill<to&&o.At.Date==o.Bill.Date&&o.At<=o.Bill&&
             o.Provider>0&&o.Branch>0&&o.Amount>=0)&&payments.All(p=>p.At<to&&p.Branch>0&&
-            !p.Direction.HasValue&&(!p.Staff.HasValue||p.Staff.Value>0)),"Q08_UNSUPPORTED_HISTORY");
+            (!p.Direction.HasValue||p.Direction.Value>0)&&(!p.Staff.HasValue||p.Staff.Value>0)),"Q08_UNSUPPORTED_HISTORY");
+        if(payments.Any(p=>p.Direction.HasValue))
+            Guard.Require(orders.All(o=>o.Directions is not null&&o.Directions.All(x=>x.Key>0&&x.Value>=0&&x.Value%Cent==0)
+                &&o.Directions.Values.Aggregate(BigInteger.Zero,(n,v)=>n+v)==o.Amount),
+                "Q08_DIRECTION_SOURCE");
         Guard.Require(orders.Select(o=>o.Id).Distinct().Count()==orders.Length&&
             payments.Select(p=>p.Id).Distinct().Count()==payments.Length&&
             orders.Select(o=>o.Patient).Concat(payments.Select(p=>p.Patient)).Distinct().Count()<=1,
@@ -127,6 +168,7 @@ internal static class AzPaidPeriod
                     var provider=r.NeedInt("provider_id");var branch=r.NeedInt("branch_id");
                     var at=r.NeedDate("order_time");var bill=r.NeedDate("bill_time");
                     BigInteger amount=0;var seen=new HashSet<int>();
+                    var directions=new Dictionary<int,BigInteger>();bool mapped=true;
                     foreach(var line in invoice)
                     {
                         Guard.Require(line.NeedInt("provider_id")==provider&&line.NeedInt("branch_id")==branch&&
@@ -141,9 +183,15 @@ internal static class AzPaidPeriod
                         int qty=line.NeedInt("quantity");var price=line.NeedMoney("price");var discount=line.Money("discount")??0;
                         CentExact(price);CentExact(discount);
                         Guard.Require(qty>0&&price>=0&&discount>=0&&price*qty>=discount,"Q08_LINE_MONEY");
-                        amount+=price*qty-discount;
+                        var net=price*qty-discount;amount+=net;
+                        if(net>0)
+                        {
+                            int? direction=line.Int("direction_id");
+                            if(direction is null||direction.Value<=0)mapped=false;
+                            else directions[direction.Value]=directions.GetValueOrDefault(direction.Value)+net;
+                        }
                     }
-                    invoiceRows.Add(new(invoice.Key,patient,provider,branch,at,bill,amount));
+                    invoiceRows.Add(new(invoice.Key,patient,provider,branch,at,bill,amount,mapped?directions:null));
                 }
                 var movements=payments[patient].Select(p=>new Payment(p.NeedInt("payment_id"),patient,
                     p.NeedInt("branch_id"),p.NeedDate("payment_time"),p.Int("target_staff"),
