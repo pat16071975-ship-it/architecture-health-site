@@ -36,6 +36,25 @@ internal static class ContextLab
     {
         Check(ContextEvidence.Sections().Count==11,"EXACT_PROBE_SECTIONS");
         var c=ContextCatalog.Current;Check(c.Queries.Count==26&&c.Profiles.Values.Sum(p=>p.Kinds.Length)==21,"MANIFEST");
+        // Actual Q1-Q6 contract binds source/epoch and zone, not tenant
+        // equality between AZ finance and MD CRM. All CRM scope checks stay strict.
+        var bp=c.Profiles["Q7"];
+        var financial=new Settings("11111111-1111-4111-8111-111111111111",bp.Source,
+            "22222222-2222-4222-8222-222222222222",bp.Zone,"synthetic.invalid",15000,
+            "PZ","synthetic",new string('a',64),new Uri("https://synthetic.invalid"),720,31,
+            64L*1024*1024,16L*1024*1024,new string('b',64),new string('c',64),new byte[32]);
+        var old=new CrmRegistration(bp.Text("environment"),bp.Text("organization_id"),bp.Text("clinic_id"),
+            bp.Source,bp.Text("source_unit_id"),bp.Zone,new Uri(ContextCatalog.Origin),true,new[]{bp.Branch},Array.Empty<string>());
+        string[] oldStreams={"33333333-3333-4333-8333-333333333333"};
+        Check(financial.Organization!=old.Organization,"SEPARATE_TENANTS_FIXTURE");
+        ContextCredentials.CheckBinding(financial,old,oldStreams,bp);
+        Reject(()=>ContextCredentials.CheckBinding(financial,old with{Organization=financial.Organization},oldStreams,bp),"WRONG_CRM_TENANT");
+        Reject(()=>ContextCredentials.CheckBinding(financial with{Source=oldStreams[0]},old,oldStreams,bp),"WRONG_FINANCE_SOURCE");
+        Reject(()=>ContextCredentials.CheckBinding(financial,old with{Source=oldStreams[0]},oldStreams,bp),"WRONG_CRM_SOURCE");
+        Reject(()=>ContextCredentials.CheckBinding(financial,old with{Clinic=oldStreams[0]},oldStreams,bp),"WRONG_CRM_CLINIC");
+        Reject(()=>ContextCredentials.CheckBinding(financial,old with{Branches=new[]{"1"}},oldStreams,bp),"WRONG_CRM_BRANCH");
+        Reject(()=>ContextCredentials.CheckBinding(financial,old,new[]{bp.Stream},bp),"STREAM_COLLISION");
+        Console.WriteLine("CONTEXT_TENANT_NAMESPACES=PASS; CROSS_TENANT_CRM=REJECTED; SOURCE_CLINIC_BRANCH_STREAM_GUARDS=PASS");
         var now=Guard.Utc("2026-12-07T04:00:00Z");
         var zone=Guard.Zone("Asia/Novosibirsk");
         Directory.CreateDirectory(path);
