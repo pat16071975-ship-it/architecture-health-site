@@ -1181,7 +1181,7 @@ class ReceiverTests(unittest.TestCase):
                      "streams":[{"dataset":ds,"stream_id":sid,"token_sha256":v2.sha(token.encode()),
                                  "query_sha256":query}]}
                 reg=v2.Registration(cfg)
-                store=v2.Store(self.root/"q08-candidate.sqlite3",reg)
+                store=v2.Store(self.root/("q08-candidate-"+query[:12]+".sqlite3"),reg)
                 store.initialize()
                 first,end="2026-12-01","2026-12-04"
                 row1=row("q08:11:"+PATIENT,{"period_from":first,"period_to_exclusive":end,
