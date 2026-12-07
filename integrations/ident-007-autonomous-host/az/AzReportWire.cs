@@ -292,10 +292,17 @@ internal static class AzReportSchedule
     {
         if(AzReportQueries.Dictionary(dataset))
             return IndependentStreams.DueAtAzSlot(now,history.LastOrDefault()?.Observed,zone)?AzWindow.Dictionary():null;
-        // The classified visit profile covers only closed local calendar days.
-        // Other existing profiles retain their original recent window.
+        // Service slots have an explicit reporting cutoff, independent of the
+        // actual extraction timestamp. At 03:00 close yesterday; at 15:00
+        // and 21:30 refresh the current day as provisional. Never change CRM,
+        // payment, dictionary or the separate cash/visit schedules here.
+        bool services=dataset=="service_lines_v1";
+        var slot=IndependentStreams.LatestAzSlot(now,zone);
         bool closedVisits=dataset is "completed_visits_v1" or "cash_operations_v1";
-        DateOnly todayEnd=Guard.LocalDay(now,zone).AddDays(closedVisits?0:1);
+        DateOnly todayEnd=services
+            ?Guard.LocalDay(slot,zone).AddDays(TimeZoneInfo.ConvertTime(slot,zone).Hour==3?0:1)
+            :Guard.LocalDay(now,zone).AddDays(closedVisits?0:1);
+        if(services&&start>=todayEnd)return null;
         if(closedVisits&&start>=todayEnd)
         {
             var todayAttempt=history.LastOrDefault(p=>p.From==todayEnd&&p.End==todayEnd.AddDays(1));
@@ -304,9 +311,36 @@ internal static class AzReportSchedule
         }
         Guard.Require(start<todayEnd,"AZ_HISTORY_START");
         DateOnly recentStart=todayEnd.AddDays(-31);if(recentStart<start)recentStart=start;
-        var recent=history.LastOrDefault(p=>p.From is DateOnly f&&p.End is DateOnly e&&
-            e==Guard.LocalDay(p.Observed,zone).AddDays(closedVisits?0:1)&&f==(e.AddDays(-31)<start?start:e.AddDays(-31)));
+        var recent=services
+            ?history.LastOrDefault(p=>p.From==recentStart&&p.End==todayEnd&&p.Observed>=slot)
+            :history.LastOrDefault(p=>p.From is DateOnly f&&p.End is DateOnly e&&
+                e==Guard.LocalDay(p.Observed,zone).AddDays(closedVisits?0:1)&&f==(e.AddDays(-31)<start?start:e.AddDays(-31)));
         if(IndependentStreams.DueAtAzSlot(now,recent?.Observed,zone))return new(recentStart,todayEnd);
+        if(services)
+        {
+            // A partial ACK proves delivery, not completeness. Recover one
+            // affected day at a time, independently of the 30-day history
+            // refresh. At most one extra one-day query per 15 minutes. A
+            // completed retry survives restart via the existing history.
+            var lastSingle=history.LastOrDefault(p=>p.From.HasValue&&p.End==p.From.Value.AddDays(1));
+            if(lastSingle is null||now-lastSingle.Observed>=TimeSpan.FromMinutes(15))
+            {
+                var latest=new Dictionary<DateOnly,AzV2Packet>();
+                foreach(var p in history)
+                {
+                    if(p.From is not DateOnly a||p.End is not DateOnly b)continue;
+                    if(a<start)a=start;
+                    if(b>todayEnd)b=todayEnd;
+                    for(var d=a;d<b;d=d.AddDays(1))latest[d]=p;
+                }
+                var expected=todayEnd.AddDays(-1);
+                var repair=latest.Where(x=>x.Value.Coverage!="full_window"&&
+                    now-x.Value.Observed>=TimeSpan.FromMinutes(15))
+                    .OrderBy(x=>x.Key==expected?0:1).ThenBy(x=>x.Value.Observed).ThenBy(x=>x.Key)
+                    .Select(x=>(DateOnly?)x.Key).FirstOrDefault();
+                if(repair.HasValue)return new(repair.Value,repair.Value.AddDays(1));
+            }
+        }
         if(closedVisits)
         {
             // Keep the existing intra-day feed, but do not let its provisional

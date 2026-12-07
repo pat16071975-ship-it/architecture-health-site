@@ -416,7 +416,7 @@ internal static class AzReportLab
         Reject(()=>Read(binding,JsonSerializer.SerializeToUtf8Bytes(changed)),"TOTAL_TAMPER");
         await Transfer(binding,multi);
         var plan=AzReportSchedule.Plan(s.Dataset,AzReportSchedule.PriorityStart,Array.Empty<AzV2Packet>(),Now,Zone)??throw new Blocked("LAB_AZ_PLAN");
-        Check(plan.End==Guard.LocalDay(Now,Zone).AddDays(1),"RECENT_FIRST");
+        Check(plan.End==Guard.LocalDay(Now,Zone),"RECENT_FIRST_CLOSED_03");
         var recent=Read(binding,parts[0]) with{From=plan.From,End=plan.End,Observed=Now};
         var old=AzReportSchedule.Plan(s.Dataset,AzReportSchedule.PriorityStart,new[]{recent},Now.AddMinutes(1),Zone);
         Check(old is not null&&old.From==AzReportSchedule.PriorityStart,"HISTORY_IMMEDIATE");
@@ -435,6 +435,22 @@ internal static class AzReportLab
         var next03=at15.AddHours(12);
         Check(!IndependentStreams.DueAtAzSlot(next03.AddTicks(-1),at2130,Zone),"BEFORE_NEXT_03");
         Check(IndependentStreams.DueAtAzSlot(next03,at2130,Zone),"AT_NEXT_03");
+        var morning=AzReportSchedule.Plan(s.Dataset,AzReportSchedule.PriorityStart,
+            Array.Empty<AzV2Packet>(),next03,Zone)!;
+        Check(morning.End==Guard.LocalDay(next03,Zone),"SERVICE_03_EXCLUDES_CURRENT_DAY");
+        var morningPacket=recent with{From=morning.From,End=morning.End,Observed=next03,Coverage="partial_window"};
+        var priority=AzReportSchedule.PriorityStart;
+        var earlier=recent with{From=priority,End=morning.From,Observed=next03.AddHours(-1),Coverage="full_window"};
+        var repairBefore=AzReportSchedule.Plan(s.Dataset,priority,new[]{earlier,morningPacket},next03.AddMinutes(14),Zone);
+        Check(repairBefore is null,"SERVICE_REPAIR_COOLDOWN");
+        var repair=AzReportSchedule.Plan(s.Dataset,priority,new[]{earlier,morningPacket},next03.AddMinutes(15),Zone);
+        Check(repair?.From==morning.End!.Value.AddDays(-1)&&repair.End==morning.End,"SERVICE_REPAIR_PREVIOUS_DAY");
+        var repaired=morningPacket with{From=repair!.From,End=repair.End,Observed=next03.AddMinutes(15),Coverage="full_window"};
+        var after=AzReportSchedule.Plan(s.Dataset,priority,new[]{earlier,morningPacket,repaired},next03.AddMinutes(16),Zone);
+        Check(after is null,"SERVICE_REPAIR_NO_DUPLICATE");
+        var next=AzReportSchedule.Plan(s.Dataset,priority,new[]{earlier,morningPacket,repaired},next03.AddMinutes(30),Zone);
+        Check(next is not null&&next.End<=morning.End&&next.From!=repaired.From,"SERVICE_REPAIR_OTHER_DAY");
+        Console.WriteLine("AZ_SERVICE_AUTORECOVERY=PASS; SLOT_03_YESTERDAY=PASS; PARTIAL_RETRY_15M=PASS; NO_DUPLICATE=PASS");
         Check(!IndependentStreams.Due(Now,Now.AddMinutes(-4),IndependentStreams.CrmPeriod,false),"CRM_4M_NOT_DUE");
         Check(IndependentStreams.Due(Now,Now.AddMinutes(-5),IndependentStreams.CrmPeriod,false),"CRM_5M_DUE");
         Console.WriteLine("AZ_REPORTS=PASS; FACT_PROFILES=4/4; SUPPORT_DICTIONARIES=3/3; QUERY_RESOURCES=7/7; EXACT_MONEY=PASS; GROUP_PATH=PASS; INVOICE_CONTROLS=PASS; COMPANY_ALLOCATION=PASS; VISITS_FACTS=PASS; FISCAL_LINKS=PASS; HMAC=PASS; SYNTHETIC_HTTP=7/7; MULTIPART=PASS; LOST_ACK=PASS; HISTORY_FIXED_03_15_2130=PASS; CRM_5M=PASS; SQL=NONE; HTTP_EXTERNAL=NONE");
