@@ -48,6 +48,11 @@
     <Compile Include="crm/CrmTransport.cs" />
     <Compile Include="crm/CrmExtraction.cs" />
     <Compile Include="crm/CrmHost.cs" />
+    <Compile Include="context/ContextContract.cs" />
+    <Compile Include="context/ContextRuntime.cs" />
+    <EmbeddedResource Include="context/source-archive.zip.b64" LogicalName="ident.context.archive" />
+    <EmbeddedResource Include="context/receiver-manifest.json" LogicalName="ident.context.manifest" />
+    <EmbeddedResource Include="context/registration-proposal.json" LogicalName="ident.context.proposal" />
     <EmbeddedResource Include="crm/sql/q1.sql" LogicalName="ident.crm.q1.sql" />
     <EmbeddedResource Include="crm/sql/q2.sql" LogicalName="ident.crm.q2.sql" />
     <EmbeddedResource Include="crm/sql/q3.sql" LogicalName="ident.crm.q3.sql" />
