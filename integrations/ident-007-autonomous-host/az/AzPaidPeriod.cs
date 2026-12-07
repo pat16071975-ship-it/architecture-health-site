@@ -13,8 +13,9 @@ internal static class AzPaidPeriod
     private static readonly BigInteger Cent=BigInteger.Pow(10,8);
     internal sealed record Order(int Id,int Patient,int Provider,int Branch,DateTime At,DateTime Bill,BigInteger Amount,
         IReadOnlyDictionary<int,BigInteger>? Directions=null);
-    // Native RevenuePaymentType: transfer-out=1, transfer-in=2; the
-    // branchless transfer is a patient advance movement, never cash revenue.
+    // Native RevenuePaymentType: transfer-out=1, transfer-in=2,
+    // return=3, deferred discount=4. These are advance movements,
+    // not additional cash receipts. Return/deferred retain source branch.
     internal sealed record Payment(int Id,int Patient,int Branch,DateTime At,int? Staff,int? Direction,BigInteger Amount,int Kind=0);
     internal sealed record Amounts(BigInteger Opening,BigInteger Billed,BigInteger Paid,BigInteger Closing);
     private sealed record Endpoint(Dictionary<int,BigInteger> Paid,Dictionary<(int Staff,int Direction),BigInteger> Funds);
@@ -156,7 +157,9 @@ internal static class AzPaidPeriod
     {
         Guard.Require(from<to&&orders.All(o=>o.Bill<to&&o.At.Date==o.Bill.Date&&o.At<=o.Bill&&
             o.Provider>0&&o.Branch>0&&o.Amount>=0)&&payments.All(p=>p.At<to&&
-            (p.Kind==0?p.Branch>0:p.Kind is 1 or 2&&p.Branch==0&&!p.Staff.HasValue&&!p.Direction.HasValue)&&
+            (p.Kind==0?p.Branch>0:
+                (p.Kind is 1 or 2?p.Branch==0:p.Kind is 3 or 4&&p.Branch>0)&&
+                !p.Staff.HasValue&&!p.Direction.HasValue)&&
             (!p.Direction.HasValue||p.Direction.Value>0)&&(!p.Staff.HasValue||p.Staff.Value>0)),"Q08_UNSUPPORTED_HISTORY");
         CentExact(initial);
         if(payments.Any(p=>p.Direction.HasValue))
@@ -172,10 +175,10 @@ internal static class AzPaidPeriod
             payments.GroupBy(p=>p.At).All(g=>g.Count()==1),"Q08_TIME_TIE");
         foreach(var o in orders)CentExact(o.Amount);
         foreach(var p in payments)CentExact(p.Amount);
-        var branches=orders.Select(o=>o.Branch).Concat(payments.Where(p=>p.Kind==0).Select(p=>p.Branch)).Distinct().ToArray();
+        var branches=orders.Select(o=>o.Branch).Concat(payments.Where(p=>p.Branch>0).Select(p=>p.Branch)).Distinct().ToArray();
         // Initial advances and transfers have no source branch. Do not copy
         // them into several branches or invent a branch allocation.
-        Guard.Require(branches.Length<=1||(initial.IsZero&&payments.All(p=>p.Kind==0)),"Q08_BRANCH_UNRESOLVED");
+        Guard.Require(branches.Length<=1||(initial.IsZero&&payments.All(p=>p.Branch>0)),"Q08_BRANCH_UNRESOLVED");
         var global=CalculateCore(orders,payments,from,to,initial);
         if(branches.Length>1)
         {
@@ -196,10 +199,88 @@ internal static class AzPaidPeriod
         return global;
     }
 
+    // ReturnEntity.Amount is copied verbatim to RevenuePaymentDTO by
+    // 0x0600C0A4 (type 3). The returned service operation is separate:
+    // 0x0600C08D negates price and discount; 0x0600C0D9 adds the
+    // difference to the signed return amount once per return ID.
+    // 0x0600C0EA excludes returned relations from MustPaid, and
+    // 0x0600C02F excludes them from paid-relation allocation. Therefore
+    // preserve the original repayable order and add one signed advance
+    // movement; do not insert returned/remainder rows as another debt
+    // or another payment. This is the patient-debt grain, not gross revenue.
+    private sealed record ReturnLine(int Order,int Branch,BigInteger Net);
+    private sealed record DeferredLine(int Order,int Sanation,BigInteger Amount);
+
+    private static Payment[] Corrections(int patient,DateTime end,List<Order> orders,
+        Dictionary<int,List<ReturnLine>> returnedLines,List<DeferredLine> deferredLines,
+        IEnumerable<AzRaw> returns,IEnumerable<AzRaw> deferred)
+    {
+        var result=new List<Payment>();
+        var byOrder=orders.ToDictionary(o=>o.Id);
+        var returnRecords=returns.ToDictionary(r=>r.NeedInt("return_id"));
+        foreach(var (id,lines) in returnedLines)
+        {
+            if(!returnRecords.TryGetValue(id,out var r))throw new Blocked("Q08_RETURN_LINK");
+            var order=r.NeedInt("order_id");var branch=r.NeedInt("branch_id");
+            Guard.Require(r.NeedInt("patient_id")==patient&&byOrder.TryGetValue(order,out var original)&&
+                original.Branch==branch&&lines.All(l=>l.Order==order&&l.Branch==branch&&l.Net>=0),
+                "Q08_RETURN_LINK");
+            var time=r.NeedDate("return_time");var amount=r.NeedMoney("amount");
+            Guard.Require(time>=byOrder[order].Bill,"Q08_RETURN_DATE");
+            CentExact(amount);
+            // The native return-waste relation makes the return operation's
+            // signed service total equal -Amount. It has MustPaid=false.
+            // Retain the identity without making that residual spendable twice.
+            var net=lines.Aggregate(BigInteger.Zero,(n,l)=>n+l.Net);
+            var returnWaste=net-amount;
+            Guard.Require(-net+returnWaste==-amount,"Q08_RETURN_BALANCE");
+            if(time<end)result.Add(new Payment(id,patient,branch,time,null,null,amount,3));
+        }
+        foreach(var (id,r) in returnRecords)
+            Guard.Require(r.NeedDate("return_time")>=end||returnedLines.ContainsKey(id),"Q08_RETURN_RELATIONS_UNAVAILABLE");
+
+        // Native GetDeferredDiscountsDataImpl (0x060064FD) filters canceled
+        // records, joins the billed sanction order, and joins the source
+        // order/sanation group. DTO type 4 uses DateTimePayment and the
+        // grouped value (0x0600C0AB). The preserved report-cache path
+        // 0x06006426/0x0600BF49/0x0600BF4A reads positive DeferredDiscountSum
+        // on matching ID_Orders + ID_SanationTypes and sums those values.
+        // The compiled PaymentValue delegate body is not in this archive:
+        // accept only the unambiguous single effective record per group
+        // as a partial source candidate, never assert full equivalence.
+        var groups=deferredLines.GroupBy(l=>(l.Order,l.Sanation))
+            .ToDictionary(g=>g.Key,g=>g.Aggregate(BigInteger.Zero,(n,l)=>n+l.Amount));
+        var effective=new HashSet<(int Order,int Sanation)>();
+        var ids=new HashSet<int>();
+        foreach(var d in deferred)
+        {
+            int id=d.NeedInt("deferred_id");
+            Guard.Require(ids.Add(id),"Q08_DEFERRED_DUPLICATE");
+            if(d.Bit("canceled")||d.NeedDate("payment_time")>=end)continue;
+            // Native inner join to a formed sanction bill: pending or
+            // canceled discounts do not introduce a payment.
+            if(d.Int("sanation_order_id") is null||!d.Bit("sanation_bill_formed"))continue;
+            int order=d.NeedInt("order_id"),sanation=d.NeedInt("sanation_type"),branch=d.NeedInt("branch_id");
+            var time=d.NeedDate("payment_time");
+            Guard.Require(d.NeedInt("patient_id")==patient&&d.Int("sanation_patient_id")==patient&&
+                d.Int("sanation_branch_id")==branch&&byOrder.TryGetValue(order,out var original)&&
+                original.Branch==branch&&time>=original.Bill&&
+                d.Date("sanation_bill_time") is DateTime sanctionBill&&sanctionBill<end&&
+                byOrder.ContainsKey(d.NeedInt("sanation_order_id"))&&sanation>0,
+                "Q08_DEFERRED_LINK");
+            var key=(order,sanation);
+            Guard.Require(effective.Add(key)&&groups.TryGetValue(key,out var amount)&&amount>0,
+                "Q08_DEFERRED_AMOUNT_UNPROVEN");
+            CentExact(groups[key]);
+            result.Add(new Payment(id,patient,branch,time,null,null,groups[key],4));
+        }
+        return result.ToArray();
+    }
+
     internal static AzReportData Build(AzWindow window,DateTimeOffset started,DateTimeOffset observed,
         IReadOnlyList<IReadOnlyList<AzRaw>> sets,AzPatientKeys keys)
     {
-        Guard.Require(sets.Count==5&&window.From.HasValue&&window.End.HasValue,"Q08_SQL_RESULTS");
+        Guard.Require(sets.Count==6&&window.From.HasValue&&window.End.HasValue,"Q08_SQL_RESULTS");
         var first=window.From!.Value;var end=window.End!.Value;
         Guard.Require(first.Day==1&&end>first&&end.AddDays(-1).Month==first.Month&&
             end.AddDays(-1).Year==first.Year,"Q08_PERIOD");
@@ -208,7 +289,8 @@ internal static class AzPaidPeriod
         var initial=sets[0].ToDictionary(r=>r.NeedInt("patient_id"));
         var orders=sets[1].ToLookup(r=>r.NeedInt("patient_id"));
         var payments=sets[2].ToLookup(r=>r.NeedInt("patient_id"));
-        var excluded=sets[3].Select(r=>r.NeedInt("patient_id")).ToHashSet();
+        var returns=sets[3].ToLookup(r=>r.NeedInt("patient_id"));
+        var deferred=sets[5].ToLookup(r=>r.NeedInt("patient_id"));
         var transferRows=sets[4];
         Guard.Require(transferRows.Select(r=>r.NeedInt("transfer_id")).Distinct().Count()==transferRows.Count,"Q08_TRANSFER_IDENTITY");
         var transfers=transferRows.SelectMany(r=>new[]{
@@ -216,14 +298,17 @@ internal static class AzPaidPeriod
             new Payment(r.NeedInt("transfer_id"),r.NeedInt("to_patient"),0,r.NeedDate("transfer_time"),null,null,r.NeedMoney("amount"),2)
         }).ToLookup(p=>p.Patient);
         foreach(var patient in initial.Keys.Concat(orders.Select(g=>g.Key)).Concat(payments.Select(g=>g.Key))
-            .Concat(transfers.Select(g=>g.Key)).Distinct().Order())
+            .Concat(transfers.Select(g=>g.Key)).Concat(returns.Select(g=>g.Key)).Concat(deferred.Select(g=>g.Key))
+            .Distinct().Order())
         {
             try
             {
-                if(!initial.TryGetValue(patient,out var i)||excluded.Contains(patient))
+                if(!initial.TryGetValue(patient,out var i))
                     throw new Blocked("Q08_INITIAL_OR_UNSUPPORTED_MOVES");
                 var initialBalance=i.NeedMoney("initial_balance");
                 var invoiceRows=new List<Order>();
+                var returnedLines=new Dictionary<int,List<ReturnLine>>();
+                var deferredLines=new List<DeferredLine>();
                 foreach(var invoice in orders[patient].GroupBy(r=>r.NeedInt("order_id")))
                 {
                     var r=invoice.First();
@@ -236,16 +321,33 @@ internal static class AzPaidPeriod
                         Guard.Require(line.NeedInt("provider_id")==provider&&line.NeedInt("branch_id")==branch&&
                             line.NeedDate("order_time")==at&&line.NeedDate("bill_time")==bill&&seen.Add(line.NeedInt("line_id")),
                             "Q08_ORDER_IDENTITY");
-                        Guard.Require(line.Int("return_id") is null&&!line.Bit("warranty")&&
-                            (line.Money("deferred")??0)==0,"Q08_SPECIAL_LINE");
+                        int? returnId=line.Int("return_id");
+                        var deferredAmount=line.Money("deferred")??0;
+                        bool company=line.Int("company_id").HasValue||line.Int("company_state").HasValue||
+                            line.Date("company_paid_at").HasValue;
+                        Guard.Require(!line.Bit("warranty")&&deferredAmount>=0&&
+                            !(returnId.HasValue&&deferredAmount!=0)&&
+                            !(company&&(returnId.HasValue||deferredAmount!=0)),"Q08_SPECIAL_LINE");
                         // The original patient report separates company-paid
-                        // lines. Do not mix their sums with patient advances.
-                        if(line.Int("company_id").HasValue||line.Int("company_state").HasValue||
-                            line.Date("company_paid_at").HasValue)continue;
+                        // lines. Mixed company correction remains unproven.
+                        if(company)continue;
                         int qty=line.NeedInt("quantity");var price=line.NeedMoney("price");var discount=line.Money("discount")??0;
                         CentExact(price);CentExact(discount);
                         Guard.Require(qty>0&&price>=0&&discount>=0&&price*qty>=discount,"Q08_LINE_MONEY");
                         var net=price*qty-discount;amount+=net;
+                        if(returnId is int rid)
+                        {
+                            Guard.Require(rid>0,"Q08_RETURN_LINK");
+                            if(!returnedLines.TryGetValue(rid,out var linked))returnedLines[rid]=linked=new();
+                            linked.Add(new ReturnLine(invoice.Key,branch,net));
+                        }
+                        if(deferredAmount>0)
+                        {
+                            int sanation=line.NeedInt("sanation_type");
+                            CentExact(deferredAmount);
+                            Guard.Require(sanation>0&&deferredAmount<=net,"Q08_DEFERRED_AMOUNT_UNPROVEN");
+                            deferredLines.Add(new DeferredLine(invoice.Key,sanation,deferredAmount));
+                        }
                         if(net>0)
                         {
                             int? direction=line.Int("direction_id");
@@ -257,7 +359,8 @@ internal static class AzPaidPeriod
                 }
                 var movements=payments[patient].Select(p=>new Payment(p.NeedInt("payment_id"),patient,
                     p.NeedInt("branch_id"),p.NeedDate("payment_time"),p.Int("target_staff"),
-                    p.Int("target_direction"),p.NeedMoney("amount"))).Concat(transfers[patient]).ToArray();
+                    p.Int("target_direction"),p.NeedMoney("amount"))).Concat(transfers[patient])
+                    .Concat(Corrections(patient,to,invoiceRows,returnedLines,deferredLines,returns[patient],deferred[patient])).ToArray();
                 var calculated=Calculate(invoiceRows.ToArray(),movements,from,to,initialBalance);
                 var token=keys.Get(patient);
                 var local=new List<Dictionary<string,object?>>();

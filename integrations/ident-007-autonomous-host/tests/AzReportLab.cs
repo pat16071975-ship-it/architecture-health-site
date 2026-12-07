@@ -406,23 +406,70 @@ internal static class AzReportLab
         Check(outgoing[71].Paid==Money("300")&&outgoing[71].Closing==Money("200"),"Q08_TRANSFER_OUT");
         var window=new AzWindow(new DateOnly(Day.Year,Day.Month,1),Day.AddDays(1));
         var fact=Raw(("patient_id",1),("initial_balance",Money("0")));
-        AzRaw LineQ(int id,int staff,DateTime at,DateTime bill,string amount)=>Raw(
-            ("patient_id",1),("order_id",id),("line_id",id),("provider_id",staff),("branch_id",2),
+        AzRaw LineQ(int id,int staff,DateTime at,DateTime bill,string amount,int? returnId=null,
+            string deferredAmount="0",int? sanation=null,int? lineId=null)=>Raw(
+            ("patient_id",1),("order_id",id),("line_id",lineId??id),("provider_id",staff),("branch_id",2),
             ("order_time",at),("bill_time",bill),("direction_id",4),("quantity",1),("price",Money(amount)),("discount",Money("0")),
-            ("deferred",Money("0")),("warranty",false),("return_id",null),("company_id",null),
+            ("deferred",Money(deferredAmount)),("sanation_type",sanation),("warranty",false),("return_id",returnId),("company_id",null),
             ("company_state",null),("company_paid_at",null));
         var history=orders.Select(o=>LineQ(o.Id,o.Provider,o.At,o.Bill,AzMoney.Format(o.Amount))).ToArray();
         var pay=movements.Select(p=>Raw(("patient_id",1),("payment_id",p.Id),("branch_id",p.Branch),
             ("payment_time",p.At),("target_staff",p.Staff),("target_direction",p.Direction),("amount",p.Amount))).ToArray();
         var result=AzNormalize.Build(AzPaidPeriod.Dataset,window,At,Now,
-            new IReadOnlyList<AzRaw>[] {new[]{fact},history,pay,Array.Empty<AzRaw>(),Array.Empty<AzRaw>()},keys,Zone,Local(1,12));
+            new IReadOnlyList<AzRaw>[] {new[]{fact},history,pay,Array.Empty<AzRaw>(),Array.Empty<AzRaw>(),Array.Empty<AzRaw>()},keys,Zone,Local(1,12));
         Check(result.Coverage=="partial_window"&&result.Rows.Count==2,"Q08_CANDIDATE");
         Check(result.Rows.All(r=>Field(r,"patient_key")==keys.Get(1)),"Q08_HMAC");
+
+        // Raw return 3 and deferred discount 4 use the original movement
+        // IDs/dates and do not become cash receipts or synthetic repayments.
+        // Two returned lines share one return ID: amount is applied once.
+        // The native return waste (100 - 80) must not be another movement.
+        var correctionLines=new[]{
+            LineQ(61,71,Local(-3,9),Local(-3,10),"60",returnId:901,lineId:601),
+            LineQ(61,71,Local(-3,9),Local(-3,10),"40",returnId:901,lineId:602),
+            LineQ(62,72,Local(-2,9),Local(-2,10),"200",deferredAmount:"35",sanation:7,lineId:603),
+            LineQ(62,72,Local(-2,9),Local(-2,10),"100",deferredAmount:"15",sanation:7,lineId:604),
+            LineQ(63,72,Local(0,9),Local(0,10),"100"),
+            LineQ(64,72,Local(-2,11),Local(-2,12),"50",deferredAmount:"20",sanation:8)};
+        AzRaw PaymentQ(int id,DateTime time,string amount)=>Raw(("patient_id",1),("payment_id",id),
+            ("branch_id",2),("payment_time",time),("target_staff",null),("target_direction",null),("amount",Money(amount)));
+        AzRaw ReturnQ(int id,DateTime time)=>Raw(("patient_id",1),("return_id",id),("order_id",61),
+            ("branch_id",2),("return_time",time),("amount",Money("80")));
+        AzRaw DiscountQ(int id,int order,int kind,bool canceled,bool formed,DateTime time)=>Raw(
+            ("patient_id",1),("deferred_id",id),("order_id",order),("branch_id",2),("payment_time",time),
+            ("sanation_type",kind),("canceled",canceled),("sanation_order_id",63),
+            ("sanation_patient_id",1),("sanation_branch_id",2),("sanation_bill_time",Local(0,10)),
+            ("sanation_bill_formed",formed));
+        var correctedWindow=new AzWindow(new DateOnly(Day.Year,Day.Month,1),Day.AddDays(1));
+        var correctionPayments=new[]{PaymentQ(901,Local(-3,11),"100")}; // same numeric ID, different kind
+        var returnRows=new[]{ReturnQ(901,Local(0,11))};
+        var discountRows=new[]{
+            DiscountQ(902,62,7,false,true,Local(0,12)),
+            DiscountQ(903,64,8,true,true,Local(0,13)),
+            DiscountQ(904,64,8,false,false,Local(0,14))};
+        AzReportData Corrected(AzRaw[] rr,AzRaw[] dd)=>AzNormalize.Build(AzPaidPeriod.Dataset,correctedWindow,At,Now,
+            new IReadOnlyList<AzRaw>[] {new[]{fact},correctionLines,correctionPayments,rr,Array.Empty<AzRaw>(),dd},
+            keys,Zone,Local(1,12));
+        var correction=Corrected(returnRows,discountRows);
+        var byProvider=correction.Rows.ToDictionary(r=>Field(r,"provider_id"));
+        Check(correction.Coverage=="partial_window"&&Field(byProvider["72"],"paid")==AzMoney.Format(Money("130"))&&
+            Field(byProvider["71"],"paid")==AzMoney.Format(Money("0"))&&
+            Field(byProvider["72"],"opening")==AzMoney.Format(Money("350"))&&
+            Field(byProvider["72"],"closing")==AzMoney.Format(Money("320")),"Q08_RETURN_DEFERRED_DISTINCT");
+        // Later return is linked but does not affect the earlier endpoint.
+        var future=Corrected(new[]{ReturnQ(901,Local(1,11))},discountRows);
+        Check(Field(future.Rows.Single(r=>Field(r,"provider_id")=="72"),"paid")==AzMoney.Format(Money("50")),
+            "Q08_RETURN_PERIOD");
+        Check(Corrected(Array.Empty<AzRaw>(),discountRows).Rows.Count==0,"Q08_MISSING_RETURN_LINK");
+        Check(Corrected(returnRows,discountRows.Append(DiscountQ(905,62,7,false,true,Local(0,15))).ToArray()).Rows.Count==0,
+            "Q08_AMBIGUOUS_DEFERRED_DUPLICATE");
+        Check(Corrected(returnRows,discountRows.Append(DiscountQ(906,64,9,false,true,Local(0,15))).ToArray()).Rows.Count==0,
+            "Q08_UNPROVEN_DEFERRED_GROUP");
         var b=Bind(AzPaidPeriod.Dataset);
         var parts=AzReportWire.Pack(b,result,1,Now);
         Check(parts.Count>0&&Guard.Hex(b.QueryHash),"Q08_WIRE");
         Reject(()=>AzReportWire.Pack(b,result with{Coverage="full_window"},1,Now),"Q08_UNPROVEN_FULL");
-        Console.WriteLine("AZ_Q08_SOURCE=PASS; SIGNED_MOVEMENTS=PASS; STAFF_ADVANCE=PASS; DIRECTION_PRIORITY=PASS; EXACT_RATIO=PASS; NATIVE_ROUNDING=PASS; AMBIGUOUS_ROUNDING_REJECTED=PASS; INITIAL_ADVANCE=PASS; TRANSFERS=PASS; OLD_NEW_PERIOD=PASS; HMAC=PASS; PARTIAL_ONLY=YES; QUERY_SHA256="+b.QueryHash);
+        Console.WriteLine("AZ_Q08_SOURCE=PASS; SIGNED_MOVEMENTS=PASS; STAFF_ADVANCE=PASS; DIRECTION_PRIORITY=PASS; EXACT_RATIO=PASS; NATIVE_ROUNDING=PASS; AMBIGUOUS_ROUNDING_REJECTED=PASS; INITIAL_ADVANCE=PASS; TRANSFERS=PASS; RETURN_MOVEMENT=PASS; RETURN_ONCE=PASS; DEFERRED_GROUP=PASS; CANCELED_PENDING=PASS; CORRECTION_PERIOD=PASS; AMBIGUOUS_CORRECTIONS_REJECTED=PASS; OLD_NEW_PERIOD=PASS; HMAC=PASS; PARTIAL_ONLY=YES; QUERY_SHA256="+b.QueryHash);
     }
     internal static async Task Run()
     {
