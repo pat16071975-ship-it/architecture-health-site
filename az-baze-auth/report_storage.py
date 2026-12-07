@@ -441,6 +441,10 @@ def _paid_patient_intervals(conn):
             source["payload"], source["from"], source["to"], mappings, ignored
         )
         if interval is not None:
+            # Preserve the physical source start only for an exact, previously
+            # approved calendar-month binding. Do not infer it from row dates.
+            if source.get("confirmedMonth") == interval["from"][:7]:
+                interval["confirmed_cash_start"] = source["sourceFrom"]
             unique[(interval["from"], interval["to"])] = interval
     return sorted(unique.values(), key=lambda item: (item["from"], item["to"]))
 
@@ -538,7 +542,10 @@ def _mis_paid_patient_sets_by_month(intervals):
         parts = _cover_paid_patient_range(intervals, start, end)
         combined = _combine_paid_patient_sets(parts)
         if combined is not None:
-            result.setdefault(end[:7], []).append({"asOf": end, "sets": combined})
+            item = {"asOf": end, "sets": combined}
+            if len(parts) == 1 and parts[0].get("confirmed_cash_start"):
+                item["confirmed_cash_start"] = parts[0]["confirmed_cash_start"]
+            result.setdefault(end[:7], []).append(item)
     return result
 
 
@@ -607,6 +614,15 @@ def _cash_paid_patients_by_date(conn, intervals):
         if not month_rows:
             continue
 
+        # The owner-approved export may physically start on the first
+        # transaction date, e.g. Jan 5. Only accept that same observed cash
+        # boundary for the exact approved source, never an arbitrary gap.
+        cash_start = month_start
+        approved_start = membership.get("confirmed_cash_start")
+        if (approved_start and month_start < approved_start <= as_of
+                and min(day for day, _ in month_rows) == approved_start):
+            cash_start = approved_start
+
         evidence = []
         coverage_ok = False
         incomplete_positive_day = False
@@ -617,7 +633,7 @@ def _cash_paid_patients_by_date(conn, intervals):
                 incomplete_positive_day = True
             if ev is not None:
                 evidence.append((day, ev))
-                if ev["coverageFrom"] <= month_start and ev["coverageTo"] >= as_of:
+                if ev["coverageFrom"] <= cash_start and ev["coverageTo"] >= as_of:
                     coverage_ok = True
         if incomplete_positive_day:
             continue
@@ -641,7 +657,7 @@ def _cash_paid_patients_by_date(conn, intervals):
                 except (TypeError, ValueError):
                     ranges = []
                     break
-            cursor = calendar_date.fromisoformat(month_start)
+            cursor = calendar_date.fromisoformat(cash_start)
             target = calendar_date.fromisoformat(as_of)
             for first_day, last_day in sorted(ranges):
                 if last_day < cursor:
@@ -687,7 +703,7 @@ def _cash_paid_patients_by_date(conn, intervals):
 
         cumulative = {"medicine": set(), "dent": set(), "structure": set()}
         snapshots = {}
-        current = calendar_date.fromisoformat(month_start)
+        current = calendar_date.fromisoformat(cash_start)
         end_date = calendar_date.fromisoformat(as_of)
         while current <= end_date:
             day = current.isoformat()
@@ -743,7 +759,7 @@ def _management_paid_patients_by_date(conn, intervals=None):
     return dict(sorted(result.items()))
 
 
-def _historical_paid_cash_by_date(conn, payer_dates, integration=None):
+def _historical_paid_cash_by_date(conn, payer_dates, integration=None, intervals=None):
     """Exact archived cash numerators for confirmed MTD payer dates.
 
     Read-only fallback: sparse transaction dates may be covered by an explicitly
@@ -804,6 +820,11 @@ def _historical_paid_cash_by_date(conn, payer_dates, integration=None):
             pass
         by_month.setdefault(day[:7], []).append((day, entry))
 
+    approved_starts = {}
+    for part in (_paid_patient_intervals(conn) if intervals is None else intervals):
+        if part.get("confirmed_cash_start"):
+            approved_starts[part["from"][:7]] = part["confirmed_cash_start"]
+
     automatic = {
         row["date"]: row for row in (integration or {}).get("cash_core_days", [])
         if isinstance(row, dict) and isinstance(row.get("date"), str)
@@ -816,10 +837,15 @@ def _historical_paid_cash_by_date(conn, payer_dates, integration=None):
             target = calendar_date.fromisoformat(day)
         except (ValueError, TypeError):
             continue
-        entries = [entry for observed, entry in by_month.get(month, []) if observed <= day]
+        selected = [(observed, entry) for observed, entry in by_month.get(month, []) if observed <= day]
+        entries = [entry for _, entry in selected]
         if not entries or any(entry is None for entry in entries):
             continue
         cursor = start
+        approved_start = approved_starts.get(month)
+        if (approved_start and month+"-01" < approved_start <= day
+                and min(observed for observed, _ in selected) == approved_start):
+            cursor = calendar_date.fromisoformat(approved_start)
         for first, last in sorted((entry[0], entry[1]) for entry in entries):
             if last < cursor:
                 continue
@@ -875,6 +901,23 @@ def _management_paid_patients_monthly(conn, intervals=None):
     return result
 
 
+def _management_paid_doctor_keys(summary, mappings):
+    """Align the paid source with the existing UI's stable doctor key.
+
+    Both spellings refer to the owner-confirmed provider 9138. Preserve
+    source storage and the service projection; normalize only the paid
+    report output. Never sum two ambiguous display keys.
+    """
+    dentists = dict(summary["dentists"])
+    legacy = "Назыров Уктам Алиевич"
+    canonical = "Назыров Уктамжон Жумавоевич"
+    if (mappings["dent"].get("Назыров У. Ж.") == canonical
+            and mappings["dent"].get(legacy) == canonical
+            and canonical in dentists and legacy not in dentists):
+        dentists[legacy] = dentists.pop(canonical)
+    return dentists
+
+
 def _management_doctor_paid_snapshots(conn):
     """Read the original amounts using the same reporting period as payers."""
     mappings, ignored = _management_doctor_provider_mappings(conn)
@@ -898,7 +941,7 @@ def _management_doctor_paid_snapshots(conn):
             continue
         result.setdefault(source["from"][:7], []).append({
             "asOf": source["to"],
-            "dentists": summary["dentists"], "clinicDocs": summary["clinicDocs"],
+            "dentists": _management_paid_doctor_keys(summary, mappings), "clinicDocs": summary["clinicDocs"],
         })
     for rows in result.values():
         rows.sort(key=lambda row: row["asOf"])
@@ -927,7 +970,7 @@ def _management_doctor_paid_periods(conn):
             continue
         result.append({
             "from": source["from"], "to": source["to"],
-            "dentists": summary["dentists"], "clinicDocs": summary["clinicDocs"],
+            "dentists": _management_paid_doctor_keys(summary, mappings), "clinicDocs": summary["clinicDocs"],
         })
     return result
 
@@ -1490,7 +1533,7 @@ def register_report_storage(app):
         doctor_days, lab_days, ident_status = ident_az_reports.project(
             db(), doctor_days, lab_days, mappings, ignored, records=data
         )
-        paid_cash = _historical_paid_cash_by_date(db(), payer_by_date, ident_status)
+        paid_cash = _historical_paid_cash_by_date(db(), payer_by_date, ident_status, payer_intervals)
         owner = is_owner(getattr(g, "user", None))
         visible_ident = _management_ident_projection(ident_status, owner)
         return jsonify(

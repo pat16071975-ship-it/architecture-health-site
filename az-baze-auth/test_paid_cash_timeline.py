@@ -359,5 +359,52 @@ class CashPaidTimelineTests(unittest.TestCase):
         self.assertNotIn(day,report_storage._historical_paid_cash_by_date(self.f.conn,rows))
 
 
+    def test_confirmed_historical_first_transaction_boundary_recovers_day_six(self):
+        for month, first, last in (("2026-01","05","31"),("2026-02","02","28"),
+                                   ("2026-03","02","31")):
+            with self.subTest(month=month):
+                start, end = month+"-"+first, month+"-"+last
+                target=month+"-06"
+                shared, other = self.f.store(start,end,confirmed=True)
+                payload = self._payload({"dent":{shared}},start,end)
+                payload.update(cashTotal=120,cashOOO=120,cashIP=0,factMedicine=120,
+                               dentists={"Dent Doctor":120},clinicDocs={})
+                self._put(start,payload)
+                payload = self._payload({"structure":{shared,other}},start,end)
+                payload.update(cashTotal=180,cashOOO=180,cashIP=0,factMedicine=180,
+                               dentists={},clinicDocs={"Clinic Doctor":180})
+                self._put(target,payload)
+                intervals=report_storage._paid_patient_intervals(self.f.conn)
+                rows=report_storage._management_paid_patients_by_date(self.f.conn,intervals)
+                self.assertEqual((rows[target]["medicine"],rows[target]["dent"],rows[target]["structure"]),(2,1,2))
+                self.assertNotIn(month+"-01",rows)
+                amounts=report_storage._historical_paid_cash_by_date(self.f.conn,rows,intervals=intervals)
+                self.assertEqual((amounts[target]["medicine"],amounts[target]["dent"],amounts[target]["structure"]),(300,120,180))
+                self.assertNotIn(month+"-01",amounts)
+                response=self.f.client().get("/api/reports/data")
+                self.assertEqual(response.status_code,200)
+                self.assertEqual(response.get_json()["paidCashByDate"][target],amounts[target])
+                self.assertEqual(response.get_json()["paidPatientsByDate"][target],rows[target])
+
+    def test_unconfirmed_late_start_never_becomes_calendar_coverage(self):
+        shared, other=self.f.store("2026-01-05","2026-01-31")
+        self._put("2026-01-05",self._payload({"dent":{shared}},"2026-01-05","2026-01-31"))
+        self._put("2026-01-06",self._payload({"structure":{shared,other}},"2026-01-05","2026-01-31"))
+        rows=report_storage._management_paid_patients_by_date(self.f.conn)
+        self.assertNotIn("2026-01-06",rows)
+        self.assertNotIn("2026-01-06",report_storage._historical_paid_cash_by_date(self.f.conn,rows))
+
+    def test_confirmed_start_does_not_allow_later_gap_or_missing_december_six(self):
+        shared,other=self.f.store("2026-01-05","2026-01-31",confirmed=True)
+        self._put("2026-01-06",self._payload({"dent":{shared},"structure":{shared,other}},"2026-01-06","2026-01-31"))
+        rows=report_storage._management_paid_patients_by_date(self.f.conn)
+        self.assertNotIn("2026-01-06",rows)
+        self.f.store("2026-12-01","2026-12-05")
+        self._put("2026-12-01",self._payload({"dent":{shared}},"2026-12-01","2026-12-05"))
+        rows=report_storage._management_paid_patients_by_date(self.f.conn)
+        self.assertIn("2026-12-05",rows)
+        self.assertNotIn("2026-12-06",rows)
+
+
 if __name__ == "__main__":
     unittest.main()

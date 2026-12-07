@@ -247,4 +247,29 @@ class HistoricalPaidReportingTests(unittest.TestCase):
         self.assertIn('function loadStore(){return SERVER_STORE}',html)
         self.assertIn('20261125-lab-fix-1',html)
 
+
+    def test_paid_projection_uses_confirmed_stable_nazirov_key_without_rewriting_source(self):
+        canonical="Назыров Уктамжон Жумавоевич"
+        legacy="Назыров Уктам Алиевич"
+        self.store("2026-01-01","2026-01-31")
+        self.store("2026-02-02","2026-02-28")
+        for table in ("service_payment_snapshots","service_payment_periods"):
+            rows=self.conn.execute(f"SELECT rowid,payload_json FROM {table}").fetchall()
+            for rowid,raw in rows:
+                payload=json.loads(raw)
+                payload["providers"]={"Назыров У. Ж.":{"opening":0,"billed":100,"paid":90,"closing":10}}
+                payload["paid_patients"]={}
+                self.conn.execute(f"UPDATE {table} SET payload_json=? WHERE rowid=?",(json.dumps(payload),rowid))
+        before="\n".join(self.conn.iterdump())
+        with patch.object(ident_import,"DENTISTS",{"Назыров У. Ж.":canonical}):
+            snapshots=report_storage._management_doctor_paid_snapshots(self.conn)
+            periods=report_storage._management_doctor_paid_periods(self.conn)
+            self.assertEqual(snapshots["2026-01"][0]["dentists"],{legacy:90})
+            self.assertEqual(periods[0]["dentists"],{legacy:90})
+        self.assertEqual(before,"\n".join(self.conn.iterdump()))
+        # No guessing of an ambiguous source or of another provider.
+        summary={"dentists":{canonical:90,legacy:20}}
+        self.assertEqual(report_storage._management_paid_doctor_keys(summary,{"dent":{"Назыров У. Ж.":canonical,legacy:canonical}}),summary["dentists"])
+        self.assertEqual(report_storage._management_paid_doctor_keys({"dentists":{canonical:90}},{"dent":{}}),{canonical:90})
+
 if __name__=='__main__': unittest.main()
