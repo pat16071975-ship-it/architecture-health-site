@@ -171,7 +171,7 @@ internal static class AutonomousHost
                 // The original Runner is the actual long-running IDENT-006C
                 // sender: identical Journal/Cycle/SQL/Receiver, status,
                 // bounded retries, one-pending rule and durable ACK.
-                return await AzReportHost.Run(cfg,ct).ConfigureAwait(false);
+                return await ContextHost.Run(cfg,ct).ConfigureAwait(false);
 #endif
             }
             if(Exists(PrivateStore.ConfigPath))
@@ -216,6 +216,8 @@ internal static class AutonomousHost
             {AutonomousLab.FinanceCadence();return 0;}
             if(args.Length==1&&args[0]=="--lab-crm")
             {CrmLab.Run().GetAwaiter().GetResult();return 0;}
+            if(args.Length==2&&args[0]=="--lab-context")
+            {ContextLab.Run(args[1]).GetAwaiter().GetResult();return 0;}
             if(args.Length==1&&args[0]=="--lab-az-reports")
             {AzReportLab.Run().GetAwaiter().GetResult();return 0;}
 #endif
@@ -231,6 +233,18 @@ internal static class AutonomousHost
             if(args.Length==1&&args[0]=="--service")
             {PrivateStore.AssertService();return Scm.Dispatch(Workload);}
             PrivateStore.AssertAdmin();PrivateStore.VerifyDirectoryLayout();
+#if !IDENT007_AUTONOMOUS_LAB
+            if((args.Length==1&&args[0]=="--crm-context-prepare")||
+               (args.Length==3&&args[0]=="--crm-context-authorize-delivery"))
+            {
+                var id=ReadIdentity();PrivateStore.VerifyLayout();
+                var cfg=Settings.Read(PrivateStore.Read(PrivateStore.ConfigPath,8192,false));
+                HistoryQueueBridge.RequireIdentity(id,cfg);
+                if(args[0]=="--crm-context-prepare")ContextCredentials.Prepare(cfg);
+                else ContextHost.Authorize(cfg,args[1],args[2]);
+                return 0;
+            }
+#endif
             if((args.Length==1&&args[0]=="--az-v2-prepare")||(args.Length==2&&args[0]=="--az-v2-authorize-delivery"))
             {
                 var id=ReadIdentity();
