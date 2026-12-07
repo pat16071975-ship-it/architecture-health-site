@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PR328 restricted AZ BAZE publication; no IDENT, SQL or nginx actions."""
+"""PR328 restricted AZ BAZE publication; read-only database access; no IDENT or nginx actions."""
 import argparse
 import grp
 import sqlite3
@@ -389,7 +389,7 @@ def apply(entries):
             print("AZ_PR328=PASS; HEAD="+HEAD+"; RUNTIME_FILES=1; SOURCE_HASHES=PASS")
             print("HISTORICAL_BINDING=PASS; DOCTOR_BALANCE=UNCHANGED; DATABASE_WRITES=NONE")
             print("SERVICE=ACTIVE; HEALTH=OK; LOGIN=PASS; AUTH_REDIRECT=PASS; RECEIVER=UNCHANGED")
-            print("INSTALLER_SQL=NONE; IDENT=UNCHANGED; NGINX=UNCHANGED; MERGE=NONE")
+            print("INSTALLER_SQL=READ_ONLY; IDENT=UNCHANGED; NGINX=UNCHANGED; MERGE=NONE")
         except Exception:
             try:
                 if changed or config_changed:
