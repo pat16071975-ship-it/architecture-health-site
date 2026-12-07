@@ -5,6 +5,9 @@ SELECT p.ID_Persons AS patient_id,p.InitialBalance AS initial_balance
 FROM dbo.Patients p
 WHERE EXISTS(SELECT 1 FROM dbo.Orders o WHERE o.ID_Patients=p.ID_Persons AND o.IsBillFormed=1 AND o.DateTimeBill<@to)
    OR EXISTS(SELECT 1 FROM dbo.PaymentsIn m WHERE m.ID_Patients=p.ID_Persons AND m.DateTimePayment<@to)
+   OR EXISTS(SELECT 1 FROM dbo.TransferPatientMoneyOperations t
+             WHERE (t.ID_PatientsTransferFrom=p.ID_Persons OR t.ID_PatientsTransferTo=p.ID_Persons)
+               AND t.DateTimePayment<@to)
 ORDER BY p.ID_Persons;
 SELECT o.ID AS order_id,o.ID_Patients AS patient_id,o.ID_Staffs AS provider_id,
  o.ID_OwnCompanies AS branch_id,o.DateTimeOrder AS order_time,o.DateTimeBill AS bill_time,
@@ -22,9 +25,10 @@ SELECT m.ID AS payment_id,m.ID_Patients AS patient_id,m.ID_OwnCompanies AS branc
 FROM dbo.PaymentsIn m WHERE m.DateTimePayment<@to
 ORDER BY m.ID_Patients,m.DateTimePayment,m.ID;
 SELECT DISTINCT x.patient_id FROM (
- SELECT ID_PatientsTransferFrom AS patient_id FROM dbo.TransferPatientMoneyOperations WHERE DateTimePayment<@to
- UNION SELECT ID_PatientsTransferTo FROM dbo.TransferPatientMoneyOperations WHERE DateTimePayment<@to
- UNION SELECT o.ID_Patients FROM dbo.Returns r JOIN dbo.Orders o ON o.ID=r.ID_Orders WHERE r.DateTimeReturned<@to
+ SELECT o.ID_Patients AS patient_id FROM dbo.Returns r JOIN dbo.Orders o ON o.ID=r.ID_Orders WHERE r.DateTimeReturned<@to
  UNION SELECT o.ID_Patients FROM dbo.DeferredOrderDiscounts d JOIN dbo.Orders o ON o.ID=d.ID_Orders WHERE d.DateTimePayment<@to
  UNION SELECT o.ID_Patients FROM dbo.DeferredOrderDiscounts d JOIN dbo.Orders o ON o.ID=d.ID_OrdersSanation WHERE d.DateTimePayment<@to
 ) x WHERE x.patient_id IS NOT NULL ORDER BY x.patient_id;
+SELECT ID AS transfer_id,ID_PatientsTransferFrom AS from_patient,ID_PatientsTransferTo AS to_patient,
+ DateTimePayment AS transfer_time,Payment AS amount
+FROM dbo.TransferPatientMoneyOperations WHERE DateTimePayment<@to ORDER BY ID;

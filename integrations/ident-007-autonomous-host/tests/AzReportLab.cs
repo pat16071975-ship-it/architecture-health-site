@@ -386,6 +386,24 @@ internal static class AzReportLab
             new AzPaidPeriod.Payment(34,1,2,Local(0,8),null,null,Money("0.01")),
             new AzPaidPeriod.Payment(35,1,2,Local(0,11),71,4,Money("1"))},from,to),
             "Q08_DIRECTION_ROUNDING_UNPROVEN");
+        // Native fractional rounding is admitted only when the direction
+        // result is independent of the original direction enumeration.
+        var fractions=directed.Select(o=>o with{Amount=Money("10"),
+            Directions=new Dictionary<int,BigInteger>{{4,Money("7")},{5,Money("3")}}}).ToArray();
+        var rounded=AzPaidPeriod.Calculate(fractions,new[]{
+            new AzPaidPeriod.Payment(41,1,2,Local(0,8),null,null,Money("0.01")),
+            new AzPaidPeriod.Payment(42,1,2,Local(0,11),71,4,Money("1"))},from,to);
+        Check(rounded[71].Paid==Money("1.01"),"Q08_NATIVE_ROUNDING");
+        var oldDebt=new[]{new AzPaidPeriod.Order(51,1,71,2,Local(-3,9),Local(-3,10),Money("500"))};
+        Check(AzPaidPeriod.Calculate(oldDebt,Array.Empty<AzPaidPeriod.Payment>(),from,to,Money("500"))[71].Opening==0,
+            "Q08_INITIAL_ADVANCE");
+        var signed=AzPaidPeriod.Calculate(oldDebt,new[]{
+            new AzPaidPeriod.Payment(52,1,0,Local(0,8),null,null,Money("200"),2)},from,to);
+        Check(signed[71].Opening==Money("500")&&signed[71].Paid==Money("200")&&signed[71].Closing==Money("300"),
+            "Q08_TRANSFER_IN");
+        var outgoing=AzPaidPeriod.Calculate(new[]{new AzPaidPeriod.Order(53,1,71,2,Local(0,9),Local(0,10),Money("500"))},
+            new[]{new AzPaidPeriod.Payment(52,1,0,Local(0,8),null,null,Money("-200"),1)},from,to,Money("500"));
+        Check(outgoing[71].Paid==Money("300")&&outgoing[71].Closing==Money("200"),"Q08_TRANSFER_OUT");
         var window=new AzWindow(new DateOnly(Day.Year,Day.Month,1),Day.AddDays(1));
         var fact=Raw(("patient_id",1),("initial_balance",Money("0")));
         AzRaw LineQ(int id,int staff,DateTime at,DateTime bill,string amount)=>Raw(
@@ -397,14 +415,14 @@ internal static class AzReportLab
         var pay=movements.Select(p=>Raw(("patient_id",1),("payment_id",p.Id),("branch_id",p.Branch),
             ("payment_time",p.At),("target_staff",p.Staff),("target_direction",p.Direction),("amount",p.Amount))).ToArray();
         var result=AzNormalize.Build(AzPaidPeriod.Dataset,window,At,Now,
-            new IReadOnlyList<AzRaw>[] {new[]{fact},history,pay,Array.Empty<AzRaw>()},keys,Zone,Local(1,12));
+            new IReadOnlyList<AzRaw>[] {new[]{fact},history,pay,Array.Empty<AzRaw>(),Array.Empty<AzRaw>()},keys,Zone,Local(1,12));
         Check(result.Coverage=="partial_window"&&result.Rows.Count==2,"Q08_CANDIDATE");
         Check(result.Rows.All(r=>Field(r,"patient_key")==keys.Get(1)),"Q08_HMAC");
         var b=Bind(AzPaidPeriod.Dataset);
         var parts=AzReportWire.Pack(b,result,1,Now);
         Check(parts.Count>0&&Guard.Hex(b.QueryHash),"Q08_WIRE");
         Reject(()=>AzReportWire.Pack(b,result with{Coverage="full_window"},1,Now),"Q08_UNPROVEN_FULL");
-        Console.WriteLine("AZ_Q08_SOURCE=PASS; SIGNED_MOVEMENTS=PASS; STAFF_ADVANCE=PASS; DIRECTION_PRIORITY=PASS; EXACT_RATIO=PASS; UNPROVEN_ROUNDING_REJECTED=PASS; OLD_NEW_PERIOD=PASS; HMAC=PASS; PARTIAL_ONLY=YES; QUERY_SHA256="+b.QueryHash);
+        Console.WriteLine("AZ_Q08_SOURCE=PASS; SIGNED_MOVEMENTS=PASS; STAFF_ADVANCE=PASS; DIRECTION_PRIORITY=PASS; EXACT_RATIO=PASS; NATIVE_ROUNDING=PASS; AMBIGUOUS_ROUNDING_REJECTED=PASS; INITIAL_ADVANCE=PASS; TRANSFERS=PASS; OLD_NEW_PERIOD=PASS; HMAC=PASS; PARTIAL_ONLY=YES; QUERY_SHA256="+b.QueryHash);
     }
     internal static async Task Run()
     {
