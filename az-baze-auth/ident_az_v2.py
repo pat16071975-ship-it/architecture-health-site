@@ -32,8 +32,13 @@ DATASET_HASHES = {
     "departments_v1": "94d0eb069dec99bdb41016bc7ba20c73c7f377184ef273b90a3a0f3a9b4b1d14",
     "cash_registers_v1": "5add9dd8935e59f300b476c47d9476e16e580903e2385fff5c6aa88ea2b53ade",
 }
-# The registration anchor is immutable. Only this explicitly approved query
-# revision is additional; do not change DATASET_HASHES or the store binding.
+# Existing registration anchors stay immutable. Q08 has a specified wire
+# contract, but no proven production SQL query digest. Keep it unregistered
+# rather than inventing a hash or accepting an arbitrary new source.
+PAID_PERIOD_DATASET = "paid_services_period_v1"
+PAID_PERIOD_QUERY_HASHES = frozenset()
+# Only the explicitly approved query revisions below are additional;
+# do not change the existing DATASET_HASHES or store binding.
 SERVICE_QUERY_R2 = "320a56f29b917ab60b491a4c1cead6e0c77ff245c128157f7b24fce00d228ef0"
 VISIT_QUERY_R2 = "f550c26bb269d12e91701d234134c2efcffb8388c3ef5c036f2eb8ce3028182a"
 VISIT_QUERY_R3 = "f4761a94f515571b294c8ef5e8e570332186e78955769e4995ab79610d0352e2"
@@ -48,10 +53,11 @@ DATA = {
     "service_lines_v1": "invoice_id report_date service_date patient_key visit_id provider_id department_id service_id service_name group_path quantity unit gross_amount discount_amount billed_amount line_kind status service_item_id group_id group_placement_id",
     "service_payment_allocations_v1": "payment_id invoice_id service_line_id patient_key provider_id group_id group_path payment_date recognition_date service_date allocation_kind amount source_kind status",
     "completed_visits_v1": "visit_date patient_key provider_id department_id visit_kind source_kind status starts_at ends_at actual_seconds appointment_id plan_starts_at plan_ends_at",
+    PAID_PERIOD_DATASET: "period_from period_to_exclusive level provider_id patient_key group_id opening billed paid closing evidence_complete",
 }
 DICTIONARIES = frozenset(("providers_v1", "departments_v1", "cash_registers_v1"))
 PARTIAL_ONLY = frozenset(("cash_operations_v1", "service_payment_allocations_v1", "completed_visits_v1"))
-MONEY = frozenset(("service_lines_v1", "cash_operations_v1", "service_payment_allocations_v1"))
+MONEY = frozenset(("service_lines_v1", "cash_operations_v1", "service_payment_allocations_v1", PAID_PERIOD_DATASET))
 DATE_FIELDS = {"service_lines_v1": "report_date", "cash_operations_v1": "operation_date",
                "service_payment_allocations_v1": "recognition_date", "completed_visits_v1": "visit_date"}
 PREFIX = {"providers_v1": "", "departments_v1": "branch:", "cash_registers_v1": "kkm:",
@@ -235,7 +241,7 @@ def missing(value, allowed=None):
 
 def validate_row(r, ds, start, end, observed, zone, visit_kinds_r2=False, full=False):
     fields(r, ROW_KEYS)
-    key = pk(r["external_id"], PREFIX[ds])
+    key = text(r["external_id"]) if ds == PAID_PERIOD_DATASET else pk(r["external_id"], PREFIX[ds])
     need(r["operation"] == "upsert" and r["tombstone"] is None, "SNAPSHOT_OPERATION")
     if r["source_updated_at"] is not None:
         ticks(r["source_updated_at"])
@@ -258,6 +264,36 @@ def validate_row(r, ds, start, end, observed, zone, visit_kinds_r2=False, full=F
         x = day(d[k])
         need(start <= x < end, "ROW_WINDOW")
         return x
+    if ds == PAID_PERIOD_DATASET:
+        # Q08 is a period summary, not an individual cash event or invoice
+        # allocation. Never spread its values over dates within the window.
+        need(day(d["period_from"]) == start and day(d["period_to_exclusive"]) == end,
+             "PAID_PERIOD_WINDOW")
+        level = d["level"]
+        code(level,"total","provider","patient_provider","group_provider","residual")
+        boolean(d["evidence_complete"])
+        if full:
+            need(d["evidence_complete"] and not (unknown & set(DATA[ds].split())),
+                 "PAID_PERIOD_EVIDENCE")
+        ref("provider_id")
+        ref("group_id","sf:")
+        token = d["patient_key"]
+        if token is not None:
+            need(type(token) is str and re.fullmatch(r"p-[0-9a-f]{64}",token),"PATIENT_KEY")
+        if level == "total":
+            need(all(d[k] is None for k in ("provider_id","patient_key","group_id")),"PAID_PERIOD_TOTAL")
+        if level == "provider":
+            need(d["provider_id"] is not None and token is None and d["group_id"] is None,
+                 "PAID_PERIOD_PROVIDER")
+        if level == "patient_provider":
+            need(d["provider_id"] is not None and token is not None and d["group_id"] is None,
+                 "PAID_PERIOD_IDENTITY")
+        if level == "group_provider":
+            need(d["provider_id"] is not None and token is None and d["group_id"] is not None,
+                 "PAID_PERIOD_GROUP")
+        opening,billed,paid,closing = (money(d[k],10) for k in ("opening","billed","paid","closing"))
+        need(opening+billed-paid==closing,"PAID_PERIOD_BALANCE")
+        return key,start.isoformat(),unknown
     if ds == "providers_v1":
         text(d["display_name"], 32768)
         optional("active",boolean)
@@ -360,6 +396,17 @@ def totals(ds, coverage, rows):
     """Scaled integer control totals; never use SQLite REAL or binary floats."""
     if coverage=="unavailable":
         return {}
+    if ds == PAID_PERIOD_DATASET:
+        # A part can contain no total row. Sum neither patients nor groups
+        # into the authoritative total; that would count the same money twice.
+        keys=("opening","billed","paid","closing")
+        total=None
+        for row in rows:
+            d=row["data"]
+            if d["level"]=="total":
+                need(total is None,"PAID_PERIOD_TOTAL")
+                total={key:fmt(money(d[key],10),10) for key in keys}
+        return dict.fromkeys(keys) if total is None else total
     specs=TOTAL_SPECS.get(ds,{})
     sums={k:0 for k in specs}
     for r in rows:
@@ -402,7 +449,7 @@ def finished_fact_days(c, sid, start):
 
 
 class Registration:
-    """One already registered organization/source; seven independent streams."""
+    """One already registered organization/source; independent streams."""
     def __init__(self, obj):
         fields(obj, ("organization_id","source_id","source_timezone","scope","streams",
                      "max_store_bytes","min_free_bytes"))
@@ -423,7 +470,9 @@ class Registration:
             verifier=s["token_sha256"]
             need(ds in DATA and ds not in datasets and sid not in self.streams
                  and type(verifier) is str and HEX.fullmatch(verifier) and verifier not in verifiers
-                 and s["query_sha256"]==DATASET_HASHES[ds],"STREAM_BINDING")
+                 and (s["query_sha256"] in PAID_PERIOD_QUERY_HASHES
+                      if ds == PAID_PERIOD_DATASET else s["query_sha256"]==DATASET_HASHES[ds]),
+                 "STREAM_BINDING")
             self.streams[sid]=dict(s)
             datasets.add(ds)
             verifiers.add(verifier)
@@ -481,6 +530,8 @@ def validate(raw, reg, sid, now):
             need(end<=local,"VISIT_CLOSED_WINDOW")
         if cash_core_r2 and coverage==FULL:
             need(end<=local,"CASH_CLOSED_WINDOW")
+        if ds==PAID_PERIOD_DATASET and coverage==FULL:
+            need(end<=local,"PAID_PERIOD_CLOSED_WINDOW")
     count=uint(p["part_count"],1,2**31-1);idx=uint(p["part_index"],1,count)
     c=fields(p["control"],CONTROL)
     need(type(p["rows"]) is list and uint(c["row_count"])==len(p["rows"]),"ROW_COUNT")
@@ -697,6 +748,20 @@ class Store:
         need(total_rows==p["control"]["snapshot_row_count"],"SNAPSHOT_ROW_COUNT")
         it=(json.loads(r[0]) for r in c.execute("SELECT row_json FROM snapshot_rows WHERE stream_id=? AND snapshot_id=?",(sid,snap)))
         same_totals(p["control"]["snapshot_totals"],totals(ds,coverage,it))
+        if ds==PAID_PERIOD_DATASET and coverage!= "unavailable":
+            identities=set()
+            has_total=False
+            has_membership=False
+            for raw, in c.execute(
+                    "SELECT row_json FROM snapshot_rows WHERE stream_id=? AND snapshot_id=?",(sid,snap)):
+                d=json.loads(raw)["data"]
+                identity=(d["level"],d["provider_id"],d["patient_key"],d["group_id"])
+                need(identity not in identities,"PAID_PERIOD_DUPLICATE")
+                identities.add(identity)
+                has_total=has_total or d["level"]=="total"
+                has_membership=has_membership or d["level"]=="patient_provider"
+            if coverage==FULL:
+                need(has_total and has_membership,"PAID_PERIOD_MEMBERSHIP_UNAVAILABLE")
         seq=p["sequence"]
         c.execute("INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   (sid,snap,ds,seq-p["part_count"]+1,seq,p["date_from"],p["date_to_exclusive"],
@@ -705,6 +770,11 @@ class Store:
         if ds in DICTIONARIES:
             if coverage==FULL:
                 c.execute("INSERT INTO dictionary_heads VALUES(?,?) ON CONFLICT(stream_id) DO UPDATE SET snapshot_id=excluded.snapshot_id",(sid,snap))
+            return
+        if ds==PAID_PERIOD_DATASET:
+            # Period aggregates use exact snapshot bounds; overlapping MTD
+            # periods are independent, not day-head replacements. The existing
+            # Q08 report adapter selects the latest exact period.
             return
         a,b=day(p["date_from"]),day(p["date_to_exclusive"])
         if coverage==FULL:
