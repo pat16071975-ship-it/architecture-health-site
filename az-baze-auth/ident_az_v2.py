@@ -37,7 +37,9 @@ DATASET_HASHES = {
 # rules are not yet proven complete: accept partial evidence only.
 PAID_PERIOD_DATASET = "paid_services_period_v1"
 PAID_PERIOD_CANDIDATE_QUERY = "eef360287aec3ff3d25a63cfe8e1197a83f18f9f36a521a871e225d3c890b1f9"
-PAID_PERIOD_QUERY_HASHES = frozenset({PAID_PERIOD_CANDIDATE_QUERY})
+PAID_PERIOD_DIRECTION_QUERY = "312fe50533607bd10bfcfae5ce4fa5a3cff652c7da647233f9ee0efd293d977c"
+PAID_PERIOD_CANDIDATE_QUERIES = frozenset({PAID_PERIOD_CANDIDATE_QUERY, PAID_PERIOD_DIRECTION_QUERY})
+PAID_PERIOD_QUERY_HASHES = PAID_PERIOD_CANDIDATE_QUERIES
 # Only the explicitly approved query revisions below are additional;
 # do not change the existing DATASET_HASHES or store binding.
 SERVICE_QUERY_R2 = "320a56f29b917ab60b491a4c1cead6e0c77ff245c128157f7b24fce00d228ef0"
@@ -534,7 +536,7 @@ def validate(raw, reg, sid, now):
         if ds==PAID_PERIOD_DATASET:
             need(start.day==1 and (end-timedelta(days=1)).replace(day=1)==start,
                  "PAID_PERIOD_MONTH_WINDOW")
-            if p["query_sha256"]==PAID_PERIOD_CANDIDATE_QUERY:
+            if p["query_sha256"] in PAID_PERIOD_CANDIDATE_QUERIES:
                 need(coverage!=FULL,"PAID_PERIOD_CANDIDATE_PARTIAL_ONLY")
             if coverage==FULL:
                 need(end<=local,"PAID_PERIOD_CLOSED_WINDOW")
