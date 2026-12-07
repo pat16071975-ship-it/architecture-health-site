@@ -582,19 +582,6 @@ def _cash_paid_patients_by_date(conn, intervals):
             return {}
         by_month.setdefault(month, []).append((day, payload))
 
-    def first(values):
-        return min(values) if values else None
-
-    def placed_day(token, direction, cash_dates, visit_dates):
-        direction_cash = first((cash_dates.get(direction) or {}).get(token))
-        unallocated_cash = first((cash_dates.get("unallocated") or {}).get(token))
-        any_cash = first((cash_dates.get("all") or {}).get(token))
-        cash_day = direction_cash or unallocated_cash or any_cash
-        visit_day = first((visit_dates.get(direction) or {}).get(token))
-        if cash_day and visit_day:
-            return max(cash_day, visit_day)
-        return cash_day or visit_day
-
     result = {}
     # Prefer the same latest endpoint as before. If its cash evidence is
     # incomplete, try earlier independently proven endpoints for that month.
@@ -687,7 +674,7 @@ def _cash_paid_patients_by_date(conn, intervals):
         placed = {"dent": {}, "structure": {}}
         for direction in ("dent", "structure"):
             for token in mis[direction]:
-                day = placed_day(token, direction, cash_dates, visit_dates)
+                day = ident_az_reports.paid_patient_day(token, direction, cash_dates, visit_dates)
                 # A confirmed MIS payer with no provable intra-month event must
                 # not erase the whole month. Delay only that token to the exact
                 # confirmed endpoint. This preserves a conservative MTD timeline

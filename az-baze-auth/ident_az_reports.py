@@ -388,6 +388,126 @@ def _cash_register_ids(c,store):
         "SELECT external_id FROM snapshot_rows WHERE stream_id=? AND snapshot_id=?",(sid,head[0]))}
 
 
+def paid_patient_day(token, direction, cash_dates, visit_dates):
+    """The existing payer placement rule; membership must be proven separately."""
+    def first(values):
+        return min(values) if values else None
+    direction_cash = first((cash_dates.get(direction) or {}).get(token))
+    unallocated_cash = first((cash_dates.get("unallocated") or {}).get(token))
+    any_cash = first((cash_dates.get("all") or {}).get(token))
+    cash_day = direction_cash or unallocated_cash or any_cash
+    visit_day = first((visit_dates.get(direction) or {}).get(token))
+    if cash_day and visit_day:
+        return max(cash_day, visit_day)
+    return cash_day or visit_day
+
+
+def automatic_paid_inputs(cash_rows, service_rows, visit_rows, links, known):
+    """Normalize accepted IDENT facts into the established date input shape.
+
+    This is not a new payer classifier. PaymentsIn.ID_Staffs is not the
+    explicit performing-provider text in the old cash report. Keep positive
+    cash timing in the all/unallocated bucket. A service/visit is a date
+    input, not proof of positive paid membership. Use only a recorded
+    service date or the exact linked visit, never a guessed invoice date.
+    HMAC patient keys stay inside this function's caller; no name crosswalk.
+    """
+    cash_dates={key:defaultdict(set) for key in ("all","dent","structure","unallocated")}
+    visit_dates={key:defaultdict(set) for key in ("dent","structure")}
+    candidates={key:set() for key in ("dent","structure")}
+    visits={}
+    for row in visit_rows:
+        d=row["data"]
+        if d["status"]!="completed":
+            continue
+        key=row["external_id"]
+        value=(d["patient_key"],d["provider_id"],d["visit_date"])
+        v2.need(key not in visits or visits[key]==value,"PAYER_VISIT_CONFLICT")
+        visits[key]=value
+    for row in cash_rows:
+        d=row["data"]
+        if d["source_kind"]!="PaymentsIn" or v2.money(d["amount"],10)<=0:
+            continue
+        token=d.get("patient_key")
+        if token:
+            for key in ("all","unallocated"):
+                cash_dates[key][token].add(d["operation_date"])
+    for row in service_rows:
+        d=row["data"]
+        token=d.get("patient_key")
+        if not token or d["status"]!="posted" or d["line_kind"]=="retail":
+            continue
+        options=known.get(links.get(d["provider_id"]),set())
+        if len(options)!=1:
+            continue
+        direction,_=next(iter(options))
+        if direction not in candidates:
+            continue
+        candidates[direction].add(token)
+        service_day=d.get("service_date")
+        visit=visits.get(d.get("visit_id"))
+        if visit and visit[:2]==(token,d["provider_id"]):
+            if service_day is None:
+                service_day=visit[2]
+            elif service_day!=visit[2]:
+                continue
+        if service_day:
+            visit_dates[direction][token].add(service_day)
+    return cash_dates,visit_dates,candidates
+
+
+def project_automatic_paid_inputs(c,store,policy,mappings,ignored):
+    """Connect automatic date evidence to the old placement function.
+
+    Preserve coverage and return aggregate input availability in the existing
+    owner technical controls. No payer membership is created from attendance,
+    cash receipts or company-only allocations. The current registered
+    profiles lack the old report's positive paid patient/provider summary.
+    Therefore no unsupported paidPatients or average check is emitted.
+    """
+    start=policy.get("comparison_from",policy["activate_from"])
+    windows={}
+    for ds in ("cash_operations_v1","service_lines_v1","completed_visits_v1"):
+        sid=registered_stream(store,ds)
+        windows[ds]={}
+        if sid is None:
+            continue
+        valid={r[0] for r in c.execute(
+            "SELECT day FROM day_heads WHERE stream_id=? AND invalidated=0 "
+            "AND full_snapshot_id=latest_snapshot_id",(sid,))}
+        for day,coverage,_,applied,rows in v2.finished_fact_days(c,sid,start):
+            if day in valid and coverage==v2.FULL and applied is not None:
+                windows[ds][day]=rows
+    known=approved_names(mappings,ignored)
+    by_month=[]
+    months=sorted({day[:7] for days in windows.values() for day in days})
+    for month in months:
+        days={ds:sorted(day for day in value if day.startswith(month+"-"))
+              for ds,value in windows.items()}
+        selected={ds:[row for day in days[ds] for row in value[day]]
+                  for ds,value in windows.items()}
+        cash_dates,visit_dates,candidates=automatic_paid_inputs(
+            selected["cash_operations_v1"],selected["service_lines_v1"],
+            selected["completed_visits_v1"],policy["provider_links"],known)
+        # Month-local service timing only, just as in the original algorithm.
+        for direction in visit_dates:
+            for token,dates in visit_dates[direction].items():
+                visit_dates[direction][token]={d for d in dates if d.startswith(month+"-")}
+        placed={direction:{token for token in candidates[direction]
+                    if token in cash_dates["all"] and
+                    paid_patient_day(token,direction,cash_dates,visit_dates)}
+                for direction in ("dent","structure")}
+        by_month.append({"month":month,
+                         "full_days":{ds:len(value) for ds,value in days.items()},
+                         "positive_cash_patients":len(cash_dates["all"]),
+                         "cash_and_service_candidates":len(placed["dent"]|placed["structure"]),
+                         "both_directions_candidates":len(placed["dent"]&placed["structure"]),
+                         "used_in_report":False})
+    return {"state":"inputs_connected","membership":"unavailable",
+            "reason":"PAID_PATIENT_PROVIDER_SUMMARY_UNAVAILABLE",
+            "months":by_month}
+
+
 def merge_cash_core(conn,c,store,policy,records):
     """Authoritative positive receipt totals ONLY, not all 'Счета и оплаты'.
 
@@ -953,6 +1073,12 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
             metadata["report_fact_controls"] = report_fact_controls(
                 conn, c, store, proof["comparison_from"])
             if records is not None:
+                try:
+                    metadata["paid_patient_inputs"]=project_automatic_paid_inputs(
+                        c,store,v2.private_config(path),mappings,ignored)
+                except (sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+                    metadata["paid_patient_inputs"]={"state":"unavailable",
+                        "reason":"PAYER_INPUT_PROJECTION_UNAVAILABLE"}
                 try:
                     metadata["billed_core_days"]=project_billed_core(
                         c,store,v2.private_config(path))

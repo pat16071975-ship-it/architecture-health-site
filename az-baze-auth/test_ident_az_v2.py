@@ -975,6 +975,70 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(response.json,{"error":"V2_NOT_CONFIGURED"})
             self.assertEqual(client.get(url).status_code,400)
 
+    def test_automatic_payer_inputs_reuse_old_date_rule_without_inventing_membership(self):
+        maps={"dent":{"Dent":"Dent"},"structure":{"Clinic":"Clinic"},"lab":{}}
+        known=projection.approved_names(maps,set())
+        links={"11":"Dent","12":"Clinic"}
+        pay=sample("cash_operations_v1")
+        pay["data"]["provider_id"]=None
+        cash2=copy.deepcopy(pay)
+        cash2["external_id"]="pi:2"
+        cash2["data"]["operation_date"]="2026-12-03"
+        pay3=copy.deepcopy(pay)
+        pay3["external_id"]="pi:3"
+        pay3["data"]["amount"]="-10.0000000000"
+        pay3["data"]["patient_key"]="p-"+"b"*64
+        line=service(group=("Стоматология",))
+        line["data"]["visit_id"]="10"
+        visit=sample("completed_visits_v1")
+        visit["data"]["visit_date"]="2026-12-04"
+        line2=service(external="osr:2",provider="12",group=("Структура",))
+        line2["data"]["service_date"]="2026-12-05"
+        other=service(external="osr:3",provider="12",group=("Структура",))
+        other["data"]["patient_key"]="p-"+"c"*64
+        cash,dates,candidates=projection.automatic_paid_inputs(
+            [pay,cash2,pay3],[line,line2,other],[visit],links,known)
+        self.assertEqual(set(cash["all"]),{PATIENT})
+        self.assertEqual(cash["dent"],{})
+        self.assertEqual(cash["structure"],{})
+        self.assertEqual(dates["dent"][PATIENT],{"2026-12-04"})
+        self.assertEqual(projection.paid_patient_day(PATIENT,"dent",cash,dates),"2026-12-04")
+        self.assertEqual(projection.paid_patient_day(PATIENT,"structure",cash,dates),"2026-12-05")
+        self.assertEqual(candidates["structure"],{PATIENT,"p-"+"c"*64})
+        # The source adapter has no paid membership or money allocation output.
+        self.assertIsNone(projection.paid_patient_day("p-"+"c"*64,"structure",cash,dates))
+
+    def test_automatic_payer_input_control_does_not_promote_partial_or_company_only(self):
+        class FakeStore:
+            class Reg:
+                streams={"cash":{"dataset":"cash_operations_v1"},
+                         "services":{"dataset":"service_lines_v1"},
+                         "visits":{"dataset":"completed_visits_v1"}}
+            reg=Reg()
+        conn=sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        conn.execute("CREATE TABLE day_heads(day,stream_id,invalidated,full_snapshot_id,latest_snapshot_id)")
+        for sid in ("cash","services","visits"):
+            conn.execute("INSERT INTO day_heads VALUES(?,?,0,'one','one')",(D,sid))
+        line=service(group=("Стоматология",))
+        line["data"]["service_date"]=D
+        def facts(c,sid,start):
+            rows={"cash":[sample("cash_operations_v1")],"services":[line],
+                  "visits":[sample("completed_visits_v1")]}[sid]
+            return [(D,"partial_window" if sid=="visits" else v2.FULL,OBSERVED,
+                     None if sid=="visits" else OBSERVED,rows)]
+        with patch.object(v2,"finished_fact_days",side_effect=facts):
+            result=projection.project_automatic_paid_inputs(conn,FakeStore(),
+                {"activate_from":"2026-12-01","provider_links":{"11":"Dent"}},
+                {"dent":{"Dent":"Dent"},"structure":{},"lab":{}},set())
+        self.assertEqual(result["state"],"inputs_connected")
+        self.assertEqual(result["membership"],"unavailable")
+        self.assertEqual(result["months"][0]["positive_cash_patients"],1)
+        self.assertEqual(result["months"][0]["cash_and_service_candidates"],1)
+        self.assertEqual(result["months"][0]["full_days"]["completed_visits_v1"],0)
+        self.assertFalse(result["months"][0]["used_in_report"])
+        self.assertNotIn(PATIENT,json.dumps(result))
+
     def test_disabled_projection_leaves_original_payload(self):
         with patch.dict("os.environ",{"AZ_IDENT_V2_CONFIG":"","AZ_IDENT_V2_STORE":""}), patch.object(v2,"DEFAULT_CONFIG",self.root/"absent.json"):
             d=[{"date":D}];l=[{"date":D}]
