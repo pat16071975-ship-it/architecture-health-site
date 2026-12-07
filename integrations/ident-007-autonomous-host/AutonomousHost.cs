@@ -234,13 +234,14 @@ internal static class AutonomousHost
             {PrivateStore.AssertService();return Scm.Dispatch(Workload);}
             PrivateStore.AssertAdmin();PrivateStore.VerifyDirectoryLayout();
 #if !IDENT007_AUTONOMOUS_LAB
-            if((args.Length==1&&args[0]=="--crm-context-prepare")||
+            if((args.Length==1&&(args[0]=="--crm-context-prepare"||args[0]=="--crm-context-probe"))||
                (args.Length==3&&args[0]=="--crm-context-authorize-delivery"))
             {
                 var id=ReadIdentity();PrivateStore.VerifyLayout();
                 var cfg=Settings.Read(PrivateStore.Read(PrivateStore.ConfigPath,8192,false));
                 HistoryQueueBridge.RequireIdentity(id,cfg);
                 if(args[0]=="--crm-context-prepare")ContextCredentials.Prepare(cfg);
+                else if(args[0]=="--crm-context-probe")return ContextEvidence.Run(cfg);
                 else ContextHost.Authorize(cfg,args[1],args[2]);
                 return 0;
             }
