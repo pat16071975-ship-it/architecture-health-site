@@ -109,3 +109,13 @@ assert.equal(nazCalc('2026-12-04','2026-12-04','dentists',oldNaz).balance,80);
 const ambiguousNaz=[{date:'2026-12-04',complete:true,dentists:{[oldNaz]:220,[realNaz]:220},clinicDocs:{}}];
 assert.equal(calc({},nazPaid,ambiguousNaz)('2026-12-04','2026-12-04','dentists',oldNaz).services,null);
 console.log('AUTO_SERVICES_PRIORITY_NAZIROV=PASS; PAID_KEY=UNCHANGED; DUPLICATE_ALIAS=REJECTED');
+
+// A newer unrelated or incomplete day cannot erase an earlier comparable balance.
+const comparable=ctx.window.azDoctorBalance.comparableBounds;
+const laterRecord={'2026-02-18':{date:'2026-02-18'}};
+assert.deepEqual(plain(comparable(1,{},archived,transactions,laterRecord)),{start:'2026-01-01',end:'2026-02-17'});
+assert.equal(query(loaded(),'2026-01-01',comparable(1,{},archived,transactions,laterRecord).end).balance,183);
+assert.deepEqual(plain(comparable(1,{},archived,[transactions[0],transactions[1],{...transactions[2],complete:false}],laterRecord)),{start:'2026-01-01',end:'2026-02-16'});
+assert.deepEqual(plain(comparable(12,{},archived,transactions,laterRecord)),{start:'2026-12-01',end:'2026-02-18'});
+assert.deepEqual(plain(comparable(1,{},[],transactions,laterRecord)),{start:'2026-01-01',end:'2026-02-18'});
+console.log('LATEST_COMPARABLE_BALANCE=PASS; independent cutoff, earlier complete endpoint, missing sources and future month');

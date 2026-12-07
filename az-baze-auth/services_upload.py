@@ -10,7 +10,7 @@ import ident_service_compare
 import daily_upload_core as core
 import upload_reconcile
 import mis_source_archive
-from app import audit, db, iso_now, permission_required, require_csrf
+from app import audit, db, iso_now, is_owner, permission_required, require_csrf
 
 user_permissions = core.user_permissions
 
@@ -700,10 +700,8 @@ def _commit(
 def register_services_upload(app):
     @app.get("/api/uploads/ident-services-status")
     def ident_services_status():
-        # Existing report/upload rights only; no new roles and no SQL writes.
-        if not getattr(g, "user", None) or not (
-            {"section5", "reports"} & set(user_permissions(g.user))
-        ):
+        # Technical status is owner-only. Report/upload rights stay unchanged.
+        if not is_owner(getattr(g, "user", None)):
             abort(403)
         response = jsonify(ident_service_compare.service_health())
         response.headers["Cache-Control"] = "no-store"

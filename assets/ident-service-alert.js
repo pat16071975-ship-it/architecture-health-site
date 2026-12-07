@@ -34,7 +34,11 @@
         credentials: 'same-origin',
         cache: 'no-store'
       });
-      if (!response.ok) throw new Error('status');
+      // A failure or denial does not prove that the current viewer is the owner.
+      if (!response.ok) {
+        box.hidden = true;
+        return;
+      }
       const info = await response.json();
       if (info.state === 'ok') {
         box.hidden = true;
@@ -50,11 +54,8 @@
       box.style.background = updating ? '#fff8e8' : '#fff0ec';
       box.hidden = false;
     } catch (error) {
-      heading.textContent = 'СБОЙ ПРОВЕРКИ IDENT';
-      detail.textContent = 'Статус автоматической выгрузки IDENT недоступен. Ручная загрузка не требуется; необходима техническая проверка.';
-      box.style.borderColor = '#a34a41';
-      box.style.background = '#fff0ec';
-      box.hidden = false;
+      // Fail closed rather than show a technical alert to an unverified viewer.
+      box.hidden = true;
     }
   }
 

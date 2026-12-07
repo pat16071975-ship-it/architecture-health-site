@@ -219,11 +219,10 @@ with sync_playwright() as pw:
             page.wait_for_timeout(50)
             assert '+93' in row.locator('td').last.inner_text()
             assert '17.02.2026' in page.locator('#dateCompareHead .doctor-balance-heading').inner_text()
-        # A newly loaded date extends the cutoff; incomplete money for that
-        # date must not silently retain the earlier result.
+        # A newer unrelated record must not erase the comparable period.
         page.evaluate("SERVER_STORE['2026-02-18']={date:'2026-02-18'};document.querySelector('#doctorBalanceMonth').dispatchEvent(new Event('change'))")
-        assert '18.02.2026' in page.locator('#dateCompareHead .doctor-balance-heading').inner_text()
-        assert 'Нет полных данных' in row.locator('td').last.inner_text()
+        assert '17.02.2026' in page.locator('#dateCompareHead .doctor-balance-heading').inner_text()
+        assert '+93' in row.locator('td').last.inner_text()
         page.evaluate("delete SERVER_STORE['2026-02-18'];document.querySelector('#doctorBalanceMonth').dispatchEvent(new Event('change'))")
         assert '+93' in row.locator('td').last.inner_text()
         for amount, text, css in [(100,'+93','rgb(24, 115, 60)'),(0,'-7','rgb(180, 35, 24)'),(7,'0','rgb(53, 64, 57)')]:

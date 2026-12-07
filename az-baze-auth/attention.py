@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from flask import Response, g, jsonify, render_template
 
-from app import db, permission_required, user_permissions
+from app import db, is_owner, permission_required, user_permissions
 import upload_reconcile
 import completed_visit_totals
 
@@ -547,12 +547,12 @@ def inject_home_modal(html, user):
     permissions = user_permissions(user)
     # Reuse the already registered home page extension point.
     # Do not change server.py or the administrators-only scope guard.
-    if ("reports" in permissions or "section5" in permissions) and (
+    if is_owner(user) and (
             'id="az-ident-service-alert-script"' not in html):
         html = html.replace(
             "</body>",
             '<script id="az-ident-service-alert-script" '
-            'src="/assets/ident-service-alert.js?v=20261205-1"></script>\n</body>',
+            'src="/assets/ident-service-alert.js?v=20261207-owner-1"></script>\n</body>',
             1,
         )
     if "reports" not in permissions:
