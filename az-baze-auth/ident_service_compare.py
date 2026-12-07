@@ -7,6 +7,8 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, time, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
+import base64
+import io
 import json
 import re
 import sqlite3
@@ -14,7 +16,7 @@ import sqlite3
 import ident_az_v2 as v2
 
 ZONE = ZoneInfo("Asia/Novosibirsk")
-SLOTS = (3, 15)
+SLOTS = (time(3,0), time(15,0), time(21,30))
 GRACE_MINUTES = 45
 MAX_DETAILS = 100
 
@@ -33,6 +35,14 @@ def _amount(value):
     if not n.is_finite():
         raise ValueError("UNSUPPORTED_AMOUNT")
     return n
+
+
+def _optional_amount(value):
+    # Missing optional export detail is not evidence of a zero discount.
+    try:
+        return _amount(value)
+    except ValueError:
+        return None
 
 
 def _staff(value, approved):
@@ -54,6 +64,9 @@ def _records_manual(day, approved):
                 "staff": _staff(item.get("staff"), approved),
                 "staff_label": str(item.get("staff") or ""),
                 "group": _normal(item.get("group")),
+                "group_label": str(item.get("group") or ""),
+                "gross": _optional_amount(item.get("gross_amount")),
+                "discount": _optional_amount(item.get("discount_amount")),
                 "service": _normal(item.get("service")),
                 "service_label": str(item.get("service") or ""),
                 "qty": _amount(item.get("qty")),
@@ -81,6 +94,9 @@ def _records_ident(rows, names, approved):
             "staff": _staff(provider, approved),
             "staff_label": provider,
             "group": _normal(group),
+            "group_label": group,
+            "gross": _optional_amount(d.get("gross_amount")),
+            "discount": _optional_amount(d.get("discount_amount")),
             "service": _normal(d["service_name"]),
             "service_label": str(d["service_name"]),
             "qty": _amount(d["quantity"]),
@@ -163,6 +179,109 @@ def compare_rows(manual_rows, automatic_rows, day, snapshot_id):
     return "identical" if exact else "different", details
 
 
+def comparison_xlsx(filename, days):
+    """Export all available discrepancy groups, without changing matching.
+
+    Legacy invoice IDs and IDENT IDs need not identify the same bill. If
+    several identical signatures exist, their IDs are candidates, not a
+    fabricated one-to-one pairing. Group multiplicity and daily delta are
+    the exact controls. Neither patient keys nor raw payloads are exported.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
+    wb = Workbook()
+    summary = wb.active
+    summary.title = "Итоги по дням"
+    detail_headers = ("Дата", "Источник", "Группа расхождения", "Лишних счетов в группе",
+        "Кандидат — счёт", "Врач", "Направление / группа", "Услуга", "Количество",
+        "Сумма до скидки", "Скидка", "Ручные данные", "IDENT", "Тип позиции",
+        "Снимок IDENT", "Ручной файл")
+    detail_widths = (14,20,20,20,23,34,42,46,15,20,18,20,20,18,40,40)
+    def add(ws, values, header=False):
+        converted = []
+        for value in values:
+            if isinstance(value, Decimal):
+                # Excel retains about 15 significant decimal digits; use
+                # literal exact text beyond that limit rather than rounding.
+                if len(value.normalize().as_tuple().digits) <= 15:
+                    value = float(value)
+                else:
+                    value = format(value, "f")
+            if isinstance(value, str):
+                value = ILLEGAL_CHARACTERS_RE.sub("\ufffd", value)
+            converted.append(value)
+        ws.append(converted)
+        for cell, value in zip(ws[ws.max_row], converted):
+            if isinstance(value,str):
+                cell.data_type = "s"  # Never evaluate an exported formula.
+            elif isinstance(value,(int,float)):
+                cell.number_format = "#,##0.##########"
+            if header:
+                cell.font=Font(bold=True,color="FFFFFF")
+                cell.fill=PatternFill("solid",fgColor="44634F")
+                cell.alignment=Alignment(wrap_text=True,vertical="center")
+    def finish(ws, widths):
+        ws.freeze_panes="A2"
+        ws.auto_filter.ref=ws.dimensions
+        ws.row_dimensions[1].height=30
+        for i,width in enumerate(widths,1):
+            ws.column_dimensions[get_column_letter(i)].width=width
+    add(summary,("Дата","Ручной файл","Снимок IDENT","Ручных счетов","Счетов IDENT",
+        "Совпало счетов","Ручная сумма","IDENT сумма","Разница IDENT − ручная","Вид расхождения"),True)
+    kinds={"exact":"Совпадение","provider_only":"Врач","service_name_only":"Название услуги",
+           "amount_only":"Сумма","multiple_fields":"Несколько полей"}
+    index=1
+    detail=wb.create_sheet("Расхождения")
+    add(detail,detail_headers,True)
+    for result, manual, automatic in days:
+        add(summary,(result["date"],filename,result["snapshot_id"],result["manual_bills"],
+            result["ident_bills"],result["matched_bills"],Decimal(result["manual_amount"]),
+            Decimal(result["ident_amount"]),Decimal(result["delta"]),
+            kinds.get(result["classification"],"Неизвестно")))
+        m,mi=_bill_multiset(manual)
+        a,ai=_bill_multiset(automatic)
+        for label, rows, counts, ids in (
+                ("Ручная выгрузка",manual,m-a,mi),("IDENT",automatic,a-m,ai)):
+            by_bill=defaultdict(list)
+            for row in rows:
+                by_bill[row["bill"]].append(row)
+            for group_no,(signature,extra) in enumerate(sorted(counts.items(),key=lambda x:repr(x[0])),1):
+                group=result["date"]+"-"+("Р" if label=="Ручная выгрузка" else "И")+"-"+str(group_no)
+                for bill in sorted(ids[signature]):
+                    for row in by_bill[bill]:
+                        if detail.max_row>=1048576:
+                            finish(detail,detail_widths)
+                            index+=1
+                            detail=wb.create_sheet("Расхождения "+str(index))
+                            add(detail,detail_headers,True)
+                        add(detail,(result["date"],label,group,extra,bill,
+                            row["staff_label"],row["group_label"],row["service_label"],row["qty"],
+                            row["gross"],row["discount"],row["amount"] if label=="Ручная выгрузка" else None,
+                            row["amount"] if label=="IDENT" else None,
+                            "Товар" if row["layer"]=="retail_items" else "Услуга",
+                            result["snapshot_id"],filename))
+    finish(summary,(14,40,40,18,18,18,22,22,23,26))
+    finish(detail,detail_widths)
+    help_sheet=wb.create_sheet("Как читать")
+    for line in (
+        "Разница = сумма IDENT минус ручная сумма за тот же день.",
+        "Группы — точные признаки несовпавших счетов. Номер счёта указан как кандидат.",
+        "Если несколько счетов имеют одинаковые признаки, нельзя установить, какой из них лишний.",
+        "Число лишних счетов относится ко всей группе, его нельзя суммировать по строкам.",
+        "Противоположная сторона оставлена пустой, если нет доказанной пары счетов.",
+        "Пустая скидка или сумма до скидки означает отсутствие исходного поля, а не ноль.",
+        "Журнал содержит все доступные расхождения; исходные данные не изменяются.",
+    ):
+        add(help_sheet,(line,))
+    help_sheet.column_dimensions["A"].width=115
+    buf=io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def compare_prepared(prepared, conn=None, store=None):
     """Compare exact manual source contents, not persisted report_data.
 
@@ -174,6 +293,7 @@ def compare_prepared(prepared, conn=None, store=None):
               "log": {"format": "az-ident-service-comparison-v1",
                       "manual_filename": prepared.get("filename", ""),
                       "days": []}}
+    export_days=[]
     if not dates:
         return _unavailable(result, "В файле нет дат оказанных услуг.")
     try:
@@ -233,6 +353,7 @@ def compare_prepared(prepared, conn=None, store=None):
                 result["days"].append({"date": day, "status": state,
                                        "snapshot_id": h[0]})
                 result["log"]["days"].append(details)
+                export_days.append((details,manual_rows,auto_rows))
                 if state == "different":
                     result["status"] = "different"
     except ValueError as exc:
@@ -248,6 +369,16 @@ def compare_prepared(prepared, conn=None, store=None):
         return _unavailable(result, "Не удалось прочитать подтверждённые данные IDENT.")
     result["title"] = ("Данные совпадают" if result["status"] == "identical"
                        else "Обнаружены расхождения")
+    if result["status"]=="different":
+        try:
+            content=comparison_xlsx(prepared.get("filename",""),export_days)
+            result["download_xlsx"]={
+                "filename":"AZ-IDENT-расхождения-"+dates[0]+".xlsx",
+                "base64":base64.b64encode(content).decode("ascii"),
+            }
+        except (ValueError,TypeError,KeyError,ArithmeticError,OSError):
+            # A journal export must not alter or fail an already saved upload.
+            result["download_error"]="Не удалось сформировать Excel-журнал. Данные и сравнение сохранены."
     return result
 
 
@@ -275,17 +406,24 @@ def service_health(now=None, store=None):
         now = now.replace(tzinfo=ZONE)
     now = now.astimezone(ZONE)
     slot_day = now.date()
-    hour = SLOTS[1] if now.hour >= SLOTS[1] else SLOTS[0]
-    if now.hour < SLOTS[0]:
+    clock = time(now.hour,now.minute,now.second,now.microsecond)
+    reached = [t for t in SLOTS if t <= clock]
+    if reached:
+        slot_time = reached[-1]
+    else:
         slot_day -= timedelta(days=1)
-        hour = SLOTS[1]
-    slot = datetime.combine(slot_day, time(hour, 0), tzinfo=ZONE)
+        slot_time = SLOTS[-1]
+    slot = datetime.combine(slot_day, slot_time, tzinfo=ZONE)
     due = slot + timedelta(minutes=GRACE_MINUTES)
-    require_day = (slot_day if hour == 15 else slot_day - timedelta(days=1)).isoformat()
+    require_day = (slot_day - timedelta(days=1) if slot_time==SLOTS[0]
+                   else slot_day).isoformat()
     result = {"state": "attention", "label": "ТРЕБУЕТ ВНИМАНИЯ",
               "dataset": "service_lines_v1",
               "slot": slot.isoformat(), "expected_date": require_day,
-              "last_success": None, "reason": "Нет подтверждённой автоматической выгрузки услуг."}
+              "last_success": None, "last_confirmed_date": None, "last_attempt": None,
+              "incomplete_days": 0, "incomplete_from": None, "incomplete_to": None,
+              "reason": "Нет подтверждённой автоматической выгрузки услуг.",
+              "action": "Ручная загрузка не требуется. При нарушении передачи нужна техническая проверка службы."}
     try:
         store = store or v2.configured_store()
         if store is None:
@@ -297,38 +435,59 @@ def service_health(now=None, store=None):
             result["reason"] = "Поток услуг IDENT не зарегистрирован."
             return result
         with store.connect() as c:
+            # The latest history packet may be unrelated to the expected
+            # date. Evaluate the exact day head, not the global latest packet.
             row = c.execute(
-                "SELECT coverage,applied_at,observed_at,start,end,snapshot_id "
-                "FROM snapshots WHERE stream_id=? ORDER BY last_seq DESC LIMIT 1",
-                (sid,)
+                "SELECT s.coverage,s.applied_at,s.observed_at,s.start,s.end,"
+                "s.snapshot_id,s.accepted_at,h.invalidated "
+                "FROM day_heads h JOIN snapshots s ON s.stream_id=h.stream_id "
+                "AND s.snapshot_id=h.latest_snapshot_id WHERE h.stream_id=? AND h.day=?",
+                (sid, require_day)
             ).fetchone()
-            latest = c.execute(
-                "SELECT max(accepted_at) FROM batches WHERE stream_id=?", (sid,)
-            ).fetchone()
-            accepted = _utc_datetime(latest[0] if latest else None)
             good = c.execute(
-                "SELECT max(observed_at) FROM snapshots "
-                "WHERE stream_id=? AND coverage='full_window' AND applied_at IS NOT NULL",
-                (sid,)
+                "SELECT h.day,s.observed_at FROM day_heads h JOIN snapshots s "
+                "ON s.stream_id=h.stream_id AND s.snapshot_id=h.full_snapshot_id "
+                "WHERE h.stream_id=? AND h.invalidated=0 AND h.day<=? "
+                "AND s.coverage='full_window' AND s.applied_at IS NOT NULL "
+                "ORDER BY h.day DESC LIMIT 1", (sid, require_day)
             ).fetchone()
-            result["last_success"] = good[0] if good else None
-            if row is None:
-                result["reason"] = "От IDENT ещё не поступали данные об услугах."
-            elif row[0] != v2.FULL or row[1] is None:
-                result["reason"] = "Последняя выгрузка услуг IDENT неполная."
-            elif accepted and accepted >= slot and row[3] <= require_day < row[4]:
-                result["state"] = "ok"
-                result["label"] = "Данные IDENT получены"
-                result["reason"] = None
+            if good:
+                result["last_confirmed_date"], result["last_success"] = good
+            incomplete = c.execute(
+                "SELECT count(*),min(h.day),max(h.day) FROM day_heads h "
+                "JOIN snapshots s ON s.stream_id=h.stream_id AND s.snapshot_id=h.latest_snapshot_id "
+                "WHERE h.stream_id=? AND h.day<=? AND "
+                "(h.invalidated<>0 OR s.coverage<>'full_window' OR s.applied_at IS NULL)",
+                (sid, require_day)
+            ).fetchone()
+            result["incomplete_days"],result["incomplete_from"],result["incomplete_to"]=incomplete
+            result["last_attempt"]=row[2] if row else None
+            expected_ok=bool(row and row[0]==v2.FULL and row[1] is not None
+                and not row[7] and _utc_datetime(row[2]) and _utc_datetime(row[2])>=slot
+                and _utc_datetime(row[6]) and _utc_datetime(row[6])>=slot
+                and row[3]<=require_day<row[4])
+            if expected_ok:
+                if not result["incomplete_days"]:
+                    result.update(state="ok",label="Данные IDENT получены",reason=None,action=None)
+                else:
+                    result.update(state="updating",label="Восстановление истории IDENT",
+                        reason="Услуги за "+require_day+" получены. Неполные исторические дни: "+
+                        str(result["incomplete_days"])+" ("+result["incomplete_from"]+" — "+
+                        result["incomplete_to"]+").",
+                        action="Ручная загрузка не требуется. Служба повторяет получение неполных дней; подтверждённые снимки сохранены.")
                 return result
-            elif now < due:
-                result["state"] = "updating"
-                result["label"] = "Обновление данных IDENT"
-                result["reason"] = "Ожидается завершение выгрузки за " + require_day
+            if row and (row[0]!=v2.FULL or row[1] is None or row[7]):
+                result["reason"]="Выгрузка услуг за "+require_day+" неполная или требует обновления."
+                result["action"]="Ручная загрузка не требуется. Неполный пакет не заменяет подтверждённый снимок; служба повторяет получение."
+                if now<due:
+                    result.update(state="updating",label="Обновление данных IDENT")
+            elif now<due:
+                result.update(state="updating",label="Обновление данных IDENT",
+                              reason="Ожидается завершение выгрузки за "+require_day,
+                              action="Никаких действий не требуется.")
             else:
-                result["reason"] = ("Не получена полная выгрузка услуг IDENT "
-                                    "после " + slot.strftime("%d.%m %H:%M")
-                                    + " (Новосибирск) за " + require_day)
-    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+                result["reason"]=("Не получена полная выгрузка услуг IDENT после "+
+                    slot.strftime("%d.%m %H:%M")+" (Новосибирск) за "+require_day)
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, v2.Rejected):
         result["reason"] = "Невозможно получить состояние автоматической выгрузки IDENT."
     return result

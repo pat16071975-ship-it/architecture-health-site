@@ -345,6 +345,19 @@ def _management_doctor_provider_mappings(conn):
             elif direction == "ignore":
                 ignored.add(source)
 
+    # Owner-confirmed single provider (IDENT Staffs.ID_Persons 9138).
+    # Raw historical XLSX may spell the SAME doctor with the old full name.
+    # This is an input alias only; it creates no second staff record and keeps
+    # the canonical report/display name from the existing provider_registry.
+    canonical="Назыров Уктамжон Жумавоевич"
+    legacy="Назыров Уктам Алиевич"
+    if mappings["dent"].get("Назыров У. Ж.")==canonical:
+        if legacy not in mappings["dent"] and all(
+            legacy not in mappings[k] for k in ("structure","lab")
+        ):
+            mappings["dent"][legacy]=canonical
+            ignored.discard(legacy)
+
     return mappings, ignored
 
 
@@ -1148,7 +1161,7 @@ def _render_server_reports():
 
     old_store = """function loadStore(){try{return JSON.parse(localStorage.getItem(STORAGE_KEY)||'{}')}catch{return {}}}
 function saveStore(v){localStorage.setItem(STORAGE_KEY,JSON.stringify(v))}"""
-    new_store = """let SERVER_STORE={},REPORT_CSRF='',DOCTOR_PAID_SNAPSHOTS={},DOCTOR_PAID_PERIODS=[],DOCTOR_SERVICE_DAYS=[],LAB_PAID_PERIODS=[],LAB_SERVICE_DAYS=[],PAID_PATIENTS_MONTHLY={},PAID_PATIENTS_BY_DATE={},MANAGEMENT_STAFF_LAYOUT={version:1,directions:{}},CAN_EDIT_MANAGEMENT_STAFF_LAYOUT=false;
+    new_store = """let SERVER_STORE={},REPORT_CSRF='',DOCTOR_PAID_SNAPSHOTS={},DOCTOR_PAID_PERIODS=[],DOCTOR_SERVICE_DAYS=[],LAB_PAID_PERIODS=[],LAB_SERVICE_DAYS=[],PAID_PATIENTS_MONTHLY={},PAID_PATIENTS_BY_DATE={},MANAGEMENT_STAFF_LAYOUT={version:1,directions:{}},CAN_EDIT_MANAGEMENT_STAFF_LAYOUT=false,IDENT_INTEGRATION=null;
 function loadStore(){return SERVER_STORE}
 function saveStore(v){SERVER_STORE=v}
 async function reportApi(url,options={}){
@@ -1175,6 +1188,9 @@ async function loadServerStore(){
   MANAGEMENT_STAFF_LAYOUT=payload.managementStaffLayout||{version:1,directions:{}};
   CAN_EDIT_MANAGEMENT_STAFF_LAYOUT=!!payload.canEditManagementStaffLayout;
   REPORT_CSRF=payload.csrf||'';
+  IDENT_INTEGRATION=payload.identIntegration||null;
+  // Read-only projection. Never turn billed service amounts into paid fields.
+  window.azManagementIdentDaily?.configure(DOCTOR_SERVICE_DAYS,IDENT_INTEGRATION,LAB_SERVICE_DAYS);
   if(typeof syncProviderNames==='function'){
     syncProviderNames(SERVER_STORE);
     Object.values(DOCTOR_PAID_SNAPSHOTS).forEach(rows=>
@@ -1204,7 +1220,7 @@ async function loadServerStore(){
     html = re.sub(r'<script src="\./secure-import\.js[^"]*"></script>', "", html)
 
     init_pattern = re.compile(r"function init\(\)\{.*?\}\ninit\(\);", re.S)
-    new_init = """async function init(){renderStructure();const ys=$('#year');const cy=new Date().getFullYear();for(let y=2025;y<=cy+3;y++){const o=document.createElement('option');o.value=y;o.textContent=y;if(y===cy)o.selected=true;ys.appendChild(o)}const today=new Date();$('#reportDate').value=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');document.addEventListener('input',e=>{if(e.target.matches('[data-key]:not([readonly]),[data-doctor]'))refreshAutos()});$('#reportDate').addEventListener('change',loadDate);$('#mode').addEventListener('change',switchMode);$('#quarter').addEventListener('change',renderPeriod);$('#half').addEventListener('change',renderPeriod);$('#year').addEventListener('change',()=>$('#mode').value==='date'?null:renderPeriod());$('#saveBtn').addEventListener('click',saveDate);$('#deleteBtn').addEventListener('click',deleteDate);$('#backupBtn').addEventListener('click',exportBackup);$('#restoreInput').addEventListener('change',e=>e.target.files[0]&&importBackup(e.target.files[0]));$('#logoutBtn').addEventListener('click',()=>location.href='/reports/');try{await loadServerStore();const dates=Object.keys(SERVER_STORE).sort();if(dates.length)$('#reportDate').value=dates[dates.length-1];$('#reportDate').dispatchEvent(new Event('change'))}catch(error){console.error(error);$('#status').textContent='Не удалось загрузить серверные данные. Обновите страницу.'}}
+    new_init = """async function init(){renderStructure();const ys=$('#year');const cy=new Date().getFullYear();for(let y=2025;y<=cy+3;y++){const o=document.createElement('option');o.value=y;o.textContent=y;if(y===cy)o.selected=true;ys.appendChild(o)}const today=new Date();$('#reportDate').value=[today.getFullYear(),String(today.getMonth()+1).padStart(2,'0'),String(today.getDate()).padStart(2,'0')].join('-');document.addEventListener('input',e=>{if(e.target.matches('[data-key]:not([readonly]),[data-doctor]'))refreshAutos()});$('#reportDate').addEventListener('change',loadDate);$('#mode').addEventListener('change',switchMode);$('#quarter').addEventListener('change',renderPeriod);$('#half').addEventListener('change',renderPeriod);$('#year').addEventListener('change',()=>$('#mode').value==='date'?null:renderPeriod());$('#saveBtn').addEventListener('click',saveDate);$('#deleteBtn').addEventListener('click',deleteDate);$('#backupBtn').addEventListener('click',exportBackup);$('#restoreInput').addEventListener('change',e=>e.target.files[0]&&importBackup(e.target.files[0]));$('#logoutBtn').addEventListener('click',()=>location.href='/reports/');try{await loadServerStore();const latest=window.azManagementIdentDaily?.initialDate?.(SERVER_STORE)||window.azManagementIdentDaily?.latestDate(SERVER_STORE)||Object.keys(SERVER_STORE).sort().pop();if(latest)$('#reportDate').value=latest;$('#reportDate').dispatchEvent(new Event('change'))}catch(error){console.error(error);$('#status').textContent='Не удалось загрузить серверные данные. Обновите страницу.'}}
 init();"""
     html, count = init_pattern.subn(new_init, html, count=1)
     if count != 1:
@@ -1336,7 +1352,7 @@ def register_report_storage(app):
         mappings, ignored = _management_doctor_provider_mappings(db())
         doctor_days = doctor_service_totals.service_days(db(), mappings, ignored)
         doctor_days, lab_days, ident_status = ident_az_reports.project(
-            db(), doctor_days, lab_days, mappings, ignored
+            db(), doctor_days, lab_days, mappings, ignored, records=data
         )
         return jsonify(
             data=data,

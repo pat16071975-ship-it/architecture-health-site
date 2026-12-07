@@ -1,0 +1,637 @@
+{
+  "contract": "AZ-IDENT-AZBAZE-001 v1.0 §12 + v1.1 §4; AZ-REPORTS-RULES-ARCH v1.0 GEN-01..09 / M-DATE / M-MONEY",
+  "target": "Existing AZ BAZE management report, unchanged UI and schema",
+  "updated": "2026-12-05",
+  "status_of_code": "SOURCE_ONLY",
+  "integration_status": {
+    "v1_payments_daily": "accepted_shadow_only; KKM/legal receipt coverage not proven",
+    "active_az_v2": [
+      "service_lines_v1",
+      "providers_v1"
+    ],
+    "nonactive_az_v2": [
+      "cash_operations_v1",
+      "service_payment_allocations_v1",
+      "completed_visits_v1",
+      "departments_v1",
+      "cash_registers_v1"
+    ],
+    "not_extracted": [
+      "paid_services_period_v1",
+      "completed_visit_daily_v1",
+      "lab_work_v1",
+      "invoice_balances_v1",
+      "patient_sources_v1"
+    ]
+  },
+  "rules": [
+    "Never substitute invoice billed_amount for paid cash",
+    "Never turn partial/unavailable into zero",
+    "Do not sum snapshot versions or different aggregation levels",
+    "Archive manual originals and preserve staff and KKM authorization",
+    "Manual mismatch retains manual value for same scope until resolved",
+    "Existing payment and financial fields retain their current source until equatable automatic profile is proven"
+  ],
+  "fields": {
+    "date": {
+      "manual_source": "report_data.date",
+      "auto_source": "DATE_ONLY",
+      "state": "independent",
+      "limitation": "Индекс дня; дата пакета не доказывает суммы."
+    },
+    "plan": {
+      "manual_source": "report_data / existing AZ planning or 2025 baseline",
+      "auto_source": "NONE",
+      "state": "independent",
+      "limitation": "План и сопоставимые показатели предыдущего года не заменяются потоками IDENT."
+    },
+    "pp25": {
+      "manual_source": "report_data / existing AZ planning or 2025 baseline",
+      "auto_source": "NONE",
+      "state": "independent",
+      "limitation": "План и сопоставимые показатели предыдущего года не заменяются потоками IDENT."
+    },
+    "avg25": {
+      "manual_source": "report_data / existing AZ planning or 2025 baseline",
+      "auto_source": "NONE",
+      "state": "independent",
+      "limitation": "План и сопоставимые показатели предыдущего года не заменяются потоками IDENT."
+    },
+    "primary": {
+      "manual_source": "Завершённые приёмы / daily_uploads",
+      "auto_source": "completed_visits_v1 + completed_visit_daily_v1",
+      "state": "not_activated",
+      "limitation": "Доказанные состоявшиеся приёмы, статусы и распределение направлений; текущий поток не активирован."
+    },
+    "repeat": {
+      "manual_source": "Завершённые приёмы / daily_uploads",
+      "auto_source": "completed_visits_v1 + completed_visit_daily_v1",
+      "state": "not_activated",
+      "limitation": "Доказанные состоявшиеся приёмы, статусы и распределение направлений; текущий поток не активирован."
+    },
+    "dentPrimary": {
+      "manual_source": "Завершённые приёмы / daily_uploads",
+      "auto_source": "completed_visits_v1 + completed_visit_daily_v1",
+      "state": "not_activated",
+      "limitation": "Доказанные состоявшиеся приёмы, статусы и распределение направлений; текущий поток не активирован."
+    },
+    "dentRepeat": {
+      "manual_source": "Завершённые приёмы / daily_uploads",
+      "auto_source": "completed_visits_v1 + completed_visit_daily_v1",
+      "state": "not_activated",
+      "limitation": "Доказанные состоявшиеся приёмы, статусы и распределение направлений; текущий поток не активирован."
+    },
+    "clinicPrimary": {
+      "manual_source": "Завершённые приёмы / daily_uploads",
+      "auto_source": "completed_visits_v1 + completed_visit_daily_v1",
+      "state": "not_activated",
+      "limitation": "Доказанные состоявшиеся приёмы, статусы и распределение направлений; текущий поток не активирован."
+    },
+    "clinicRepeat": {
+      "manual_source": "Завершённые приёмы / daily_uploads",
+      "auto_source": "completed_visits_v1 + completed_visit_daily_v1",
+      "state": "not_activated",
+      "limitation": "Доказанные состоявшиеся приёмы, статусы и распределение направлений; текущий поток не активирован."
+    },
+    "labOrders": {
+      "manual_source": "AZ BAZE ручной заказный показатель ЗТЛ",
+      "auto_source": "lab_work_v1",
+      "state": "not_activated",
+      "limitation": "Уникальные счета IDENT не заменяют отдельный заказный учёт ЗТЛ без доказанной связи."
+    },
+    "leadsDent": {
+      "manual_source": "AZ BAZE marketing / CRM / Метрика",
+      "auto_source": "CRM linked attribution",
+      "state": "independent",
+      "limitation": "Лиды и кампании не выводятся из счетов, оплат или услуг IDENT."
+    },
+    "leadsDentLost": {
+      "manual_source": "AZ BAZE marketing / CRM / Метрика",
+      "auto_source": "CRM linked attribution",
+      "state": "independent",
+      "limitation": "Лиды и кампании не выводятся из счетов, оплат или услуг IDENT."
+    },
+    "leadsClinic": {
+      "manual_source": "AZ BAZE marketing / CRM / Метрика",
+      "auto_source": "CRM linked attribution",
+      "state": "independent",
+      "limitation": "Лиды и кампании не выводятся из счетов, оплат или услуг IDENT."
+    },
+    "leadsReserve": {
+      "manual_source": "AZ BAZE marketing / CRM / Метрика",
+      "auto_source": "CRM linked attribution",
+      "state": "independent",
+      "limitation": "Лиды и кампании не выводятся из счетов, оплат или услуг IDENT."
+    },
+    "marketingSources": {
+      "manual_source": "AZ BAZE marketing / CRM / Метрика",
+      "auto_source": "CRM linked attribution",
+      "state": "independent",
+      "limitation": "Лиды и кампании не выводятся из счетов, оплат или услуг IDENT."
+    },
+    "marketingSourcesAsOf": {
+      "manual_source": "AZ BAZE marketing / CRM / Метрика",
+      "auto_source": "CRM linked attribution",
+      "state": "independent",
+      "limitation": "Лиды и кампании не выводятся из счетов, оплат или услуг IDENT."
+    },
+    "billedMedicine": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 invoice_due + проверка ККМ/счёта",
+      "state": "not_activated",
+      "limitation": "Выставленный счёт не эквивалентен сумме всех позиций услуг; источник ещё не активирован."
+    },
+    "billedLab": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 invoice_due + проверка ККМ/счёта",
+      "state": "not_activated",
+      "limitation": "Выставленный счёт не эквивалентен сумме всех позиций услуг; источник ещё не активирован."
+    },
+    "billedDentists": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 invoice_due + проверка ККМ/счёта",
+      "state": "not_activated",
+      "limitation": "Выставленный счёт не эквивалентен сумме всех позиций услуг; источник ещё не активирован."
+    },
+    "billedClinicDocs": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 invoice_due + проверка ККМ/счёта",
+      "state": "not_activated",
+      "limitation": "Выставленный счёт не эквивалентен сумме всех позиций услуг; источник ещё не активирован."
+    },
+    "billedLabRevenue": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 invoice_due + проверка ККМ/счёта",
+      "state": "not_activated",
+      "limitation": "Выставленный счёт не эквивалентен сумме всех позиций услуг; источник ещё не активирован."
+    },
+    "billedTotal": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 invoice_due + проверка ККМ/счёта",
+      "state": "not_activated",
+      "limitation": "Выставленный счёт не эквивалентен сумме всех позиций услуг; источник ещё не активирован."
+    },
+    "cashOOO": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "cashIP": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "cashTotal": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "cashUnallocated": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "factMedicine": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "factLab": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "labRevenue": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "dentists": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "clinicDocs": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "dentistsLegal": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "clinicDocsLegal": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "labLegal": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "dentCashOOO": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "dentCashIP": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "clinicCashOOO": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "clinicCashIP": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "labCashOOO": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "labCashIP": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "_cash_source": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "_cash_rule": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1 + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Факт — только подтверждённые положительные поступления с доказанной ККМ; v1 PaymentsIn не заменяет кассовые поля."
+    },
+    "paidDataComplete": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidAsOf": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidDentists": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidClinicDocs": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidLabDocs": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidDentistry": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidStructure": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidLab": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidServicesTotal": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidClassifiedTotal": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidUnclassified": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "serviceDebtOpening": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "serviceBilled": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "serviceDebtClosing": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidVisitAttribution": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidVisitMatched": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidVisitUnmatched": {
+      "manual_source": "Выручка по направлениям (новый оплаты) / paid_services_periods",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1",
+      "state": "not_activated",
+      "limitation": "Точное признание оплаты услуг, долги/авансы, уникальные пациенты и периодические срезы пока не подтверждены активной выгрузкой."
+    },
+    "paidPatientEvidenceComplete": {
+      "manual_source": "новый оплаты + payer intervals + cash timeline",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1 + patient_key",
+      "state": "not_activated",
+      "limitation": "Одна запись платежа не равна уникальному плательщику; месячный distinct не суммируется из дневных distinct."
+    },
+    "paidPatients": {
+      "manual_source": "новый оплаты + payer intervals + cash timeline",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1 + patient_key",
+      "state": "not_activated",
+      "limitation": "Одна запись платежа не равна уникальному плательщику; месячный distinct не суммируется из дневных distinct."
+    },
+    "paidDentPatients": {
+      "manual_source": "новый оплаты + payer intervals + cash timeline",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1 + patient_key",
+      "state": "not_activated",
+      "limitation": "Одна запись платежа не равна уникальному плательщику; месячный distinct не суммируется из дневных distinct."
+    },
+    "paidClinicPatients": {
+      "manual_source": "новый оплаты + payer intervals + cash timeline",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1 + patient_key",
+      "state": "not_activated",
+      "limitation": "Одна запись платежа не равна уникальному плательщику; месячный distinct не суммируется из дневных distinct."
+    },
+    "paidDentPatientsByDoctor": {
+      "manual_source": "новый оплаты + payer intervals + cash timeline",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1 + patient_key",
+      "state": "not_activated",
+      "limitation": "Одна запись платежа не равна уникальному плательщику; месячный distinct не суммируется из дневных distinct."
+    },
+    "paidClinicPatientsByDoctor": {
+      "manual_source": "новый оплаты + payer intervals + cash timeline",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1 + patient_key",
+      "state": "not_activated",
+      "limitation": "Одна запись платежа не равна уникальному плательщику; месячный distinct не суммируется из дневных distinct."
+    },
+    "paidPatientPeriodFrom": {
+      "manual_source": "новый оплаты + payer intervals + cash timeline",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1 + patient_key",
+      "state": "not_activated",
+      "limitation": "Одна запись платежа не равна уникальному плательщику; месячный distinct не суммируется из дневных distinct."
+    },
+    "paidPatientPeriodTo": {
+      "manual_source": "новый оплаты + payer intervals + cash timeline",
+      "auto_source": "paid_services_period_v1 + service_payment_allocations_v1 + patient_key",
+      "state": "not_activated",
+      "limitation": "Одна запись платежа не равна уникальному плательщику; месячный distinct не суммируется из дневных distinct."
+    },
+    "payerEvidenceVersion": {
+      "manual_source": "Счета и оплаты / локальные token evidence",
+      "auto_source": "cash_operations_v1 + patient_key + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Не передавать имя, токен или иной идентификатор в маркетинговый/финансовый показатель без защищённой доказанной связи."
+    },
+    "payerEvidenceKind": {
+      "manual_source": "Счета и оплаты / локальные token evidence",
+      "auto_source": "cash_operations_v1 + patient_key + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Не передавать имя, токен или иной идентификатор в маркетинговый/финансовый показатель без защищённой доказанной связи."
+    },
+    "payerTokens": {
+      "manual_source": "Счета и оплаты / локальные token evidence",
+      "auto_source": "cash_operations_v1 + patient_key + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Не передавать имя, токен или иной идентификатор в маркетинговый/финансовый показатель без защищённой доказанной связи."
+    },
+    "cashPatientTokens": {
+      "manual_source": "Счета и оплаты / локальные token evidence",
+      "auto_source": "cash_operations_v1 + patient_key + LEGAL_BY_KKM",
+      "state": "not_activated",
+      "limitation": "Не передавать имя, токен или иной идентификатор в маркетинговый/финансовый показатель без защищённой доказанной связи."
+    },
+    "doctorServiceDays.dentists": {
+      "manual_source": "Выручка по направлениям / daily_uploads (manual control)",
+      "auto_source": "service_lines_v1 + providers_v1 + full_window",
+      "state": "auto_read_view",
+      "limitation": "Только подтверждённый полный пакет и однозначный исполнитель; контроль расхождения с тем же ручным днём. День без ручного файла допускает auto, не ноль отсутствующего источника."
+    },
+    "doctorServiceDays.clinicDocs": {
+      "manual_source": "Выручка по направлениям / daily_uploads (manual control)",
+      "auto_source": "service_lines_v1 + providers_v1 + full_window",
+      "state": "auto_read_view",
+      "limitation": "Только подтверждённый полный пакет и однозначный исполнитель; контроль расхождения с тем же ручным днём. День без ручного файла допускает auto, не ноль отсутствующего источника."
+    },
+    "laboratoryServiceDays.services": {
+      "manual_source": "Выручка по направлениям / daily_uploads (manual control)",
+      "auto_source": "service_lines_v1 + providers_v1 + full_window",
+      "state": "auto_read_view",
+      "limitation": "Только подтверждённый полный пакет и однозначный исполнитель; контроль расхождения с тем же ручным днём. День без ручного файла допускает auto, не ноль отсутствующего источника."
+    },
+    "laboratoryServiceDays.orders": {
+      "manual_source": "Выручка по направлениям / daily_uploads (manual control)",
+      "auto_source": "service_lines_v1 + providers_v1 + full_window",
+      "state": "auto_read_view",
+      "limitation": "Только подтверждённый полный пакет и однозначный исполнитель; контроль расхождения с тем же ручным днём. День без ручного файла допускает auto, не ноль отсутствующего источника."
+    },
+    "doctorPaidSnapshots": {
+      "manual_source": "новый оплаты / service_payment_periods/snapshots",
+      "auto_source": "paid_services_period_v1 + allocations + provider/patient evidence",
+      "state": "not_activated",
+      "limitation": "API-срезы оплат не заменяются начислениями; действующая ручная история сохраняется."
+    },
+    "doctorPaidPeriods": {
+      "manual_source": "новый оплаты / service_payment_periods/snapshots",
+      "auto_source": "paid_services_period_v1 + allocations + provider/patient evidence",
+      "state": "not_activated",
+      "limitation": "API-срезы оплат не заменяются начислениями; действующая ручная история сохраняется."
+    },
+    "laboratoryPaidPeriods": {
+      "manual_source": "новый оплаты / service_payment_periods/snapshots",
+      "auto_source": "paid_services_period_v1 + allocations + provider/patient evidence",
+      "state": "not_activated",
+      "limitation": "API-срезы оплат не заменяются начислениями; действующая ручная история сохраняется."
+    },
+    "paidPatientsMonthly": {
+      "manual_source": "новый оплаты / service_payment_periods/snapshots",
+      "auto_source": "paid_services_period_v1 + allocations + provider/patient evidence",
+      "state": "not_activated",
+      "limitation": "API-срезы оплат не заменяются начислениями; действующая ручная история сохраняется."
+    },
+    "paidPatientsByDate": {
+      "manual_source": "новый оплаты / service_payment_periods/snapshots",
+      "auto_source": "paid_services_period_v1 + allocations + provider/patient evidence",
+      "state": "not_activated",
+      "limitation": "API-срезы оплат не заменяются начислениями; действующая ручная история сохраняется."
+    },
+    "cashReceiptsDaily": {
+      "manual_source": "Счета и оплаты / cash_receipts_daily",
+      "auto_source": "cash_operations_v1 + cash_registers_v1",
+      "state": "not_activated",
+      "limitation": "Дневной кассовый источник не заменён v1 PaymentsIn, так как нет полной юридической разбивки."
+    },
+    "completedVisitDaily": {
+      "manual_source": "Завершённые приёмы / daily_uploads",
+      "auto_source": "completed_visits_v1 + completed_visit_daily_v1",
+      "state": "not_activated",
+      "limitation": "Факт визита и направления должны быть подтверждены; текущая автоматическая выгрузка услуг не является визитом."
+    },
+    "due": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "factTotal": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "execution": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "ppDay": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "dentRev": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "clinicRev": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "dentPPDay": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "clinicPPDay": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "paidPatientsCalc": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "avgCheck": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "dentAvg": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "clinicAvg": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "labAvg": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "convDent": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "convClinic": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "totalLeads": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    },
+    "totalConv": {
+      "manual_source": "existing reports/index.html derive / reports/period-view.js",
+      "auto_source": "existing verified source fields + approved formulas",
+      "state": "derived",
+      "limitation": "Формула остаётся существующей; без исходного числителя или знаменателя результат неизвестен, не 0 и не подстановка из другого набора."
+    }
+  }
+}
