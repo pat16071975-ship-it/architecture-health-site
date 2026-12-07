@@ -904,6 +904,7 @@ def _apply_automatic_paid_periods(data, payer_by_date, periods, mappings, ignore
     period into daily guesses, or change any cash numerator. No stored record
     is created for a date which exists only in the automatic paid read view.
     """
+    applied = []
     for source in periods:
         first, end = source["from"], source["to"]
         if first != end[:7] + "-01":
@@ -917,6 +918,8 @@ def _apply_automatic_paid_periods(data, payer_by_date, periods, mappings, ignore
         payer_by_date[end] = {"from": first, "to": end, "asOf": end, **counts}
         if end in data:
             _overlay_paid_patient_counts(data[end], end, counts)
+        applied.append(end)
+    return applied
 
 
 def _management_paid_patients_monthly(conn, intervals=None, payer_by_date=None):
@@ -1549,7 +1552,14 @@ def register_report_storage(app):
             db(), doctor_days, lab_days, mappings, ignored, records=data,
             paid_periods=automatic_paid_periods
         )
-        _apply_automatic_paid_periods(data, payer_by_date, automatic_paid_periods, mappings, ignored)
+        applied_paid_periods = _apply_automatic_paid_periods(
+            data, payer_by_date, automatic_paid_periods, mappings, ignored)
+        if applied_paid_periods and isinstance(ident_status, dict):
+            payer_status = ident_status.get("paid_patient_inputs")
+            if isinstance(payer_status, dict):
+                payer_status["membership"] = "confirmed_exact_periods"
+                if payer_status.get("reason") == "PAID_PATIENT_PROVIDER_SUMMARY_UNAVAILABLE":
+                    payer_status.pop("reason")
         payer_by_date = dict(sorted(payer_by_date.items()))
         paid_cash = _historical_paid_cash_by_date(db(), payer_by_date, ident_status, payer_intervals)
         owner = is_owner(getattr(g, "user", None))

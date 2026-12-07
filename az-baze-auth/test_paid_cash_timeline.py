@@ -52,7 +52,8 @@ class CashPaidTimelineTests(unittest.TestCase):
                              "paid_patients":{"Dent A.":[a],"Clinic B.":[a,b]}}}]
         def projection(conn, doctors, lab, mappings, ignored, records=None, paid_periods=None):
             paid_periods.extend(sources)
-            return doctors,lab,None
+            return doctors,lab,{"paid_patient_inputs":{"state":"inputs_connected",
+                "membership":"unavailable","reason":"PAID_PATIENT_PROVIDER_SUMMARY_UNAVAILABLE"}}
         before="\n".join(self.f.conn.iterdump())
         self.f.conn.execute("PRAGMA query_only=ON")
         with patch.object(report_storage.ident_az_reports,"project",side_effect=projection):

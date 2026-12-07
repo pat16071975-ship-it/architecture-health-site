@@ -220,7 +220,7 @@ class HistoricalPaidReportingTests(unittest.TestCase):
             "billed_core_days":[{"date":"2026-12-06","billedTotal":200}],
             "completed_visit_days":[{"date":"2026-12-06","primary":1,"repeat":2}],
         }
-        def project(conn, doctors, lab, mappings, ignored, records=None):
+        def project(conn, doctors, lab, mappings, ignored, records=None, paid_periods=None):
             return doctors, lab, technical
         with patch.object(app_core,"OWNER_EMAIL","owner@example.invalid"), \
              patch.object(report_storage.ident_az_reports,"project",side_effect=project):
