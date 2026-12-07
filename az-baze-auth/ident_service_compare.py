@@ -7,6 +7,8 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, time, timezone
 from decimal import Decimal, InvalidOperation
 from zoneinfo import ZoneInfo
+import base64
+import io
 import json
 import re
 import sqlite3
@@ -35,6 +37,14 @@ def _amount(value):
     return n
 
 
+def _optional_amount(value):
+    # Missing optional export detail is not evidence of a zero discount.
+    try:
+        return _amount(value)
+    except ValueError:
+        return None
+
+
 def _staff(value, approved):
     name = str(value or "").strip()
     matches = approved.get(name)
@@ -54,6 +64,9 @@ def _records_manual(day, approved):
                 "staff": _staff(item.get("staff"), approved),
                 "staff_label": str(item.get("staff") or ""),
                 "group": _normal(item.get("group")),
+                "group_label": str(item.get("group") or ""),
+                "gross": _optional_amount(item.get("gross_amount")),
+                "discount": _optional_amount(item.get("discount_amount")),
                 "service": _normal(item.get("service")),
                 "service_label": str(item.get("service") or ""),
                 "qty": _amount(item.get("qty")),
@@ -81,6 +94,9 @@ def _records_ident(rows, names, approved):
             "staff": _staff(provider, approved),
             "staff_label": provider,
             "group": _normal(group),
+            "group_label": group,
+            "gross": _optional_amount(d.get("gross_amount")),
+            "discount": _optional_amount(d.get("discount_amount")),
             "service": _normal(d["service_name"]),
             "service_label": str(d["service_name"]),
             "qty": _amount(d["quantity"]),
@@ -163,6 +179,109 @@ def compare_rows(manual_rows, automatic_rows, day, snapshot_id):
     return "identical" if exact else "different", details
 
 
+def comparison_xlsx(filename, days):
+    """Export all available discrepancy groups, without changing matching.
+
+    Legacy invoice IDs and IDENT IDs need not identify the same bill. If
+    several identical signatures exist, their IDs are candidates, not a
+    fabricated one-to-one pairing. Group multiplicity and daily delta are
+    the exact controls. Neither patient keys nor raw payloads are exported.
+    """
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
+    wb = Workbook()
+    summary = wb.active
+    summary.title = "Итоги по дням"
+    detail_headers = ("Дата", "Источник", "Группа расхождения", "Лишних счетов в группе",
+        "Кандидат — счёт", "Врач", "Направление / группа", "Услуга", "Количество",
+        "Сумма до скидки", "Скидка", "Ручные данные", "IDENT", "Тип позиции",
+        "Снимок IDENT", "Ручной файл")
+    detail_widths = (14,20,20,20,23,34,42,46,15,20,18,20,20,18,40,40)
+    def add(ws, values, header=False):
+        converted = []
+        for value in values:
+            if isinstance(value, Decimal):
+                # Excel retains about 15 significant decimal digits; use
+                # literal exact text beyond that limit rather than rounding.
+                if len(value.normalize().as_tuple().digits) <= 15:
+                    value = float(value)
+                else:
+                    value = format(value, "f")
+            if isinstance(value, str):
+                value = ILLEGAL_CHARACTERS_RE.sub("\ufffd", value)
+            converted.append(value)
+        ws.append(converted)
+        for cell, value in zip(ws[ws.max_row], converted):
+            if isinstance(value,str):
+                cell.data_type = "s"  # Never evaluate an exported formula.
+            elif isinstance(value,(int,float)):
+                cell.number_format = "#,##0.##########"
+            if header:
+                cell.font=Font(bold=True,color="FFFFFF")
+                cell.fill=PatternFill("solid",fgColor="44634F")
+                cell.alignment=Alignment(wrap_text=True,vertical="center")
+    def finish(ws, widths):
+        ws.freeze_panes="A2"
+        ws.auto_filter.ref=ws.dimensions
+        ws.row_dimensions[1].height=30
+        for i,width in enumerate(widths,1):
+            ws.column_dimensions[get_column_letter(i)].width=width
+    add(summary,("Дата","Ручной файл","Снимок IDENT","Ручных счетов","Счетов IDENT",
+        "Совпало счетов","Ручная сумма","IDENT сумма","Разница IDENT − ручная","Вид расхождения"),True)
+    kinds={"exact":"Совпадение","provider_only":"Врач","service_name_only":"Название услуги",
+           "amount_only":"Сумма","multiple_fields":"Несколько полей"}
+    index=1
+    detail=wb.create_sheet("Расхождения")
+    add(detail,detail_headers,True)
+    for result, manual, automatic in days:
+        add(summary,(result["date"],filename,result["snapshot_id"],result["manual_bills"],
+            result["ident_bills"],result["matched_bills"],Decimal(result["manual_amount"]),
+            Decimal(result["ident_amount"]),Decimal(result["delta"]),
+            kinds.get(result["classification"],"Неизвестно")))
+        m,mi=_bill_multiset(manual)
+        a,ai=_bill_multiset(automatic)
+        for label, rows, counts, ids in (
+                ("Ручная выгрузка",manual,m-a,mi),("IDENT",automatic,a-m,ai)):
+            by_bill=defaultdict(list)
+            for row in rows:
+                by_bill[row["bill"]].append(row)
+            for group_no,(signature,extra) in enumerate(sorted(counts.items(),key=lambda x:repr(x[0])),1):
+                group=result["date"]+"-"+("Р" if label=="Ручная выгрузка" else "И")+"-"+str(group_no)
+                for bill in sorted(ids[signature]):
+                    for row in by_bill[bill]:
+                        if detail.max_row>=1048576:
+                            finish(detail,detail_widths)
+                            index+=1
+                            detail=wb.create_sheet("Расхождения "+str(index))
+                            add(detail,detail_headers,True)
+                        add(detail,(result["date"],label,group,extra,bill,
+                            row["staff_label"],row["group_label"],row["service_label"],row["qty"],
+                            row["gross"],row["discount"],row["amount"] if label=="Ручная выгрузка" else None,
+                            row["amount"] if label=="IDENT" else None,
+                            "Товар" if row["layer"]=="retail_items" else "Услуга",
+                            result["snapshot_id"],filename))
+    finish(summary,(14,40,40,18,18,18,22,22,23,26))
+    finish(detail,detail_widths)
+    help_sheet=wb.create_sheet("Как читать")
+    for line in (
+        "Разница = сумма IDENT минус ручная сумма за тот же день.",
+        "Группы — точные признаки несовпавших счетов. Номер счёта указан как кандидат.",
+        "Если несколько счетов имеют одинаковые признаки, нельзя установить, какой из них лишний.",
+        "Число лишних счетов относится ко всей группе, его нельзя суммировать по строкам.",
+        "Противоположная сторона оставлена пустой, если нет доказанной пары счетов.",
+        "Пустая скидка или сумма до скидки означает отсутствие исходного поля, а не ноль.",
+        "Журнал содержит все доступные расхождения; исходные данные не изменяются.",
+    ):
+        add(help_sheet,(line,))
+    help_sheet.column_dimensions["A"].width=115
+    buf=io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
 def compare_prepared(prepared, conn=None, store=None):
     """Compare exact manual source contents, not persisted report_data.
 
@@ -174,6 +293,7 @@ def compare_prepared(prepared, conn=None, store=None):
               "log": {"format": "az-ident-service-comparison-v1",
                       "manual_filename": prepared.get("filename", ""),
                       "days": []}}
+    export_days=[]
     if not dates:
         return _unavailable(result, "В файле нет дат оказанных услуг.")
     try:
@@ -233,6 +353,7 @@ def compare_prepared(prepared, conn=None, store=None):
                 result["days"].append({"date": day, "status": state,
                                        "snapshot_id": h[0]})
                 result["log"]["days"].append(details)
+                export_days.append((details,manual_rows,auto_rows))
                 if state == "different":
                     result["status"] = "different"
     except ValueError as exc:
@@ -248,6 +369,16 @@ def compare_prepared(prepared, conn=None, store=None):
         return _unavailable(result, "Не удалось прочитать подтверждённые данные IDENT.")
     result["title"] = ("Данные совпадают" if result["status"] == "identical"
                        else "Обнаружены расхождения")
+    if result["status"]=="different":
+        try:
+            content=comparison_xlsx(prepared.get("filename",""),export_days)
+            result["download_xlsx"]={
+                "filename":"AZ-IDENT-расхождения-"+dates[0]+".xlsx",
+                "base64":base64.b64encode(content).decode("ascii"),
+            }
+        except (ValueError,TypeError,KeyError,ArithmeticError,OSError):
+            # A journal export must not alter or fail an already saved upload.
+            result["download_error"]="Не удалось сформировать Excel-журнал. Данные и сравнение сохранены."
     return result
 
 

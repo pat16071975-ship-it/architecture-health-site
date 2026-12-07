@@ -443,21 +443,24 @@
         const differences=(comparison.log?.days||[]).filter(day=>day.classification!=='exact');
         message.textContent=details.message+'\nРазличаются данные в '+differences.length+
           ' дн. Подробный журнал содержит суммы, позиции услуг, врачей и источник каждого сравнения.';
-        if(download){download.hidden=false;
-        download.onclick=()=>{
-          // Do not export patient identities, tokens, provider registry or raw DB records.
-          const journal=comparison.log||{};
-          const blob=new Blob([JSON.stringify(journal,null,2)],{type:'application/json;charset=utf-8'});
-          const url=URL.createObjectURL(blob);
-          const link=document.createElement('a');
-          const first=(comparison.dates||[])[0]||'date';
-          link.href=url;
-          link.download='AZ-IDENT-services-comparison-'+first+'.json';
-          document.body.appendChild(link);
-          link.click();
-          link.remove();
-          window.setTimeout(()=>URL.revokeObjectURL(url),1500);
-        };}
+        const journal=comparison.download_xlsx;
+        if(download&&journal?.base64){
+          download.hidden=false;
+          download.onclick=()=>{
+            const bytes=Uint8Array.from(atob(journal.base64),c=>c.charCodeAt(0));
+            const blob=new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+            const url=URL.createObjectURL(blob);
+            const link=document.createElement('a');
+            link.href=url;
+            link.download=journal.filename||'AZ-IDENT-расхождения.xlsx';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            window.setTimeout(()=>URL.revokeObjectURL(url),1500);
+          };
+        }else if(comparison.download_error){
+          message.textContent+='\n'+comparison.download_error;
+        }
       }else{
         message.textContent=details.message+'\n'+
           (comparison.reason||'Не удалось сопоставить источники за одинаковый период.');
