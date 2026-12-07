@@ -506,7 +506,7 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(ok["log"]["days"][0]["matched_bills"],1)
             self.assertNotIn("patient_key",json.dumps(ok))
             original="\n".join(legacy.iterdump())
-            normal["items"][0]["amount"]=130
+            normal["items"][0].update(amount=130,gross_amount=150,discount_amount=20)
             different=ident_compare.compare_prepared(prepared,legacy,self.store)
             self.assertEqual(different["status"],"different")
             self.assertEqual(different["log"]["days"][0]["classification"],"amount_only")
@@ -514,6 +514,24 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(different["log"]["days"][0]["manual_amount"],"130")
             self.assertEqual(different["log"]["days"][0]["ident_amount"],"90.0000000000")
             self.assertNotIn("patient_key",json.dumps(different))
+            import base64, io
+            from openpyxl import load_workbook
+            export=different["download_xlsx"]
+            self.assertTrue(export["filename"].endswith(".xlsx"))
+            wb=load_workbook(io.BytesIO(base64.b64decode(export["base64"])),data_only=False)
+            self.assertEqual(wb.sheetnames,["Итоги по дням","Расхождения","Как читать"])
+            self.assertEqual(wb["Итоги по дням"]["I2"].value,-40)
+            self.assertEqual(wb["Расхождения"].freeze_panes,"A2")
+            self.assertIsNotNone(wb["Расхождения"].auto_filter.ref)
+            exported=list(wb["Расхождения"].values)
+            manual_row=next(r for r in exported if r[1]=="Ручная выгрузка")
+            auto_row=next(r for r in exported if r[1]=="IDENT")
+            self.assertEqual((manual_row[8],manual_row[9],manual_row[10],manual_row[11]),(1,150,20,130))
+            self.assertEqual((auto_row[9],auto_row[10],auto_row[12]),(100,10,90))
+            self.assertIsNone(manual_row[12])
+            self.assertIsNone(auto_row[11])
+            self.assertNotIn("patient_key",repr(exported))
+            wb.close()
             no_data={"filename":"manual.xlsx","dates":["2026-12-01"],
                      "days":{"2026-12-01":{"normalized":normal}}}
             missing=ident_compare.compare_prepared(no_data,legacy,self.store)
@@ -653,6 +671,27 @@ class ReceiverTests(unittest.TestCase):
         open_day=self.parts("cash_operations_v1",[[]],seq=3,coverage=v2.FULL,start="2026-12-04",end="2026-12-05")[0]
         open_day["query_sha256"]=v2.CASH_QUERY_R2
         self.rejected(open_day,"CASH_CLOSED_WINDOW")
+
+    def test_excel_journal_preserves_untruncated_candidates_and_literal_text(self):
+        import io
+        from decimal import Decimal
+        from openpyxl import load_workbook
+        manual=[{"bill":"legacy:"+str(i),"staff":"dent:synthetic","staff_label":"Врач",
+                 "group":"группа","group_label":"Группа","service":"=1+1",
+                 "service_label":"=1+1","qty":Decimal(1),"amount":Decimal(i+1),
+                 "gross":None,"discount":None,"layer":"items"} for i in range(110)]
+        state,detail=ident_compare.compare_rows(manual,[],D,"synthetic")
+        self.assertEqual(state,"different")
+        self.assertTrue(detail["truncated"])
+        wb=load_workbook(io.BytesIO(ident_compare.comparison_xlsx(
+            "=HYPERLINK(1)",[(detail,manual,[])])),data_only=False)
+        sheet=wb["Расхождения"]
+        self.assertEqual(sheet.max_row,111)
+        self.assertEqual(sheet["H2"].data_type,"s")
+        self.assertEqual(sheet["H2"].value,"=1+1")
+        self.assertEqual(sheet["P2"].data_type,"s")
+        self.assertIsNone(sheet["K2"].value)
+        wb.close()
 
     def test_visit_fact_control_preserves_unknown_classification(self):
         visits=[]

@@ -170,6 +170,21 @@
     for(const [date,row] of comparisons)if(row?.status==='different'||row?.reason)dates.push(date);
     return dates.sort().pop()||null;
   }
+  function initialDate(store,now=new Date()){
+    const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Novosibirsk',
+      year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'}).formatToParts(now);
+    const get=k=>parts.find(p=>p.type===k)?.value||'';
+    const today=get('year')+'-'+get('month')+'-'+get('day');
+    if(!validDate(today))return latestDate(store);
+    const previous=new Date(today+'T12:00:00Z');
+    previous.setUTCDate(previous.getUTCDate()-1);
+    const cutoff=Number(get('hour'))<15?previous.toISOString().slice(0,10):today;
+    const dates=Object.keys(store||{}).filter(validDate);
+    for(const d of verified.keys())if(day(d))dates.push(d);
+    for(const d of visitDays.keys())dates.push(d);
+    for(const d of cashDays.keys())dates.push(d);
+    return dates.filter(d=>d<=cutoff).sort().pop()||cutoff;
+  }
   function clinicToday(){
     const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Novosibirsk',
       year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
@@ -216,7 +231,7 @@
       (cash(date)?' IDENT: кассовый Факт и ООО/ИП по '+asOf+
       ' (с начала месяца). Счета и зачтённые оплаты отдельно.':'');
   }
-  const api={configure,day,visit,latestVisit,visitMetric,periodVisits,cash,latestCash,cashMetric,periodCash,latestDate,displayName,stableName,dateStatus};
+  const api={configure,day,visit,latestVisit,visitMetric,periodVisits,cash,latestCash,cashMetric,periodCash,latestDate,initialDate,displayName,stableName,dateStatus};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   if(typeof window!=='undefined')window.azManagementIdentDaily=api;
 })();
