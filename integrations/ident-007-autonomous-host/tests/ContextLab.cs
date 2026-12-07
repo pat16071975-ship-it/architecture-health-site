@@ -34,6 +34,7 @@ internal static class ContextLab
     }
     internal static async Task Run(string path)
     {
+        Check(ContextEvidence.Sections().Count==11,"EXACT_PROBE_SECTIONS");
         var c=ContextCatalog.Current;Check(c.Queries.Count==26&&c.Profiles.Values.Sum(p=>p.Kinds.Length)==21,"MANIFEST");
         var now=Guard.Utc("2026-12-07T04:00:00Z");
         var zone=Guard.Zone("Asia/Novosibirsk");
