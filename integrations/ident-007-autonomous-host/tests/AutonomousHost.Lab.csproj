@@ -30,6 +30,8 @@
     <Compile Include="../AzV2Receiver.cs" Link="AzV2Receiver.cs" />
     <Compile Include="../az/AzReportQueries.cs" Link="AzReportQueries.cs" />
     <Compile Include="../az/AzReportRows.cs" Link="AzReportRows.cs" />
+    <Compile Include="../az/AzPaidPeriod.cs" Link="AzPaidPeriod.cs" />
+    <EmbeddedResource Include="../az/sql/paid_services_period_v1.sql" LogicalName="ident.az.paid_services_period_v1.sql" />
     <Compile Include="../az/AzReportWire.cs" Link="AzReportWire.cs" />
     <Compile Include="../az/AzReportSql.cs" Link="AzReportSql.cs" />
     <Compile Include="../az/AzReportHost.cs" Link="AzReportHost.cs" />

@@ -5,7 +5,7 @@ internal static class AzReportQueries
     internal static bool Dictionary(string dataset)=>dataset is "providers_v1" or "departments_v1" or "cash_registers_v1";
     internal static string Read(string dataset)
     {
-        Guard.Require(Datasets.Contains(dataset,StringComparer.Ordinal),"AZ_DATASET");
+        Guard.Require(Datasets.Contains(dataset,StringComparer.Ordinal)||dataset==AzPaidPeriod.Dataset,"AZ_DATASET");
         using var s=typeof(AzReportQueries).Assembly.GetManifestResourceStream("ident.az."+dataset+".sql")
             ??throw new Blocked("AZ_SQL_RESOURCE");
         using var reader=new StreamReader(s,new UTF8Encoding(false,true));

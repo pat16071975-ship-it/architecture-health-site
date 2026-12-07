@@ -14,8 +14,9 @@ internal static class AzReportWire
         ["cash_operations_v1"]="operation_date occurred_at operation_kind source_kind amount due_amount payment_method kkm_id kkm_number legal_entity_id patient_key invoice_id provider_id department_id original_operation_id status",
         ["service_lines_v1"]="invoice_id report_date service_date patient_key visit_id provider_id department_id service_id service_name group_path quantity unit gross_amount discount_amount billed_amount line_kind status service_item_id group_id group_placement_id",
         ["service_payment_allocations_v1"]="payment_id invoice_id service_line_id patient_key provider_id group_id group_path payment_date recognition_date service_date allocation_kind amount source_kind status",
-        ["completed_visits_v1"]="visit_date patient_key provider_id department_id visit_kind source_kind status starts_at ends_at actual_seconds appointment_id plan_starts_at plan_ends_at"};
-    private static bool IsMoney(string dataset)=>dataset is "service_lines_v1" or "cash_operations_v1" or "service_payment_allocations_v1";
+        ["completed_visits_v1"]="visit_date patient_key provider_id department_id visit_kind source_kind status starts_at ends_at actual_seconds appointment_id plan_starts_at plan_ends_at",
+        [AzPaidPeriod.Dataset]="period_from period_to_exclusive level provider_id patient_key group_id opening billed paid closing evidence_complete"};
+    private static bool IsMoney(string dataset)=>dataset is "service_lines_v1" or "cash_operations_v1" or "service_payment_allocations_v1" or AzPaidPeriod.Dataset;
     private static int? QtyScale(string dataset)=>dataset=="service_lines_v1"?0:dataset=="completed_visits_v1"?7:null;
     private static bool Null(JsonElement x)=>x.ValueKind==JsonValueKind.Null;
     private static void Nullable(JsonElement v,Action<JsonElement> check){if(!Null(v))check(v);}
@@ -65,6 +66,17 @@ internal static class AzReportWire
         void RowDate(string field)
         {
             var date=Guard.Date(Text(data[field],10));Guard.Require(window.Contains(date),"AZ_WIRE_WINDOW");
+        }
+        if(dataset==AzPaidPeriod.Dataset)
+        {
+            Guard.Require(Guard.Date(Text(data["period_from"],10))==window.From&&
+                Guard.Date(Text(data["period_to_exclusive"],10))==window.End,"Q08_WIRE_PERIOD");
+            Code(data["level"],"patient_provider");Required("provider_id",v=>Prefixed(v,""));
+            Required("patient_key",Patient);Guard.Require(Null(data["group_id"]),"Q08_WIRE_GROUP");
+            Bool(data["evidence_complete"]);
+            Guard.Require(!data["evidence_complete"].GetBoolean()&&!full,"Q08_UNPROVEN_FULL");
+            Guard.Require(Money(data["opening"])+Money(data["billed"])-Money(data["paid"])==Money(data["closing"]),"Q08_WIRE_BALANCE");
+            return;
         }
         if(dataset=="providers_v1")
         {
@@ -156,6 +168,11 @@ internal static class AzReportWire
             string formatted=AzMoney.Format(n,scale);_=Guard.Money(formatted,scale);return formatted;
         }
         if(coverage=="unavailable")return total;
+        if(dataset==AzPaidPeriod.Dataset)
+        {
+            foreach(string k in new[]{"opening","billed","paid","closing"})total[k]=null;
+            return total;
+        }
         if(dataset=="service_lines_v1")
             foreach(string k in new[]{"billed_amount","gross_amount","discount_amount"})total[k]=coverage=="full_window"?Sum(k,10):null;
         else if(dataset=="cash_operations_v1"){total["amount"]=Sum("amount",10);total["due_amount"]=null;}
@@ -196,6 +213,10 @@ internal static class AzReportWire
             Guard.Require(b.DayNumber-a.DayNumber is >=1 and <=31&&b<=Guard.LocalDay(AzV2Packet.Time(Text(root.GetProperty("observed_at"),40)),Guard.Zone(binding.Zone)).AddDays(1),"AZ_FACT_WINDOW");
             window=new(a,b);
         }
+        if(dataset==AzPaidPeriod.Dataset)
+            Guard.Require(coverage!="full_window"&&window.From.HasValue&&window.End.HasValue&&
+                window.From.Value.Day==1&&window.End.Value.AddDays(-1).Month==window.From.Value.Month&&
+                window.End.Value.AddDays(-1).Year==window.From.Value.Year,"Q08_UNPROVEN_FULL");
         // Known incomplete report profiles cannot silently become full reports.
         bool visitKindsR2=dataset=="completed_visits_v1"&&
             AzV2Binding.IsVisitKindsQuery(Text(root.GetProperty("query_sha256")));

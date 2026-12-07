@@ -339,9 +339,49 @@ internal static class AzReportLab
         Console.WriteLine("AZ_INVOICE_HISTORY_REFRESH=PASS; PRICE=PASS; DISCOUNT=PASS; OLD_NEW_DAY=PASS; DELETE=PASS; PARTIAL_RETRY=PASS; DURABLE_ACK=PASS; RESTART=PASS; REGULAR_PRIORITY=PASS; NO_DUPLICATE=PASS; SQL=NONE");
     }
 
+    private static void TestPaidPeriod(AzPatientKeys keys)
+    {
+        var from=Day.ToDateTime(TimeOnly.MinValue);var to=from.AddDays(1);
+        // Synthetic signed movements, staff-bound balance, and old/new debt.
+        var orders=new[]{
+            new AzPaidPeriod.Order(1,1,71,2,Local(-3,9),Local(-3,10),Money("5000")),
+            new AzPaidPeriod.Order(2,1,72,2,Local(-2,9),Local(-2,10),Money("7000")),
+            new AzPaidPeriod.Order(3,1,71,2,Local(0,9),Local(0,10),Money("15000"))};
+        var movements=new[]{
+            new AzPaidPeriod.Payment(1,1,2,Local(-3,10),null,null,Money("5000")),
+            new AzPaidPeriod.Payment(2,1,2,Local(-3,11),null,null,Money("-500")),
+            new AzPaidPeriod.Payment(3,1,2,Local(-3,12),null,null,Money("500")),
+            new AzPaidPeriod.Payment(4,1,2,Local(-2,11),71,null,Money("15000")),
+            new AzPaidPeriod.Payment(5,1,2,Local(0,11),null,null,Money("3500"))};
+        var values=AzPaidPeriod.Calculate(orders,movements,from,to);
+        Check(values[71].Paid==Money("15000")&&values[72].Opening==Money("7000")&&
+            values[72].Paid==Money("3500")&&values[72].Closing==Money("3500"),"Q08_SIGNED_TARGET");
+        Reject(()=>AzPaidPeriod.Calculate(orders,movements.Select(p=>p with{Direction=4}).ToArray(),from,to),
+            "Q08_UNSUPPORTED_HISTORY");
+        var window=new AzWindow(new DateOnly(Day.Year,Day.Month,1),Day.AddDays(1));
+        var fact=Raw(("patient_id",1),("initial_balance",Money("0")));
+        AzRaw LineQ(int id,int staff,DateTime at,DateTime bill,string amount)=>Raw(
+            ("patient_id",1),("order_id",id),("line_id",id),("provider_id",staff),("branch_id",2),
+            ("order_time",at),("bill_time",bill),("quantity",1),("price",Money(amount)),("discount",Money("0")),
+            ("deferred",Money("0")),("warranty",false),("return_id",null),("company_id",null),
+            ("company_state",null),("company_paid_at",null));
+        var history=orders.Select(o=>LineQ(o.Id,o.Provider,o.At,o.Bill,AzMoney.Format(o.Amount))).ToArray();
+        var pay=movements.Select(p=>Raw(("patient_id",1),("payment_id",p.Id),("branch_id",p.Branch),
+            ("payment_time",p.At),("target_staff",p.Staff),("target_direction",p.Direction),("amount",p.Amount))).ToArray();
+        var result=AzNormalize.Build(AzPaidPeriod.Dataset,window,At,Now,
+            new IReadOnlyList<AzRaw>[] {new[]{fact},history,pay,Array.Empty<AzRaw>()},keys,Zone,Local(1,12));
+        Check(result.Coverage=="partial_window"&&result.Rows.Count==2,"Q08_CANDIDATE");
+        Check(result.Rows.All(r=>Field(r,"patient_key")==keys.Get(1)),"Q08_HMAC");
+        var b=Bind(AzPaidPeriod.Dataset);
+        var parts=AzReportWire.Pack(b,result,1,Now);
+        Check(parts.Count>0&&Guard.Hex(b.QueryHash),"Q08_WIRE");
+        Reject(()=>AzReportWire.Pack(b,result with{Coverage="full_window"},1,Now),"Q08_UNPROVEN_FULL");
+        Console.WriteLine("AZ_Q08_SOURCE=PASS; SIGNED_MOVEMENTS=PASS; STAFF_ADVANCE=PASS; OLD_NEW_PERIOD=PASS; HMAC=PASS; PARTIAL_ONLY=YES; QUERY_SHA256="+b.QueryHash);
+    }
     internal static async Task Run()
     {
         using var keys=new AzPatientKeys(Org,Source,Enumerable.Repeat((byte)7,32).ToArray());
+        TestPaidPeriod(keys);
         var s=Services(keys);
         TestServiceRevision(keys);
         TestInvoiceHistoryChanges(keys);

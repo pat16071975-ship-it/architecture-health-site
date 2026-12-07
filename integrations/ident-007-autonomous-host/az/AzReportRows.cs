@@ -453,6 +453,11 @@ internal static class AzNormalize
     internal static AzReportData Build(string dataset,AzWindow window,DateTimeOffset started,DateTimeOffset observed,
         IReadOnlyList<IReadOnlyList<AzRaw>> sets,AzPatientKeys keys,TimeZoneInfo z,DateTime asOf,bool correctedServiceControls=false,bool visitKindsR2=false,bool cashCoreR2=false)
     {
+        if(dataset==AzPaidPeriod.Dataset)
+        {
+            Guard.Require(!correctedServiceControls&&!visitKindsR2&&!cashCoreR2,"AZ_CONTROL_REVISION_DATASET");
+            return AzPaidPeriod.Build(window,started,observed,sets,keys);
+        }
         Guard.Require(!correctedServiceControls||dataset=="service_lines_v1","AZ_CONTROL_REVISION_DATASET");
         Guard.Require(!visitKindsR2||dataset=="completed_visits_v1","AZ_VISIT_REVISION_DATASET");
         Guard.Require(!cashCoreR2||dataset=="cash_operations_v1","AZ_CASH_REVISION_DATASET");
