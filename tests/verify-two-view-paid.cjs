@@ -19,7 +19,7 @@ function harness(){
  const keys=['paidPatients','paidDentPatients','paidClinicPatients','avgCheck','dentAvg','clinicAvg','dentRev','clinicRev','cashTotal','cashOOO','cashIP','primary','repeat','labOrders','labRevenue','labAvg'];
  const metrics=keys.map(key=>Object.assign(new Element(),{dataset:{key,type:'money'}}));
  const ctx={Date,Map,Set,Number,String,Array,JSON,Math,console,
-  localStorage:{getItem:()=>JSON.stringify(store)},DOCTOR_PAID_SNAPSHOTS:{},DOCTOR_PAID_PERIODS:[],PAID_PATIENTS_MONTHLY:{},
+  localStorage:{getItem:()=>JSON.stringify(store)},DOCTOR_PAID_SNAPSHOTS:{},DOCTOR_PAID_PERIODS:[],PAID_PATIENTS_MONTHLY:{},PAID_PATIENTS_BY_DATE:{},PAID_CASH_BY_DATE:{},
   queueDateStickyClone(){},document:{querySelector:s=>node(s.slice(1)),getElementById:node,createElement:()=>new Element(),
    querySelectorAll:s=>s==='[data-key]'?metrics:[]}};
  ctx.CustomEvent=class CustomEvent { constructor(type, options={}){this.type=type;this.detail=options.detail;} };
@@ -117,6 +117,26 @@ test('wrong period on a record cannot override exact monthly source',()=>{
 });
 test('changing date and re-rendering does not carry a future month result backwards',()=>{
  const h=harness(),date=h.add(1,31);h.fill(date);h.fill('2026-01-27');assert.equal(h.value('paidPatients'),h.money(null));h.fill(date);assert.equal(h.value('dentAvg'),h.money(225));
+});
+test('confirmed archived cash on exact intermediate date fills all three averages without a report row',()=>{
+ const h=harness(),date='2026-12-06',from='2026-12-01';
+ h.ctx.PAID_PATIENTS_BY_DATE[date]={from,to:date,asOf:date,medicine:2,dent:1,structure:2};
+ h.ctx.PAID_CASH_BY_DATE[date]={from,to:date,asOf:date,medicine:300,dent:120,structure:180};
+ h.node('reportDate').value=date;h.fill(date);h.render();
+ for(const [key,value] of Object.entries({paidPatients:2,paidDentPatients:1,paidClinicPatients:2,avgCheck:150,dentAvg:120,clinicAvg:90}))assert.equal(h.value(key),h.money(value),key);
+ assert.equal(h.cell('Средний чек медицины на оплатившего пациента',11),h.money(150));
+ assert.equal(h.cell('Средний чек стоматологии на оплатившего пациента',11),h.money(120));
+ assert.equal(h.cell('Средний чек клиники на оплатившего пациента',11),h.money(90));
+ assert.equal(Object.keys(h.store).length,0);
+ h.ctx.PAID_CASH_BY_DATE[date].to='2026-12-05';h.fill(date);h.render();
+ assert.equal(h.value('avgCheck'),h.money(null));assert.equal(h.value('paidPatients'),h.money(2));
+});
+test('existing exact report amounts win; missing direction is unknown rather than zero',()=>{
+ const h=harness(),date=h.add(12,6);
+ h.ctx.PAID_CASH_BY_DATE[date]={from:'2026-12-01',to:date,asOf:date,medicine:300,dent:120,structure:180};
+ h.fill(date);assert.equal(h.value('avgCheck'),h.money(100));assert.equal(h.value('dentAvg'),h.money(225));
+ delete h.store[date].dentists;delete h.ctx.PAID_CASH_BY_DATE[date];h.fill(date);
+ assert.equal(h.value('dentAvg'),h.money(null));
 });
 if(process.env.SKIP_COST!=='1'){
  const cost=fs.readFileSync(path.join(root,'reports/services-primary-patient-cost.js'),'utf8');

@@ -240,8 +240,8 @@
     return Object.values(result).some(value=>value===null)?null:result;
   }
   function cashDirectionAmount(record,key){
-    if(!record||typeof record!=='object')return null;
-    const values=Object.values(record[key]||{});
+    if(!record||typeof record!=='object'||!record[key]||typeof record[key]!=='object'||Array.isArray(record[key]))return null;
+    const values=Object.values(record[key]);
     let total=0;
     for(const value of values){
       const number=paidAmount(value);
@@ -250,16 +250,23 @@
     }
     return total;
   }
+  function paidCashNumerators(date,record){
+    const same=record&&record.date===date&&(!record._reportSourceDate||record._reportSourceDate===date)&&(!record._cashAsOf||record._cashAsOf===date);
+    const archive=typeof PAID_CASH_BY_DATE==='undefined'?{}:PAID_CASH_BY_DATE;
+    const source=archive?.[date];
+    const exact=source&&source.from===date.slice(0,7)+'-01'&&source.to===date&&source.asOf===date;
+    return {
+      medicine:(same?paidAmount(record.factMedicine):null)??(exact?paidAmount(source.medicine):null),
+      dent:(same?cashDirectionAmount(record,'dentists'):null)??(exact?paidAmount(source.dent):null),
+      structure:(same?cashDirectionAmount(record,'clinicDocs'):null)??(exact?paidAmount(source.structure):null)
+    };
+  }
   function paidEconomicsForDate(date,record){
     const payers=exactPayersForDate(date,record);
     const result={paidPatients:payers?payers.medicine:null,paidDentPatients:payers?payers.dent:null,
       paidClinicPatients:payers?payers.structure:null,avgCheck:null,dentAvg:null,clinicAvg:null};
     if(!payers)return result;
-    const sameCashPeriod=record&&record.date===date&&(!record._reportSourceDate||record._reportSourceDate===date)&&(!record._cashAsOf||record._cashAsOf===date);
-    if(!sameCashPeriod)return result;
-    const medicine=paidAmount(record.factMedicine);
-    const dent=cashDirectionAmount(record,'dentists');
-    const clinic=cashDirectionAmount(record,'clinicDocs');
+    const {medicine,dent,structure:clinic}=paidCashNumerators(date,record);
     if(payers.medicine>0&&medicine!==null)result.avgCheck=medicine/payers.medicine;
     if(payers.dent>0&&dent!==null)result.dentAvg=dent/payers.dent;
     if(payers.structure>0&&clinic!==null)result.clinicAvg=clinic/payers.structure;
@@ -307,15 +314,7 @@
       result[out]=dates.reduce((sum,x)=>sum+x.payers[key],0);
     // Preserve the existing period denominator: sum of monthly unique counts.
     // Never average already calculated monthly average checks.
-    const cashRows=dates.map(({date})=>{
-      const r=store[date];
-      const exact=r&&(!r._reportSourceDate||r._reportSourceDate===date)&&(!r._cashAsOf||r._cashAsOf===date);
-      return exact?{
-        medicine:paidAmount(r.factMedicine),
-        dent:cashDirectionAmount(r,'dentists'),
-        structure:cashDirectionAmount(r,'clinicDocs'),
-      }:null;
-    });
+    const cashRows=dates.map(({date})=>paidCashNumerators(date,store[date]));
     if(result.paidPatients>0&&cashRows.every(x=>x&&x.medicine!==null))
       result.avgCheck=cashRows.reduce((sum,x)=>sum+x.medicine,0)/result.paidPatients;
     if(result.paidDentPatients>0&&cashRows.every(x=>x&&x.dent!==null))
@@ -695,7 +694,7 @@
     document.getElementById('dateCompareTitle').textContent=monthly||day===new Date(year,selectedMonth,0).getDate()?`Итоги месяцев ${year}`:`На ${day} число по месяцам ${year}`;document.getElementById('dateCompareHint').textContent=monthly?'Итог каждого месяца — по указанной дате загруженного среза. Месячный итог не является срезом на выбранное число.':'В последний день выбранного месяца каждый месяц показан целиком. В остальные дни — по выбранное число, но не позже конца каждого месяца.';
     head.innerHTML='<tr><th>Показатель</th>'+months.map(m=>`<th><span class="period-name">${monthNames[m.month-1]}</span><span class="period-months">${new Date(m.target+'T12:00:00').toLocaleDateString('ru-RU')}<br>${m.r?'есть ручные данные':(!monthly&&window.azManagementIdentDaily?.day(m.target))?'есть услуги IDENT':m.paidParts.length?'есть подтверждённые оплаты':m.visit?'есть приёмы IDENT':m.cash?'есть касса IDENT':'нет данных'}${m.visit&&m.visit.date!==m.target?'<br>приёмы по '+m.visit.date.split('-').reverse().join('.'):''}${m.cash&&m.cash.date!==m.target?'<br>касса по '+m.cash.date.split('-').reverse().join('.'):''}</span></th>`).join('')+'</tr>';tbody.innerHTML='';
     note.textContent='Градиент применяется внутри каждой строки по видимым месяцам: меньшее значение красноватое, большее — зеленоватое. Потери, отказы и недошедшие не окрашиваются.';const cols=months.length+1;
-    addGroup(tbody,'Основные показатели','group-general',cols);addSub(tbody,'План и выполнение','sub-general',cols);addDateMetric(tbody,'План','row-general',months,(d,r)=>rawOrNull(r.plan),fmtMoney,'plan');addDateMetric(tbody,'Должно быть','row-general row-secondary',months,d=>rawOrNull(d.due),fmtMoney,'due');addCashDateMetric(tbody,'Факт','row-general',months,d=>rawOrNull(d.factTotal),fmtMoney,'factTotal',true);addCashDateMetric(tbody,'Выставлено счетов','row-general row-billed',months,d=>rawOrNull(d.billedTotal),fmtMoney,'billedTotal');addCashDateMetric(tbody,'ДС ООО','row-general row-secondary',months,d=>rawOrNull(d.cashOOO),fmtMoney,'cashOOO');addCashDateMetric(tbody,'ДС ИП','row-general row-secondary',months,d=>rawOrNull(d.cashIP),fmtMoney,'cashIP');addCashDateMetric(tbody,'% выполнения плана месяца','row-general',months,d=>rawOrNull(d.execution),fmtPct,'execution',true);addDateMetric(tbody,'ПП 2025 на этот день','row-general',months,(d,r)=>rawOrNull(r.pp25),fmtCount,'pp25');addDateMetric(tbody,'Средний чек 2025','row-general',months,(d,r)=>rawOrNull(r.avg25),fmtMoney,'avg25');addSub(tbody,'Пациенты','sub-general',cols);addDateDoctorMetric(tbody,'Оплатившие пациенты','row-general',months,m=>comparisonPayer(m,'medicine'),fmtCount,'paidPatients',true);addVisitDateMetric(tbody,'Первичные приёмы','row-general',months,(d,r)=>rawOrNull(r.primary),fmtCount,'primary');addVisitDateMetric(tbody,'Повторные приёмы','row-general',months,(d,r)=>rawOrNull(r.repeat),fmtCount,'repeat');addVisitDateMetric(tbody,'ПП в день','row-general',months,d=>rawOrNull(d.ppDay),fmtCount,'ppDay');addDateMetric(tbody,'Средний чек медицины на оплатившего пациента','row-general',months,d=>rawOrNull(d.avgCheck),fmtMoney,'avgCheck',true);
+    addGroup(tbody,'Основные показатели','group-general',cols);addSub(tbody,'План и выполнение','sub-general',cols);addDateMetric(tbody,'План','row-general',months,(d,r)=>rawOrNull(r.plan),fmtMoney,'plan');addDateMetric(tbody,'Должно быть','row-general row-secondary',months,d=>rawOrNull(d.due),fmtMoney,'due');addCashDateMetric(tbody,'Факт','row-general',months,d=>rawOrNull(d.factTotal),fmtMoney,'factTotal',true);addCashDateMetric(tbody,'Выставлено счетов','row-general row-billed',months,d=>rawOrNull(d.billedTotal),fmtMoney,'billedTotal');addCashDateMetric(tbody,'ДС ООО','row-general row-secondary',months,d=>rawOrNull(d.cashOOO),fmtMoney,'cashOOO');addCashDateMetric(tbody,'ДС ИП','row-general row-secondary',months,d=>rawOrNull(d.cashIP),fmtMoney,'cashIP');addCashDateMetric(tbody,'% выполнения плана месяца','row-general',months,d=>rawOrNull(d.execution),fmtPct,'execution',true);addDateMetric(tbody,'ПП 2025 на этот день','row-general',months,(d,r)=>rawOrNull(r.pp25),fmtCount,'pp25');addDateMetric(tbody,'Средний чек 2025','row-general',months,(d,r)=>rawOrNull(r.avg25),fmtMoney,'avg25');addSub(tbody,'Пациенты','sub-general',cols);addDateDoctorMetric(tbody,'Оплатившие пациенты','row-general',months,m=>comparisonPayer(m,'medicine'),fmtCount,'paidPatients',true);addVisitDateMetric(tbody,'Первичные приёмы','row-general',months,(d,r)=>rawOrNull(r.primary),fmtCount,'primary');addVisitDateMetric(tbody,'Повторные приёмы','row-general',months,(d,r)=>rawOrNull(r.repeat),fmtCount,'repeat');addVisitDateMetric(tbody,'ПП в день','row-general',months,d=>rawOrNull(d.ppDay),fmtCount,'ppDay');addDateDoctorMetric(tbody,'Средний чек медицины на оплатившего пациента','row-general',months,m=>rawOrNull(m.monthly?m.d?.avgCheck:m.economics?.avgCheck),fmtMoney,'avgCheck',true);
     addGroup(tbody,'Стоматология','group-dent',cols);addSub(tbody,'Приёмы','sub-visits-dent',cols);addVisitDateMetric(tbody,'Первичные','row-visits-dent',months,(d,r)=>rawOrNull(r.dentPrimary),fmtCount,'dentPrimary');addVisitDateMetric(tbody,'Повторные','row-visits-dent',months,(d,r)=>rawOrNull(r.dentRepeat),fmtCount,'dentRepeat');addVisitDateMetric(tbody,'ПП в день','row-visits-dent',months,d=>rawOrNull(d.dentPPDay),fmtCount,'dentPPDay');addSub(tbody,'Выручка и экономика','sub-money-dent',cols);addDateDoctorMetric(tbody,'Оплатившие пациенты','row-money-dent',months,m=>comparisonPayer(m,'dent'),fmtCount,'paidDentPatients');addDateDoctorMetric(tbody,'Выручка стоматологии','row-money-dent',months,m=>rawOrNull(m.monthly?doctorPartsDirectionPaid(m.paidParts,'dentists'):m.d?.dentRev),fmtMoney,'dentRev',true);addDateDoctorMetric(tbody,'Средний чек стоматологии на оплатившего пациента','row-money-dent',months,m=>m.monthly?(comparisonPayer(m,'dent')&&m.paidParts.length?doctorPartsDirectionPaid(m.paidParts,'dentists')/comparisonPayer(m,'dent'):null):m.economics.dentAvg,fmtMoney,'dentAvg');addSub(tbody,'Выручка по врачам','sub-team-dent',cols);managementStaffEntries('dentists').forEach(entry=>addDateManagementStaffMetric(tbody,'dentists',entry,'row-team-dent',months,m=>rawOrNull(m.monthly?doctorPartsPaid(m.paidParts,'dentists',entry.name):doctorPaidValue(m.target,'dentists',entry.name,(m.r?.dentists||{})[entry.name])),fmtMoney,'dentist'));
     addGroup(tbody,'Клиника','group-clinic',cols);addSub(tbody,'Приёмы','sub-visits-clinic',cols);addVisitDateMetric(tbody,'Первичные','row-visits-clinic',months,(d,r)=>rawOrNull(r.clinicPrimary),fmtCount,'clinicPrimary');addVisitDateMetric(tbody,'Повторные','row-visits-clinic',months,(d,r)=>rawOrNull(r.clinicRepeat),fmtCount,'clinicRepeat');addVisitDateMetric(tbody,'ПП в день','row-visits-clinic',months,d=>rawOrNull(d.clinicPPDay),fmtCount,'clinicPPDay');addSub(tbody,'Выручка и экономика','sub-money-clinic',cols);addDateDoctorMetric(tbody,'Оплатившие пациенты','row-money-clinic',months,m=>comparisonPayer(m,'structure'),fmtCount,'paidClinicPatients');addDateDoctorMetric(tbody,'Выручка клиники','row-money-clinic',months,m=>rawOrNull(m.monthly?doctorPartsDirectionPaid(m.paidParts,'clinicDocs'):m.d?.clinicRev),fmtMoney,'clinicRev',true);addDateDoctorMetric(tbody,'Средний чек клиники на оплатившего пациента','row-money-clinic',months,m=>m.monthly?(comparisonPayer(m,'structure')&&m.paidParts.length?doctorPartsDirectionPaid(m.paidParts,'clinicDocs')/comparisonPayer(m,'structure'):null):m.economics.clinicAvg,fmtMoney,'clinicAvg');addSub(tbody,'Выручка по специалистам','sub-team-clinic',cols);managementStaffEntries('clinicDocs').forEach(entry=>addDateManagementStaffMetric(tbody,'clinicDocs',entry,'row-team-clinic',months,m=>rawOrNull(m.monthly?doctorPartsPaid(m.paidParts,'clinicDocs',entry.name):doctorPaidValue(m.target,'clinicDocs',entry.name,(m.r?.clinicDocs||{})[entry.name])),fmtMoney,'clinicDoctor'));
     if(window.azManagementLab?.available())addLaboratoryRows(tbody,months.map(m=>({from:m.target.slice(0,7)+'-01',to:m.target})),cols);else{

@@ -115,5 +115,35 @@ class Freshness(unittest.TestCase):
         self.assertEqual(self.status("2026-12-05T22:16:00+07:00")["state"],"attention")
 
 
+class OwnerStatusAccess(unittest.TestCase):
+    def test_only_exact_owner_can_read_technical_status(self):
+        from flask import Flask, g
+        from unittest.mock import patch
+        import app as app_core
+        import services_upload
+        application = Flask(__name__)
+        actor = {"value": None}
+        @application.before_request
+        def current_user():
+            g.user = actor["value"]
+        services_upload.register_services_upload(application)
+        client = application.test_client()
+        with patch.object(app_core, "OWNER_EMAIL", "owner@example.invalid"), \
+             patch.object(compare, "service_health", return_value={"state":"attention","reason":"synthetic-private-status"}) as health:
+            for user in (None, {"email":"admin@example.invalid","is_admin":True},
+                         {"email":"employee@example.invalid","is_admin":False}):
+                actor["value"] = user
+                response = client.get("/api/uploads/ident-services-status")
+                self.assertEqual(response.status_code, 403)
+                self.assertNotIn("synthetic-private-status", response.get_data(as_text=True))
+            health.assert_not_called()
+            actor["value"] = {"email":"OWNER@example.invalid","is_admin":False}
+            response = client.get("/api/uploads/ident-services-status")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.get_json()["reason"], "synthetic-private-status")
+            self.assertEqual(response.headers["Cache-Control"], "no-store")
+            health.assert_called_once_with()
+
+
 if __name__ == "__main__":
     unittest.main()

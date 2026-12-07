@@ -86,7 +86,12 @@ async function loadFreshness(){
     const blocked=Array.isArray(integration.blocked_days)?[...new Set(integration.blocked_days)]:[];
     const control=blocked.length?` · Расхождений/неполных дней: ${blocked.length}`:'';
     setFresh('fresh-dashboard',manual,latestManagement?'':'warn');
-    setFresh('fresh-management',ident+' · '+manual+control,blocked.length||!latestApplied?'warn':'');
+    if(management.canViewIdentStatus===true){
+      setFresh('fresh-management',ident+' · '+manual+control,blocked.length||!latestApplied?'warn':'');
+    }else{
+      const latest=[latestManagement,latestApplied].filter(Boolean).sort().pop();
+      setFresh('fresh-management',latest?'Данные по '+fmtDate(latest):'Данные ещё не загружены',latest?'':'warn');
+    }
 
     const expenseTo=finrez?.expenses?.period?.to||'';
     if(latestManagement&&expenseTo){
@@ -111,6 +116,6 @@ async function loadFreshness(){
 }
 loadFreshness();
 </script>
-<script id="az-ident-service-alert-script" src="/assets/ident-service-alert.js?v=20261207-1"></script>
+<script id="az-ident-service-alert-script" src="/assets/ident-service-alert.js?v=20261207-owner-1"></script>
 </body>
 </html>

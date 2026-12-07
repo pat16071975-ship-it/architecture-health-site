@@ -96,12 +96,19 @@
       }
       return total/100;
     }
-    return (from,to,kind,name)=>{
+    const calculate=(from,to,kind,name)=>{
       const parts=coverage(from,to),paid=sum(parts.paid,kind,name),services=sum(parts.services,kind,name,true);
       const result={paid,services,balance:paid===null||services===null?null:(Math.round(paid*100)-Math.round(services*100))/100};
       if(options.loadedPeriods){result.loadedPeriods=!!parts.loaded;result.paymentPeriods=(parts.paid||[]).map(p=>({from:p.from,to:p.to}))}
       return result;
     };
+    calculate.hasComparableCoverage=(from,to)=>{
+      const parts=coverage(from,to);
+      return [parts.paid,parts.services].every(rows=>Array.isArray(rows)&&rows.length>0&&
+        rows.every(row=>['dentists','clinicDocs'].every(kind=>row[kind]&&
+          typeof row[kind]==='object'&&!Array.isArray(row[kind]))));
+    };
+    return calculate;
   }
 
   function loadedBounds(month,snapshots={},periods=[],days=[],records={}){
@@ -112,26 +119,40 @@
     return {start:end&&Number.isInteger(m)&&m>=1&&m<=12?end.slice(0,4)+'-'+String(m).padStart(2,'0')+'-01':null,end};
   }
 
+  // Keep the independent "Не закрыто" period, but select its latest
+  // comparable endpoint rather than a newer visit-only or cash-only record.
+  function comparableBounds(month,snapshots={},periods=[],days=[],records={},calculate=null){
+    const loaded=loadedBounds(month,snapshots,periods,days,records);
+    if(!loaded.start||!loaded.end||loaded.start>loaded.end)return loaded;
+    const ends=(Array.isArray(periods)?periods.map(p=>p?.to):[]);
+    Object.values(snapshots||{}).forEach(rows=>{
+      if(Array.isArray(rows))rows.forEach(row=>ends.push(row?.asOf));
+    });
+    const check=calculate||calculator(snapshots,periods,days,{loadedPeriods:true});
+    const end=[...new Set(ends.filter(d=>validDate(d)&&d>=loaded.start&&d<=loaded.end))]
+      .sort().reverse().find(d=>check.hasComparableCoverage(loaded.start,d));
+    // With no comparable endpoint, keep the existing honest unavailable state.
+    return end?{start:loaded.start,end}:loaded;
+  }
+
   let activeRender=null;
   function render({head,tbody,columns,date,year,balanceOnly=false}){
     // The standalone legacy report has no server source contract. Preserve it.
     if(typeof DOCTOR_SERVICE_DAYS==='undefined')return;
     if(!head||!tbody||!Array.isArray(columns))return;
     activeRender={head,tbody,columns,date,year};
-    const {start,end}=loadedBounds(document.getElementById('doctorBalanceMonth')?.value||1,
-      typeof DOCTOR_PAID_SNAPSHOTS==='undefined'?{}:DOCTOR_PAID_SNAPSHOTS,
-      typeof DOCTOR_PAID_PERIODS==='undefined'?[]:DOCTOR_PAID_PERIODS,
-      typeof DOCTOR_SERVICE_DAYS==='undefined'?[]:DOCTOR_SERVICE_DAYS,
-      typeof SERVER_STORE==='undefined'?{}:SERVER_STORE);
+    const snapshots=typeof DOCTOR_PAID_SNAPSHOTS==='undefined'?{}:DOCTOR_PAID_SNAPSHOTS,
+      periods=typeof DOCTOR_PAID_PERIODS==='undefined'?[]:DOCTOR_PAID_PERIODS,
+      days=typeof DOCTOR_SERVICE_DAYS==='undefined'?[]:DOCTOR_SERVICE_DAYS,
+      records=typeof SERVER_STORE==='undefined'?{}:SERVER_STORE;
+    const calculate=calculator(snapshots,periods,days,{loadedPeriods:true});
+    const {start,end}=comparableBounds(document.getElementById('doctorBalanceMonth')?.value||1,
+      snapshots,periods,days,records,calculate);
     const label=document.getElementById('doctorBalanceMonthLabel');
     if(label)label.textContent='Не закрыто'+(end?' · '+end.slice(0,4):'');
-    const calculate=calculator(
-      typeof DOCTOR_PAID_SNAPSHOTS==='undefined'?{}:DOCTOR_PAID_SNAPSHOTS,
-      typeof DOCTOR_PAID_PERIODS==='undefined'?[]:DOCTOR_PAID_PERIODS,
-      typeof DOCTOR_SERVICE_DAYS==='undefined'?[]:DOCTOR_SERVICE_DAYS,{loadedPeriods:true});
     const header=document.createElement('th');header.className='doctor-balance-heading';
     header.innerHTML='Не закрыто<span class="period-months">'+(start?dateLabel(start):'—')+' — '+(end?dateLabel(end):'—')+'</span>';
-    header.title='Оплаты минус услуги с выбранного месяца по последний загруженный день, по загруженным записям. Плюс — оплат больше, минус — услуг больше.';
+    header.title='Оплаты минус услуги с выбранного месяца по последний сопоставимый день, по загруженным записям. Плюс — оплат больше, минус — услуг больше.';
     const oldHeader=head.querySelector('.doctor-balance-heading');
     if(oldHeader)oldHeader.replaceWith(header);else head.querySelector('tr').appendChild(header);
     for(const row of tbody.querySelectorAll('tr')){
@@ -165,7 +186,7 @@
       }
     }
   }
-  window.azDoctorBalance={calculator,render,loadedBounds,refresh:()=>{if(activeRender){render({...activeRender,balanceOnly:true});window.dispatchEvent(new Event('resize'))}}};
+  window.azDoctorBalance={calculator,render,loadedBounds,comparableBounds,refresh:()=>{if(activeRender){render({...activeRender,balanceOnly:true});window.dispatchEvent(new Event('resize'))}}};
   const style=document.createElement('style');
   style.textContent='.doctor-balance-value.doctor-balance-positive{color:#18733c!important}.doctor-balance-value.doctor-balance-negative{color:#b42318!important}.doctor-balance-value.doctor-balance-zero{color:#354039!important}.doctor-comparison-row td{padding-top:5px!important;padding-bottom:5px!important}.doctor-comparison-row td:first-child{white-space:nowrap!important}.doctor-comparison-name{display:inline;vertical-align:middle}.doctor-comparison-label{display:block;font-size:10px;line-height:16px;color:#627269}.doctor-comparison-line{display:block;line-height:16px}.doctor-comparison-line+.doctor-comparison-line{font-weight:500;color:#627269}.doctor-balance-value,.doctor-balance-heading{min-width:155px;background:#f4efe3!important}.doctor-balance-value .period-months{display:block;font-size:10px;line-height:14px;white-space:normal}';
   document.head.appendChild(style);
