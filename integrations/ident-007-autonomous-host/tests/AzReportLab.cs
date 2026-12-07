@@ -451,7 +451,7 @@ internal static class AzReportLab
             new IReadOnlyList<AzRaw>[] {new[]{fact},correctionLines,correctionPayments,rr,Array.Empty<AzRaw>(),dd},
             keys,Zone,Local(1,12));
         var correction=Corrected(returnRows,discountRows);
-        var byProvider=correction.Rows.ToDictionary(r=>Field(r,"provider_id"));
+        var byProvider=correction.Rows.ToDictionary(r=>Field(r,"provider_id")??throw new Blocked("LAB_Q08_PROVIDER_MISSING"));
         Check(correction.Coverage=="partial_window"&&Field(byProvider["72"],"paid")==AzMoney.Format(Money("130"))&&
             Field(byProvider["71"],"paid")==AzMoney.Format(Money("0"))&&
             Field(byProvider["72"],"opening")==AzMoney.Format(Money("350"))&&
