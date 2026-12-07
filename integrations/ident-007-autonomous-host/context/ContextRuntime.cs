@@ -237,6 +237,26 @@ internal sealed class ContextQueue(IContextDisk disk,ContextProfile profile)
         Guard.Require(next is not null&&remote.Sequence==local.Sequence+1&&remote.Sequence==next.Sequence&&
             remote.Batch==next.Batch&&remote.Digest==next.Digest&&remote.Applied==(next.Last?next.Sequence:local.Applied),"CONTEXT_REMOTE_CONFLICT");
     }
+    internal async Task<bool> DeferUnaccepted(IContextReceiver receiver,string code,CancellationToken ct)
+    {
+        var pending=Get<ContextPending>("pending.bin");
+        if(pending is null)return false;
+        var local=Head;
+        if(local.Sequence!=pending.First-1||local.Sequence!=local.Applied)return false;
+        byte[] raw=disk.Read(PageName(pending.Stage,0))??throw new Blocked("CONTEXT_PENDING_PAGE_MISSING");
+        try {
+            using var doc=Guard.Parse(raw);var s=doc.RootElement.GetProperty("scope");string kind=s.GetProperty("record_kind").GetString()!;
+            int mode=s.GetProperty("mode").GetInt32();
+            bool canDefer=code=="INTEREST_REVISION_EXPIRED"&&mode==2||code=="OPERATION_FORBIDDEN"&&mode==1&&ContextCatalog.Current.Queries[kind].Dictionary;
+            if(!canDefer)return false;
+            if(await receiver.Status(ct).ConfigureAwait(false)!=local)return false;
+            var prior=Poll(pending.ScopeKey);
+            Put(PollName(pending.ScopeKey),new ContextPoll(Guard.UtcText(DateTimeOffset.UtcNow),prior?.WindowTo,prior?.Fingerprint));
+            disk.Remove("pending.bin");
+            for(int i=0;i<pending.Pages;i++)disk.Remove(PageName(pending.Stage,i));
+            return true;
+        }finally{Crm.Wipe(raw);}
+    }
     internal async Task Flush(IContextReceiver receiver,CancellationToken ct)
     {
         var pending=Get<ContextPending>("pending.bin");
@@ -395,7 +415,7 @@ internal static class ContextHost
                 var from=prior?.WindowTo is string end?Guard.Utc(end).AddMinutes(-5):initial;
                 if(from<initial)from=initial;
                 var to=now<from.AddDays(31)?now:from.AddDays(31);
-                if(from<to)Add(ContextScope.Window(q,p,from,to));
+                if(from<to){var window=ContextScope.Window(q,p,from,to);if(Guard.Utc(window.from!)<Guard.Utc(window.to!))Add(window);}
             }
             if(!q.Dictionary&&q.PatientMode&&interests is not null)
                 foreach(string id in interests.Patients)Add(ContextScope.Patient(q,p,id,interests.Revision));
@@ -464,7 +484,12 @@ internal static class ContextHost
                 catch(Retry e){Status(p,e.Message,queue.Head);await Task.Delay(TimeSpan.FromSeconds(backoff),ct).ConfigureAwait(false);backoff=Math.Min(900,backoff*2);}
                 catch(SqlException e) when(e.Number is not (18456 or 18452)){Status(p,"CONTEXT_SQL_CONNECTION_OR_QUERY",queue.Head);await Task.Delay(TimeSpan.FromSeconds(backoff),ct).ConfigureAwait(false);backoff=Math.Min(900,backoff*2);}
                 catch(OperationCanceledException) when(ct.IsCancellationRequested){throw;}
-                catch(ContextReject e){Status(p,"BLOCKED_CONTEXT_"+e.Message,queue.Head);await Pause(ct).ConfigureAwait(false);}
+                catch(ContextReject e){
+                    try{
+                        if(await queue.DeferUnaccepted(receiver,e.Message,ct).ConfigureAwait(false)){Status(p,"DEFERRED_CONTEXT_"+e.Message,queue.Head);continue;}
+                    }catch(Retry){Status(p,"RETRY_CONTEXT_STATUS",queue.Head);await Pause(ct).ConfigureAwait(false);continue;}
+                    Status(p,"BLOCKED_CONTEXT_"+e.Message,queue.Head);await Pause(ct).ConfigureAwait(false);
+                }
             }
         }
         catch(OperationCanceledException) when(ct.IsCancellationRequested){}
