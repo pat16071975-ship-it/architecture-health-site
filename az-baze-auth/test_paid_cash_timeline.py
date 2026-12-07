@@ -274,5 +274,46 @@ class CashPaidTimelineTests(unittest.TestCase):
                 self.assertEqual(rows["2026-01-31"]["medicine"], 1)
 
 
+    def test_later_incomplete_window_does_not_erase_proven_historical_prefix(self):
+        for month in ("2026-01", "2026-02", "2026-03", "2026-12"):
+            with self.subTest(month=month):
+                start, early, later = month+"-01", month+"-06", month+"-10"
+                shared, other = self.f.store(start, early)
+                self._put(month+"-02", self._payload({"dent": {shared}}, start, early))
+                self._put(month+"-03", self._payload({"structure": {shared, other}}, start, early))
+                record = self.f.add_record(month+"-04")
+                before = report_storage._management_paid_patients_by_date(self.f.conn)
+                self.assertEqual((before[month+"-04"]["medicine"], before[month+"-04"]["dent"],
+                                  before[month+"-04"]["structure"]), (2,1,2))
+                self.f.store(start, later)
+                bad = self._payload({"structure": {other}}, month+"-07", later)
+                bad["payerEvidenceComplete"] = False
+                self._put(month+"-08", bad)
+                rows = report_storage._management_paid_patients_by_date(self.f.conn)
+                self.assertEqual(rows[month+"-04"], before[month+"-04"])
+                self.assertNotIn(month+"-07", rows)
+                self.assertNotIn(month+"-08", rows)
+                self.assertEqual(rows[later]["medicine"], 2)
+                response = self.f.client().get("/api/reports/data")
+                self.assertEqual(response.status_code, 200)
+                row = response.get_json()["data"][month+"-04"]
+                self.assertEqual((row["paidPatients"], row["paidDentPatients"], row["paidClinicPatients"]), (2,1,2))
+                for key, value in record.items():
+                    self.assertEqual(row[key], value)
+                self.assertNotIn(shared, response.get_data(as_text=True))
+                self.assertNotIn(other, response.get_data(as_text=True))
+
+    def test_latest_valid_timeline_still_wins_over_earlier_endpoint(self):
+        shared, other = self.f.store("2026-12-01", "2026-12-06")
+        self._put("2026-12-02", self._payload({"dent": {shared}}, "2026-12-01", "2026-12-06"))
+        self._put("2026-12-03", self._payload({"structure": {shared, other}}, "2026-12-01", "2026-12-06"))
+        self.f.store("2026-12-01", "2026-12-10")
+        self._put("2026-12-07", self._payload({"dent": {shared}}, "2026-12-07", "2026-12-10"))
+        rows = report_storage._management_paid_patients_by_date(self.f.conn)
+        self.assertEqual((rows["2026-12-09"]["medicine"], rows["2026-12-09"]["dent"],
+                          rows["2026-12-09"]["structure"]), (2,1,2))
+        self.assertNotIn("2026-12-11", rows)
+
+
 if __name__ == "__main__":
     unittest.main()

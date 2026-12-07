@@ -526,14 +526,18 @@ def _paid_patient_counts(conn, start, end, intervals=None):
 
 
 def _mis_paid_patient_sets_by_month(intervals):
-    """Latest provable MTD MIS payer membership per month; tokens never leave backend."""
+    """All provable MTD MIS endpoints per month; tokens never leave backend.
+
+    A later paid report must not erase a previously provable cash timeline
+    merely because a subsequent cash window has not arrived or is incomplete.
+    """
     result = {}
     for end in sorted({part["to"] for part in intervals}):
         start = end[:7] + "-01"
         parts = _cover_paid_patient_range(intervals, start, end)
         combined = _combine_paid_patient_sets(parts)
         if combined is not None:
-            result[end[:7]] = {"asOf": end, "sets": combined}
+            result.setdefault(end[:7], []).append({"asOf": end, "sets": combined})
     return result
 
 
@@ -584,7 +588,14 @@ def _cash_paid_patients_by_date(conn, intervals):
         return cash_day or visit_day
 
     result = {}
-    for month, membership in months.items():
+    # Prefer the same latest endpoint as before. If its cash evidence is
+    # incomplete, try earlier independently proven endpoints for that month.
+    # Never overwrite a date already reconstructed from a later valid endpoint.
+    for month, membership in (
+        (month, endpoint)
+        for month, endpoints in months.items()
+        for endpoint in reversed(endpoints)
+    ):
         as_of = membership["asOf"]
         month_start = month + "-01"
         month_rows = [
@@ -712,7 +723,8 @@ def _cash_paid_patients_by_date(conn, intervals):
                 day: row for day, row in snapshots.items()
                 if not _cover_paid_patient_range(intervals, month_start, day)
             }
-        result.update(snapshots)
+        for day, snapshot in snapshots.items():
+            result.setdefault(day, snapshot)
     return result
 
 def _management_paid_patients_by_date(conn, intervals=None):
