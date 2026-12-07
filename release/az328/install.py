@@ -31,6 +31,7 @@ DB = Path("/var/lib/az-baze/auth.db")
 CONFIG = DB.parent / "paid-period-confirmations-v1.json"
 APPROVED_SHA = "8fe1f6e18ffa04c081d67b5011fe1ec20fc12f0dec678a25b61bb7a634679b69"
 HELPER_BLOB = "dc3f409877e6d28bfbba4a90bd539e99f01b76cb"
+APPROVED_BACKUP = Path("/var/lib/az-baze/backups/paid-history-20261029T061609Z-ko5p_bus/configuration.json")
 BALANCE_BLOB = "8e4ba60dc5b4d478cda55fadbc4a577ce060591e"
 SELECTIONS = (
     ("period","2026-01-05","2026-01-31","2026-10-28T15:28:19.184976+00:00","2026-01"),
@@ -90,37 +91,88 @@ def serialize(entries):
     return (json.dumps({"version":1,"confirmations":sorted(entries,key=lambda e:e["reportMonth"])},
                        ensure_ascii=False,sort_keys=True,indent=2)+"\n").encode()
 
+def approved_original(helper, current):
+    if current and sha(current[0])==APPROVED_SHA:
+        return helper.validate_config(json.loads(current[0]))
+    if os.path.lexists(APPROVED_BACKUP):
+        raw,meta=regular(APPROVED_BACKUP)
+        need(meta[0]==0 and not meta[2]&0o077,"APPROVED_BACKUP_PERMISSIONS")
+        if sha(raw)==APPROVED_SHA:
+            return helper.validate_config(json.loads(raw))
+    return []
+
 def plan_config(conn, helper, current):
-    # Recreate the *original* approved file, including May. No new binding to
-    # a changed source, no raw patient output, no inferred calendar expansion.
+    # First reproduce the exact originally approved binding. If only the
+    # import timestamp changed, allow the identical original file and
+    # payload fingerprints to prove the same source. No changed data are
+    # rebound automatically. No arbitrary expansion of a different report.
     sources=helper.read_sources(conn)
     entries=[]
     fields=("kind","sourceFrom","sourceTo","importedAt")
+    exact=True
     for kind,start,end,stamp,month in SELECTIONS:
         matches=[row for row in sources if tuple(row[k] for k in fields)==(kind,start,end,stamp)]
-        need(len(matches)==1,"APPROVED_SOURCE_CHANGED_"+month)
+        if len(matches)!=1:
+            exact=False
+            break
+        row=matches[0]
+        if (row["payload"].get("paid_patient_evidence_complete") is not True
+                or not isinstance(row["payload"].get("paid_patients"),dict)):
+            exact=False
+            break
+        entries.append(helper.make_confirmation(row,month))
+    approved=serialize(entries)
+    original=entries if exact and sha(approved)==APPROVED_SHA else approved_original(helper,current)
+    if not original:
+        raise RuntimeError("ORIGINAL_APPROVED_BINDING_UNAVAILABLE")
+    original_by_month={row["reportMonth"]:row for row in original}
+    entries=[]
+    for kind,start,end,stamp,month in SELECTIONS:
+        prior=original_by_month.get(month)
+        need(prior is not None and (prior["kind"],prior["sourceFrom"],prior["sourceTo"],prior["importedAt"])
+             ==(kind,start,end,stamp),"ORIGINAL_BINDING_MISMATCH_"+month)
+        candidates=[row for row in sources if tuple(row[k] for k in fields[:3])==(kind,start,end)]
+        matches=[row for row in candidates if row["sourceSha256"]==prior["sourceSha256"]
+                 and row["payloadSha256"]==prior["payloadSha256"]]
+        if len(matches)!=1:
+            print("APPROVED_SOURCE_COMPARE="+json.dumps({"month":month,"range_matches":len(candidates),
+                "source_hash_matches":sum(row["sourceSha256"]==prior["sourceSha256"] for row in candidates),
+                "payload_hash_matches":sum(row["payloadSha256"]==prior["payloadSha256"] for row in candidates),
+                "exact_source_matches":len(matches)}),flush=True)
+            raise RuntimeError("APPROVED_CONTENT_CHANGED_"+month)
         row=matches[0]
         need(row["payload"].get("paid_patient_evidence_complete") is True
              and isinstance(row["payload"].get("paid_patients"),dict),"PAYER_EVIDENCE_"+month)
         entries.append(helper.make_confirmation(row,month))
-    approved=serialize(entries)
-    need(sha(approved)==APPROVED_SHA,"APPROVED_CONFIG_DIGEST_CHANGED")
     prior=helper.validate_config(json.loads(current[0])) if current else []
     by_month={row["reportMonth"]:row for row in prior}
     for entry in entries:
         month=entry["reportMonth"]
-        need(month not in by_month or by_month[month]==entry,"EXISTING_BINDING_CONFLICT_"+month)
+        need(month not in by_month or by_month[month] in (entry,original_by_month[month]),
+             "EXISTING_BINDING_CONFLICT_"+month)
         by_month[month]=entry
     combined=list(by_month.values())
     helper.validate_config({"version":1,"confirmations":combined})
     projected=helper.read_sources(conn,combined)
     need({row["confirmedMonth"] for row in projected if row["confirmedMonth"]} >=
          {x[4] for x in SELECTIONS},"APPROVED_BINDINGS_NOT_EFFECTIVE")
-    raw=current[0] if current and len(prior)==len(combined) else serialize(combined)
+    raw=current[0] if current and sorted(prior,key=lambda e:e["reportMonth"])==sorted(combined,key=lambda e:e["reportMonth"]) else serialize(combined)
     meta=current[1] if current else (0,grp.getgrnam("www-data").gr_gid,0o640)
     return raw,meta
 
-def check_projection(conn, target, config):
+def source_diagnostics(conn, helper):
+    # Only calendar bounds, import stamps and evidence flags. No hashes of
+    # private content, raw reports, patient names or individual tokens.
+    sources=helper.read_sources(conn)
+    for kind,start,end,stamp,month in SELECTIONS:
+        rows=[row for row in sources if row["sourceFrom"][:7]==month]
+        print("HISTORICAL_SOURCE="+json.dumps({"month":month,"sources":[
+            {"kind":row["kind"],"from":row["sourceFrom"],"to":row["sourceTo"],
+             "importedAt":row["importedAt"],"original_stamp":row["importedAt"]==stamp,
+             "payer_evidence":row["payload"].get("paid_patient_evidence_complete") is True}
+            for row in rows]}),flush=True)
+
+def check_projection(conn, target, config, historical=True):
     # Execute only the reviewed target in the installed dependency context.
     # No live app startup, authentication bypass, or database writes.
     import math
@@ -150,7 +202,7 @@ def check_projection(conn, target, config):
         try:
             intervals=module._paid_patient_intervals(conn)
             counts=module._management_paid_patients_by_date(conn,intervals)
-            targets=("2026-01-06","2026-02-06","2026-03-06")
+            targets=("2026-01-06","2026-02-06","2026-03-06") if historical else ()
             amounts=module._historical_paid_cash_by_date(conn,
                 {day:counts[day] for day in targets if day in counts},intervals=intervals)
             def number(value):
@@ -189,7 +241,7 @@ def check_projection(conn, target, config):
             new="Назыров Уктамжон Жумавоевич"
             need(any(old in row["dentists"] for row in paid) and
                  all(new not in row["dentists"] for row in paid),"NAZIROV_PAID_KEY_NOT_RESTORED")
-            print("NAZIROV_PAID_KEY=PASS; HISTORICAL_PROJECTION=PASS",flush=True)
+            print("NAZIROV_PAID_KEY=PASS; HISTORICAL_PROJECTION="+("PASS" if historical else "NOT_RESTORED"),flush=True)
         finally:
             helper.load_config=previous_load
     finally:
@@ -210,11 +262,27 @@ def config_plan(target=None):
     try:
         c.execute("PRAGMA query_only=ON")
         c.execute("BEGIN")
-        candidate=plan_config(c,helper,current)
+        reason=None
+        try:
+            candidate=plan_config(c,helper,current)
+        except RuntimeError as exc:
+            code=str(exc)
+            # Restore no configuration when original evidence fails. The
+            # independent, already approved runtime fix can still be applied.
+            if not code.startswith(("ORIGINAL_APPROVED_BINDING_UNAVAILABLE","ORIGINAL_BINDING_MISMATCH_",
+                                    "APPROVED_CONTENT_CHANGED_","PAYER_EVIDENCE_",
+                                    "EXISTING_BINDING_CONFLICT_","APPROVED_BINDINGS_NOT_EFFECTIVE")):
+                raise
+            candidate=current
+            reason=code
         if target is not None:
-            check_projection(c,target,candidate[0])
+            if reason:
+                source_diagnostics(c,helper)
+                print("HISTORICAL_BINDING=NOT_CHANGED; REASON="+reason,flush=True)
+            raw=candidate[0] if candidate else b'{"version":1,"confirmations":[]}'
+            check_projection(c,target,raw,historical=reason is None)
         c.rollback()
-        return current,candidate
+        return current,candidate,reason
     finally:
         c.close()
 
@@ -333,13 +401,14 @@ def backup(before, current, candidate):
     if current:
         (directory/"config.before").write_bytes(current[0])
         need((directory/"config.before").read_bytes()==current[0],"CONFIG_BACKUP_READBACK")
-    (directory/"config.approved").write_bytes(candidate[0])
-    need((directory/"config.approved").read_bytes()==candidate[0],"CONFIG_CANDIDATE_BACKUP")
+    if candidate:
+        (directory/"config.approved").write_bytes(candidate[0])
+        need((directory/"config.approved").read_bytes()==candidate[0],"CONFIG_CANDIDATE_BACKUP")
     receipt=directory/"manifest.json"
     receipt.write_text(json.dumps({"base":BASE,"head":HEAD,"files":rows,
         "configPreviouslyAbsent":current is None,"configPreviousMeta":current[1] if current else None,
         "configPreviousSha256":sha(current[0]) if current else None,
-        "configTargetSha256":sha(candidate[0])},indent=2)+"\n")
+        "configTargetSha256":sha(candidate[0]) if candidate else None},indent=2)+"\n")
     for item in directory.iterdir():
         with item.open("rb") as stream:
             os.fsync(stream.fileno())
@@ -361,7 +430,7 @@ def apply(entries):
         pid=service_paths()
         health()
         before=inspect(entries)
-        current,candidate=config_plan(entries[0][3])
+        current,candidate,reason=config_plan(entries[0][3])
         need(service_paths()==pid,"SERVICE_RESTARTED")
         directory=backup(before,current,candidate)
         attempted=False
@@ -372,7 +441,7 @@ def apply(entries):
             command("systemctl","stop",UNIT)
             need(mainpid()==0,"SERVICE_NOT_STOPPED")
             need(inspect(entries)==before,"BASE_CHANGED_DURING_STOP")
-            need(config_plan()==(current,candidate),"APPROVED_BINDING_CHANGED")
+            need(config_plan()==(current,candidate,reason),"APPROVED_BINDING_CHANGED")
             need(blob(regular(ROOT/"ident_az_v2.py")[0])==RECEIVER_BLOB,"RECEIVER_CHANGED")
             for (path,_,_,data),(_,_,meta) in zip(entries,before):
                 changed=True
@@ -380,14 +449,15 @@ def apply(entries):
             if current!=candidate:
                 config_changed=True
                 replace(CONFIG,*candidate)
-            config_readable(candidate[1],candidate[0])
+            if candidate and reason is None:
+                config_readable(candidate[1],candidate[0])
             command("systemctl","start",UNIT)
             wait_health()
             for path,_,expected,_ in entries:
                 need(blob(regular(path)[0])==expected,"TARGET_READBACK_"+path.name)
             need(read_config()==candidate,"CONFIG_FINAL_READBACK")
             print("AZ_PR328=PASS; HEAD="+HEAD+"; RUNTIME_FILES=1; SOURCE_HASHES=PASS")
-            print("HISTORICAL_BINDING=PASS; DOCTOR_BALANCE=UNCHANGED; DATABASE_WRITES=NONE")
+            print("HISTORICAL_BINDING="+("PASS" if reason is None else "NOT_RESTORED")+"; DOCTOR_BALANCE=UNCHANGED; DATABASE_WRITES=NONE")
             print("SERVICE=ACTIVE; HEALTH=OK; LOGIN=PASS; AUTH_REDIRECT=PASS; RECEIVER=UNCHANGED")
             print("INSTALLER_SQL=READ_ONLY; IDENT=UNCHANGED; NGINX=UNCHANGED; MERGE=NONE")
         except Exception:
