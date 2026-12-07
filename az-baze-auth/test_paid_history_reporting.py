@@ -79,11 +79,11 @@ class HistoricalPaidReportingTests(unittest.TestCase):
         self.conn.commit()
         return record
 
-    def client(self):
+    def client(self, user=None):
         app=Flask(__name__)
         app.secret_key='synthetic-test-only'
         @app.before_request
-        def actor(): g.user={'id':1,'is_admin':True}
+        def actor(): g.user=user if user is not None else {'id':1,'is_admin':True}
         with patch.object(report_storage,'_ensure_schema'):
             report_storage.register_report_storage(app)
         return app.test_client()
@@ -208,6 +208,34 @@ class HistoricalPaidReportingTests(unittest.TestCase):
         data=self.client().get('/api/reports/data').get_json()['data']['2026-01-31']
         self.assertNotIn('paidPatients',data)
         self.assertEqual(before,'\n'.join(self.conn.iterdump()))
+
+    def test_technical_ident_projection_is_owner_only(self):
+        technical = {
+            "service_state":"automatic_ready",
+            "automatic_days":[{"date":"2026-12-06","observed_at":"2026-12-07T00:00:00Z",
+                               "control":"private-reconciliation"}],
+            "comparison_days":[{"reason":"private-reconciliation"}],
+            "blocked_days":["2026-01-01"],"streams":[{"reason":"private-stream"}],
+            "cash_core_days":[{"date":"2026-12-06","cashTotal":300,"cashOOO":200,"cashIP":100}],
+            "billed_core_days":[{"date":"2026-12-06","billedTotal":200}],
+            "completed_visit_days":[{"date":"2026-12-06","primary":1,"repeat":2}],
+        }
+        def project(conn, doctors, lab, mappings, ignored, records=None):
+            return doctors, lab, technical
+        with patch.object(app_core,"OWNER_EMAIL","owner@example.invalid"), \
+             patch.object(report_storage.ident_az_reports,"project",side_effect=project):
+            staff = self.client({"id":1,"is_admin":True,"email":"admin@example.invalid"}).get("/api/reports/data")
+            self.assertEqual(staff.status_code,200)
+            self.assertFalse(staff.get_json()["canViewIdentStatus"])
+            self.assertNotIn("private-",staff.get_data(as_text=True))
+            visible=staff.get_json()["identIntegration"]
+            self.assertEqual(visible["cash_core_days"],technical["cash_core_days"])
+            self.assertEqual(visible["billed_core_days"],technical["billed_core_days"])
+            self.assertEqual(visible["completed_visit_days"],technical["completed_visit_days"])
+            owner = self.client({"id":1,"is_admin":True,"email":"owner@example.invalid"}).get("/api/reports/data")
+            self.assertEqual(owner.status_code,200)
+            self.assertTrue(owner.get_json()["canViewIdentStatus"])
+            self.assertEqual(owner.get_json()["identIntegration"],technical)
 
     def test_rendered_page_loads_monthly_dataset_and_keeps_raw_backups(self):
         app=Flask(__name__);app.secret_key='test'

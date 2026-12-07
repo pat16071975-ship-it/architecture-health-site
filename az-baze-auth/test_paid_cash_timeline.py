@@ -1,6 +1,7 @@
 """Cash-dated paid-patient timeline regressions; synthetic identities only."""
 import json
 import unittest
+from unittest.mock import patch
 
 import cash_payments
 import report_storage
@@ -313,6 +314,49 @@ class CashPaidTimelineTests(unittest.TestCase):
         self.assertEqual((rows["2026-12-09"]["medicine"], rows["2026-12-09"]["dent"],
                           rows["2026-12-09"]["structure"]), (2,1,2))
         self.assertNotIn("2026-12-11", rows)
+
+
+    def test_confirmed_historical_cash_numerators_without_report_record(self):
+        for month in ("2026-01","2026-02","2026-03","2026-12"):
+            start, end = month+"-01", month+"-10"
+            shared, other = self.f.store(start, end)
+            for day, dent, clinic, tokens in (
+                (month+"-02", 120, 0, {"dent": {shared}}),
+                (month+"-03", 0, 180, {"structure": {shared, other}}),
+            ):
+                payload = self._payload(tokens, start, end)
+                payload.update(cashTotal=dent+clinic, cashOOO=dent+clinic, cashIP=0,
+                               cashUnallocated=0, factMedicine=dent+clinic,
+                               dentists={"Dent Doctor":dent}, clinicDocs={"Clinic Doctor":clinic})
+                self._put(day,payload)
+            day = month+"-06"
+            rows = report_storage._management_paid_patients_by_date(self.f.conn)
+            self.assertEqual((rows[day]["medicine"],rows[day]["dent"],rows[day]["structure"]),(2,1,2))
+            amounts = report_storage._historical_paid_cash_by_date(self.f.conn,rows)
+            self.assertEqual(amounts[day],{"from":start,"to":day,"asOf":day,"medicine":300,"dent":120,"structure":180})
+            before = "\n".join(self.f.conn.iterdump())
+            response = self.f.client().get("/api/reports/data")
+            self.assertEqual(response.status_code,200)
+            result=response.get_json()
+            self.assertNotIn(day,result["data"])
+            self.assertEqual(result["paidCashByDate"][day],amounts[day])
+            self.assertNotIn(shared,response.get_data(as_text=True))
+            self.assertNotIn(other,response.get_data(as_text=True))
+            self.assertEqual(before,"\n".join(self.f.conn.iterdump()))
+            self.assertNotIn(day,report_storage._historical_paid_cash_by_date(self.f.conn,rows,{
+                "cash_core_days":[{"date":day,"cashTotal":301,"cashOOO":301,"cashIP":0}]
+            }))
+
+    def test_missing_direction_or_cash_coverage_cannot_be_a_zero_numerator(self):
+        day = "2026-12-06"
+        self.f.store("2026-12-01",day)
+        payload = self._payload({"dent":{"synthetic"}},"2026-12-01",day)
+        payload.update(cashTotal=100,cashOOO=100,cashIP=0,factMedicine=100)
+        payload.pop("dentists")
+        self._put("2026-12-02",payload)
+        rows = report_storage._management_paid_patients_by_date(self.f.conn)
+        self.assertIn(day,rows)
+        self.assertNotIn(day,report_storage._historical_paid_cash_by_date(self.f.conn,rows))
 
 
 if __name__ == "__main__":

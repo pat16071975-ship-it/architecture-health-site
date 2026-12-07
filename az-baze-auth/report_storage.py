@@ -4,9 +4,10 @@ import re
 import secrets
 import sqlite3
 from datetime import date as calendar_date, timedelta
+from decimal import Decimal, InvalidOperation
 from flask import Response, abort, g, jsonify, request, session
 
-from app import DB_PATH, SITE_ROOT, admin_required, audit, csrf_token, db, iso_now, permission_required, user_permissions
+from app import DB_PATH, SITE_ROOT, admin_required, audit, csrf_token, db, iso_now, is_owner, permission_required, user_permissions
 import cash_payments
 import ident_import
 import paid_services
@@ -742,6 +743,128 @@ def _management_paid_patients_by_date(conn, intervals=None):
     return dict(sorted(result.items()))
 
 
+def _historical_paid_cash_by_date(conn, payer_dates, integration=None):
+    """Exact archived cash numerators for confirmed MTD payer dates.
+
+    Read-only fallback: sparse transaction dates may be covered by an explicitly
+    declared export period. Missing/invalid coverage or directional money is
+    unknown, never zero. No patient tokens or provider names leave this view.
+    Existing exact report_data money remains authoritative in the renderer.
+    """
+    if not payer_dates:
+        return {}
+    try:
+        rows = conn.execute(
+            "SELECT data_date,payload_json FROM cash_receipts_daily ORDER BY data_date"
+        ).fetchall()
+    except sqlite3.OperationalError:
+        return {}
+
+    def cents(value):
+        if value is None or isinstance(value, bool) or value == "":
+            raise ValueError("Missing amount")
+        number = Decimal(str(value)) * 100
+        if not number.is_finite() or number != number.to_integral_value() or not 0 <= number <= 9007199254740991:
+            raise ValueError("Invalid amount")
+        return int(number)
+
+    def direction(payload, key):
+        values = payload.get(key)
+        if not isinstance(values, dict):
+            raise ValueError("Missing direction")
+        return sum(cents(value) for value in values.values())
+
+    by_month = {}
+    for day, raw in rows:
+        day = str(day)
+        if not DATE_RE.fullmatch(day):
+            continue
+        entry = None
+        try:
+            payload = json.loads(raw)
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid cash source")
+            ev = cash_payments.payer_evidence(payload)
+            if ev is None:
+                raise ValueError("Missing export coverage")
+            first = calendar_date.fromisoformat(ev["coverageFrom"])
+            last = calendar_date.fromisoformat(ev["coverageTo"])
+            observed = calendar_date.fromisoformat(day)
+            if not first <= observed <= last:
+                raise ValueError("Invalid coverage")
+            cash = tuple(cents(payload[key]) for key in ("cashTotal", "cashOOO", "cashIP"))
+            if cash[0] != cash[1] + cash[2]:
+                raise ValueError("Invalid legal split")
+            money = (cents(payload["factMedicine"]), direction(payload, "dentists"),
+                     direction(payload, "clinicDocs"))
+            if any(value > cash[0] for value in money):
+                raise ValueError("Invalid medical amount")
+            entry = (first, last, cash, money)
+        except (ValueError, TypeError, KeyError, AttributeError, InvalidOperation, OverflowError):
+            pass
+        by_month.setdefault(day[:7], []).append((day, entry))
+
+    automatic = {
+        row["date"]: row for row in (integration or {}).get("cash_core_days", [])
+        if isinstance(row, dict) and isinstance(row.get("date"), str)
+    }
+    result = {}
+    for day in sorted(payer_dates):
+        month = day[:7]
+        try:
+            start = calendar_date.fromisoformat(month + "-01")
+            target = calendar_date.fromisoformat(day)
+        except (ValueError, TypeError):
+            continue
+        entries = [entry for observed, entry in by_month.get(month, []) if observed <= day]
+        if not entries or any(entry is None for entry in entries):
+            continue
+        cursor = start
+        for first, last in sorted((entry[0], entry[1]) for entry in entries):
+            if last < cursor:
+                continue
+            if first > cursor:
+                break
+            cursor = last + timedelta(days=1)
+            if cursor > target:
+                break
+        if cursor <= target:
+            continue
+        cash = tuple(sum(entry[2][i] for entry in entries) for i in range(3))
+        money = tuple(sum(entry[3][i] for entry in entries) for i in range(3))
+        if max(cash + money) > 9007199254740991:
+            continue
+        # A newer confirmed automatic fiscal total which disagrees with the
+        # archived total cannot supply a matching historical directional ratio.
+        if day in automatic:
+            try:
+                current = tuple(cents(automatic[day][key]) for key in ("cashTotal", "cashOOO", "cashIP"))
+            except (ValueError, TypeError, KeyError, InvalidOperation):
+                continue
+            if current != cash:
+                continue
+        result[day] = {"from": month + "-01", "to": day, "asOf": day,
+                       **dict(zip(("medicine", "dent", "structure"), (n / 100 for n in money)))}
+    return result
+
+
+def _management_ident_projection(status, owner):
+    """Owner sees operational diagnostics; staff receive only report inputs."""
+    if status is None or owner:
+        return status
+    return {
+        "service_state": "automatic_ready" if status.get("service_state") == "automatic_ready" else "unavailable",
+        "automatic_days": [
+            {"date": row["date"], "observed_at": row["observed_at"]}
+            for row in status.get("automatic_days", [])
+            if isinstance(row, dict) and "date" in row and "observed_at" in row
+        ],
+        **{key: status.get(key, []) for key in (
+            "cash_core_days", "billed_core_days", "completed_visit_days"
+        )},
+    }
+
+
 def _management_paid_patients_monthly(conn, intervals=None):
     # A late incremental slice can extend an earlier MTD source. It need not
     # itself begin on day 1; the complete covering is proven above.
@@ -1173,7 +1296,7 @@ def _render_server_reports():
 
     old_store = """function loadStore(){try{return JSON.parse(localStorage.getItem(STORAGE_KEY)||'{}')}catch{return {}}}
 function saveStore(v){localStorage.setItem(STORAGE_KEY,JSON.stringify(v))}"""
-    new_store = """let SERVER_STORE={},REPORT_CSRF='',DOCTOR_PAID_SNAPSHOTS={},DOCTOR_PAID_PERIODS=[],DOCTOR_SERVICE_DAYS=[],LAB_PAID_PERIODS=[],LAB_SERVICE_DAYS=[],PAID_PATIENTS_MONTHLY={},PAID_PATIENTS_BY_DATE={},MANAGEMENT_STAFF_LAYOUT={version:1,directions:{}},CAN_EDIT_MANAGEMENT_STAFF_LAYOUT=false,IDENT_INTEGRATION=null;
+    new_store = """let SERVER_STORE={},REPORT_CSRF='',DOCTOR_PAID_SNAPSHOTS={},DOCTOR_PAID_PERIODS=[],DOCTOR_SERVICE_DAYS=[],LAB_PAID_PERIODS=[],LAB_SERVICE_DAYS=[],PAID_PATIENTS_MONTHLY={},PAID_PATIENTS_BY_DATE={},PAID_CASH_BY_DATE={},MANAGEMENT_STAFF_LAYOUT={version:1,directions:{}},CAN_EDIT_MANAGEMENT_STAFF_LAYOUT=false,IDENT_INTEGRATION=null;
 function loadStore(){return SERVER_STORE}
 function saveStore(v){SERVER_STORE=v}
 async function reportApi(url,options={}){
@@ -1197,6 +1320,7 @@ async function loadServerStore(){
   LAB_SERVICE_DAYS=Array.isArray(payload.laboratoryServiceDays)?payload.laboratoryServiceDays:[];
   PAID_PATIENTS_MONTHLY=payload.paidPatientsMonthly||{};
   PAID_PATIENTS_BY_DATE=payload.paidPatientsByDate||{};
+  PAID_CASH_BY_DATE=payload.paidCashByDate||{};
   MANAGEMENT_STAFF_LAYOUT=payload.managementStaffLayout||{version:1,directions:{}};
   CAN_EDIT_MANAGEMENT_STAFF_LAYOUT=!!payload.canEditManagementStaffLayout;
   REPORT_CSRF=payload.csrf||'';
@@ -1366,6 +1490,9 @@ def register_report_storage(app):
         doctor_days, lab_days, ident_status = ident_az_reports.project(
             db(), doctor_days, lab_days, mappings, ignored, records=data
         )
+        paid_cash = _historical_paid_cash_by_date(db(), payer_by_date, ident_status)
+        owner = is_owner(getattr(g, "user", None))
+        visible_ident = _management_ident_projection(ident_status, owner)
         return jsonify(
             data=data,
             doctorPaidSnapshots=_management_doctor_paid_snapshots(db()),
@@ -1375,10 +1502,12 @@ def register_report_storage(app):
             laboratoryServiceDays=lab_days,
             paidPatientsMonthly=_management_paid_patients_monthly(db(), payer_intervals),
             paidPatientsByDate=payer_by_date,
+            paidCashByDate=paid_cash,
+            canViewIdentStatus=owner,
             managementStaffLayout=_load_management_staff_layout(db())[0],
             canEditManagementStaffLayout=_current_user_is_admin(),
             csrf=csrf_token(),
-            **({"identIntegration": ident_status} if ident_status is not None else {}),
+            **({"identIntegration": visible_ident} if visible_ident is not None else {}),
         )
 
     @app.put("/api/reports/management-staff-layout")
