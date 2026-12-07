@@ -1089,7 +1089,7 @@ class ReceiverTests(unittest.TestCase):
 
     def test_q08_wire_to_existing_period_adapter_no_fake_source(self):
         ds=v2.PAID_PERIOD_DATASET
-        self.assertEqual(v2.PAID_PERIOD_QUERY_HASHES,frozenset({v2.PAID_PERIOD_CANDIDATE_QUERY,v2.PAID_PERIOD_DIRECTION_QUERY,v2.PAID_PERIOD_ADVANCE_TRANSFER_QUERY}))
+        self.assertEqual(v2.PAID_PERIOD_QUERY_HASHES,frozenset({v2.PAID_PERIOD_CANDIDATE_QUERY,v2.PAID_PERIOD_DIRECTION_QUERY,v2.PAID_PERIOD_ADVANCE_TRANSFER_QUERY,v2.PAID_PERIOD_CORRECTIONS_QUERY}))
         query=v2.sha(b"synthetic Q08 test fixture; not a production SQL query")
         sid=ident(100)
         token=hashlib.sha256(b"synthetic Q08 token").hexdigest()
@@ -1171,7 +1171,7 @@ class ReceiverTests(unittest.TestCase):
 
     def test_q08_independent_store_and_existing_routes(self):
         ds=v2.PAID_PERIOD_DATASET
-        self.assertEqual(v2.PAID_PERIOD_QUERY_HASHES,frozenset({v2.PAID_PERIOD_CANDIDATE_QUERY,v2.PAID_PERIOD_DIRECTION_QUERY,v2.PAID_PERIOD_ADVANCE_TRANSFER_QUERY}))
+        self.assertEqual(v2.PAID_PERIOD_QUERY_HASHES,frozenset({v2.PAID_PERIOD_CANDIDATE_QUERY,v2.PAID_PERIOD_DIRECTION_QUERY,v2.PAID_PERIOD_ADVANCE_TRANSFER_QUERY,v2.PAID_PERIOD_CORRECTIONS_QUERY}))
         query=v2.sha(b"synthetic Q08 test fixture; not a production SQL query")
         sid=ident(100)
         token=hashlib.sha256(b"synthetic Q08 token").hexdigest()
