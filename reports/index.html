@@ -107,10 +107,10 @@ const mg=$('#marketingGrid');mg.innerHTML='';[['Стоматология — ц�
 }
 function getSelectedDate(){return $('#reportDate').value}
 function fillRecord(r){
-const d=derive(r),noManual=!Object.prototype.hasOwnProperty.call(loadStore(),r.date),autoWithoutManual=noManual&&!!window.azManagementIdentDaily?.day(r.date),visitWithoutManual=noManual&&!!window.azManagementIdentDaily?.visit?.(r.date),cashWithoutManual=noManual&&!!window.azManagementIdentDaily?.cash?.(r.date),paidOnly=typeof window.azDoctorHasPaidForDate==='function'&&window.azDoctorHasPaidForDate(r.date)&&noManual;
+const d=derive(r),noManual=!Object.prototype.hasOwnProperty.call(loadStore(),r.date),autoWithoutManual=noManual&&!!window.azManagementIdentDaily?.day(r.date),visitWithoutManual=noManual&&!!window.azManagementIdentDaily?.visit?.(r.date),cashWithoutManual=noManual&&!!window.azManagementIdentDaily?.cash?.(r.date),billedWithoutManual=noManual&&!!window.azManagementIdentDaily?.billed?.(r.date),paidOnly=typeof window.azDoctorHasPaidForDate==='function'&&window.azDoctorHasPaidForDate(r.date)&&noManual;
 
 if(typeof window.azPaidEconomicsForDate==='function')Object.assign(d,window.azPaidEconomicsForDate(r.date,paidOnly?null:r));
-document.querySelectorAll('[data-key]').forEach(inp=>{const k=inp.dataset.key,t=inp.dataset.type,provenPaidCount=['paidPatients','paidDentPatients','paidClinicPatients'].includes(k)&&d[k]!=null,visitValue=window.azManagementIdentDaily?.visitMetric?.(r.date,k,noManual?null:r),cashValue=window.azManagementIdentDaily?.cashMetric?.(r.date,k,noManual?null:r),sourceValue=visitValue!==undefined?visitValue:cashValue,paidKey=['dentRev','clinicRev','paidPatients','paidDentPatients','paidClinicPatients','dentAvg','clinicAvg'].includes(k),v=sourceValue!==undefined?sourceValue:autoWithoutManual&&inp.readOnly&&!provenPaidCount?null:(visitWithoutManual||cashWithoutManual)&&!provenPaidCount&&!(paidOnly&&paidKey)?null:paidOnly&&inp.readOnly&&!paidKey?null:d[k];if(sourceValue!==undefined)inp.readOnly=true;if(inp.readOnly){inp.value=autoWithoutManual&&v===null?'—':(visitWithoutManual||cashWithoutManual||sourceValue!==undefined)&&v===null?'—':t==='money'?money(v):t==='pct'?pct(v):count(v)}else{inp.value=v??''}});
+document.querySelectorAll('[data-key]').forEach(inp=>{const k=inp.dataset.key,t=inp.dataset.type,provenPaidCount=['paidPatients','paidDentPatients','paidClinicPatients'].includes(k)&&d[k]!=null,visitValue=window.azManagementIdentDaily?.visitMetric?.(r.date,k,noManual?null:r),cashValue=window.azManagementIdentDaily?.cashMetric?.(r.date,k,noManual?null:r),billedValue=window.azManagementIdentDaily?.billedMetric?.(r.date,k),sourceValue=visitValue!==undefined?visitValue:cashValue!==undefined?cashValue:billedValue,paidKey=['dentRev','clinicRev','paidPatients','paidDentPatients','paidClinicPatients','dentAvg','clinicAvg'].includes(k),v=sourceValue!==undefined?sourceValue:autoWithoutManual&&inp.readOnly&&!provenPaidCount?null:(visitWithoutManual||cashWithoutManual||billedWithoutManual)&&!provenPaidCount&&!(paidOnly&&paidKey)?null:paidOnly&&inp.readOnly&&!paidKey?null:d[k];if(sourceValue!==undefined)inp.readOnly=true;if(inp.readOnly){inp.value=autoWithoutManual&&v===null?'—':(visitWithoutManual||cashWithoutManual||billedWithoutManual||sourceValue!==undefined)&&v===null?'—':t==='money'?money(v):t==='pct'?pct(v):count(v)}else{inp.value=v??''}});
 if(typeof LAB_PAID_PERIODS!=='undefined'){
   const from=r.date.slice(0,7)+'-01',lab=window.azManagementLab?.view(from,r.date);
   for(const [field,key,formatter] of [['Orders','orders',count],['Paid','paid',money],['Services','services',money],['Avg','avg',money]]){
@@ -145,7 +145,7 @@ init();
 <script src="./management-staff-layout.js?v=20261110-1"></script>
 <script src="./doctor-balance.js?v=20261118-7"></script>
 <script src="./management-lab.js?v=20261125-lab-fix-1"></script>
-<script src="./period-view.js?v=20261125-lab-fix-1&amp;visits=20261205-1&amp;cash=20261205-1"></script>
+<script src="./period-view.js?v=20261125-lab-fix-1&amp;visits=20261205-1&amp;cash=20261205-1&amp;billed=20261207-1"></script>
 <script src="./management-mobile-layout.js?v=20261029-paid-two-views-3"></script>
 <script src="./secure-import.js?v=20260831-1"></script>
 <script id="az-ident-service-alert-script" src="/assets/ident-service-alert.js?v=20261207-1"></script>

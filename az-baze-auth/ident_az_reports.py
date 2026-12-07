@@ -879,6 +879,48 @@ def project_invoice_amounts(c, store, policy, records):
             "reason":"PATIENT_INVOICE_ALLOCATION_UNAVAILABLE"}
 
 
+def project_billed_core(c, store, policy):
+    """Existing billedTotal row: MTD sum of posted service lines after discounts.
+
+    Independent from partial invoice payment/debt attribution. Applied,
+    non-invalidated snapshots only; a missing day is not zero. Never create
+    or persist a report_data record.
+    """
+    sid=registered_stream(store,"service_lines_v1")
+    if sid is None:
+        return []
+    start=policy.get("comparison_from",policy["activate_from"])
+    heads=c.execute(
+        "SELECT h.day,h.full_snapshot_id,s.observed_at "
+        "FROM day_heads h JOIN snapshots s ON s.stream_id=h.stream_id "
+        "AND s.snapshot_id=h.full_snapshot_id WHERE h.stream_id=? "
+        "AND h.invalidated=0 AND h.day>=? AND s.coverage='full_window' "
+        "AND s.applied_at IS NOT NULL ORDER BY h.day",(sid,start))
+    days={}
+    for day,snap,observed in heads:
+        rows=snapshot_rows(c,sid,snap,day)
+        total=0
+        for row in rows:
+            d=row["data"]
+            v2.need(d["report_date"]==day and d["status"]=="posted","BILLED_DAY")
+            total+=v2.money(d["billed_amount"],10)
+        days[day]=(total,observed)
+    output=[]
+    for month in sorted({day[:7] for day in days}):
+        cursor=date.fromisoformat(month+"-01")
+        total=0
+        while cursor.isoformat() in days:
+            day=cursor.isoformat()
+            amount,observed=days[day]
+            total+=amount
+            if day>=policy["activate_from"]:
+                cents=_control_cents(v2.fmt(total,10))
+                v2.need(0<=cents<=9007199254740991,"BILLED_REPORT_RANGE")
+                output.append({"date":day,"billedTotal":cents/100,"observed_at":observed})
+            cursor+=timedelta(days=1)
+    return output
+
+
 def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
     """Failure or unconfigured integration leaves the old API rows intact."""
     metadata={"service_state":"not_activated","automatic_days":[]}
@@ -911,6 +953,12 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
             metadata["report_fact_controls"] = report_fact_controls(
                 conn, c, store, proof["comparison_from"])
             if records is not None:
+                try:
+                    metadata["billed_core_days"]=project_billed_core(
+                        c,store,v2.private_config(path))
+                except (sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+                    metadata["billed_core_days"]=[]
+                    metadata["billed_core_reason"]="BILLED_PROJECTION_UNAVAILABLE"
                 try:
                     # Stage the overlay: malformed or incomplete source input
                     # cannot leave a half-updated response.

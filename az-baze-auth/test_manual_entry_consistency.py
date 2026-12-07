@@ -114,7 +114,7 @@ class ManagementDialogSaveRegressionTests(unittest.TestCase):
             html=report_storage._render_server_reports()
         # The existing paid-period version stays pinned; the separate visits
         # revision forces a fresh asset rather than serving a cached old view.
-        self.assertIn('<script src="./period-view.js?v=20261125-lab-fix-1&amp;visits=20261205-1&amp;cash=20261205-1"></script>',html)
+        self.assertIn('<script src="./period-view.js?v=20261125-lab-fix-1&amp;visits=20261205-1&amp;cash=20261205-1&amp;billed=20261207-1"></script>',html)
         self.assertNotIn('<script src="./period-view.js?v=20261125-lab-fix-1"></script>',html)
         self.assertNotIn('period-view.js?v=20260918-1',html)
         self.assertIn("async function reportApi(url,options={})",html)

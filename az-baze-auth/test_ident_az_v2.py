@@ -939,6 +939,30 @@ class ReceiverTests(unittest.TestCase):
         self.assertNotIn(PATIENT,json.dumps(meta))
         self.assertNotIn("ord:1",json.dumps(meta))
 
+    def test_billed_core_is_independent_of_partial_paid_report(self):
+        start="2026-12-01"
+        end="2026-12-03"
+        a=service("osr:1",start,"ord:1",amount=100)
+        b=service("osr:2",D,"ord:2",amount=445580)
+        self.send(self.parts("service_lines_v1",[[a,b]],start=start,end=end)[0])
+        self.send(self.parts("service_payment_allocations_v1",[[sample("service_payment_allocations_v1")]],start=start,end=end)[0])
+        policy={"activate_from":start}
+        with self.store.connect() as c:
+            result=projection.project_billed_core(c,self.store,policy)
+        self.assertEqual([(r["date"],r["billedTotal"]) for r in result],
+                         [(start,100.0),(D,445680.0)])
+        self.assertTrue(all(set(r)=={"date","billedTotal","observed_at"} for r in result))
+        self.send(self.parts("service_lines_v1",[[]],seq=2,coverage="partial_window",
+                             start=D,end=end)[0])
+        with self.store.connect() as c:
+            self.assertEqual(projection.project_billed_core(c,self.store,policy),result)
+        with self.store.connect(False) as c:
+            c.execute("UPDATE day_heads SET invalidated=1 WHERE stream_id=? AND day=?",
+                (self.sids["service_lines_v1"],start))
+            c.commit()
+        with self.store.connect() as c:
+            self.assertEqual(projection.project_billed_core(c,self.store,policy),[])
+
     def test_unregistered_https_routes_are_closed(self):
         app=Flask(__name__)
         v2.register(app)

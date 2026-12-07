@@ -127,6 +127,19 @@ test('initial report date follows the Novosibirsk closed-day morning cutoff',()=
   assert.equal(view.initialDate({},new Date('2026-12-07T01:55:00Z')),'2026-12-06');
 });
 
+test('confirmed billed totals are not cash or paid services',()=>{
+  const d='2026-12-02';
+  view.configure([],{billed_core_days:[{date:d,billedTotal:445580}]});
+  assert.equal(view.billedMetric(d,'billedTotal'),445580);
+  assert.equal(view.billedMetric(d,'paidServicesTotal'),undefined);
+  assert.equal(view.cash(d),null);
+  assert.equal(view.billed('2026-12-03'),null);
+  assert.equal(view.periodBilled([],'2026-12-01','2026-12-31').value,445580);
+  assert.match(view.dateStatus(d,false),/выставлено счетов/);
+  view.configure([],{billed_core_days:[{date:d,billedTotal:445580},{date:d,billedTotal:1}]});
+  assert.equal(view.billed(d),null);
+});
+
 test('original paid fields and columns survive; no additional money widgets',()=>{
   const index=fs.readFileSync(path.join(__dirname,'index.html'),'utf8');
   const menu=fs.readFileSync(path.join(__dirname,'menu.html'),'utf8');
