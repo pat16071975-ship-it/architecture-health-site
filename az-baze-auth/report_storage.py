@@ -716,9 +716,9 @@ def _cash_paid_patients_by_date(conn, intervals):
         ):
             continue
 
-        if combined_coverage:
-            # Newly enabled reconstruction only fills gaps. Retain every
-            # previously available exact MIS endpoint (including doctor counts).
+        if combined_coverage or as_of != months[month][-1]["asOf"]:
+            # Fragmented coverage and earlier-endpoint fallback only fill gaps.
+            # Retain exact MIS endpoints, including existing doctor counts.
             snapshots = {
                 day: row for day, row in snapshots.items()
                 if not _cover_paid_patient_range(intervals, month_start, day)
