@@ -227,13 +227,25 @@ internal static class ContextCredentials
     private static string Purpose(ContextProfile p)=>"context-registration/"+p.Stream+"/"+p.Manifest;
     internal static bool Active(ContextProfile p)=>File.Exists(Marker(p))||Directory.Exists(Marker(p));
     internal static void Check(Settings cfg,CrmCredentials legacy,ContextProfile p)
+        =>CheckBinding(cfg,legacy.Registration,legacy.Bindings.Values.Select(x=>x.Stream),p);
+    internal static void CheckBinding(Settings cfg,CrmRegistration r,IEnumerable<string> legacyStreams,ContextProfile p)
     {
-        var r=legacy.Registration;
-        Guard.Require(p.Source==cfg.Source&&p.Source==r.Source&&p.Zone==cfg.ZoneName&&p.Zone==r.ZoneName&&
-            p.Text("organization_id")==cfg.Organization&&p.Text("organization_id")==r.Organization&&
-            p.Text("clinic_id")==r.Clinic&&p.Text("environment")==r.Environment&&p.Text("source_unit_id")==r.Unit&&
-            r.Origin.GetLeftPart(UriPartial.Authority)==ContextCatalog.Origin&&r.Branches.SequenceEqual(new[]{p.Branch})&&
-            cfg.Database=="PZ"&&p.Stream!=cfg.Stream&&!legacy.Bindings.Values.Any(x=>x.Stream==p.Stream),"CONTEXT_EXISTING_BINDING");
+        // Finance and MD CRM are independent tenant namespaces. The original
+        // Q1-Q6 contract binds source/epoch and zone to the financial identity,
+        // not the finance organization ID to the CRM organization ID.
+        // Authenticate the CRM tenant strictly against its own sealed binding.
+        Guard.Require(p.Source==cfg.Source,"CONTEXT_FINANCE_SOURCE");
+        Guard.Require(p.Source==r.Source,"CONTEXT_CRM_SOURCE");
+        Guard.Require(p.Zone==cfg.ZoneName,"CONTEXT_FINANCE_ZONE");
+        Guard.Require(p.Zone==r.ZoneName,"CONTEXT_CRM_ZONE");
+        Guard.Require(p.Text("organization_id")==r.Organization,"CONTEXT_CRM_ORGANIZATION");
+        Guard.Require(p.Text("clinic_id")==r.Clinic,"CONTEXT_CRM_CLINIC");
+        Guard.Require(p.Text("environment")==r.Environment,"CONTEXT_CRM_ENVIRONMENT");
+        Guard.Require(p.Text("source_unit_id")==r.Unit,"CONTEXT_CRM_UNIT");
+        Guard.Require(r.Origin.GetLeftPart(UriPartial.Authority)==ContextCatalog.Origin,"CONTEXT_CRM_ORIGIN");
+        Guard.Require(r.Branches.SequenceEqual(new[]{p.Branch}),"CONTEXT_CRM_BRANCH");
+        Guard.Require(cfg.Database=="PZ","CONTEXT_SQL_DATABASE");
+        Guard.Require(p.Stream!=cfg.Stream&&!legacyStreams.Contains(p.Stream,StringComparer.Ordinal),"CONTEXT_STREAM_COLLISION");
     }
     internal static byte[] Read(Settings cfg,ContextProfile p)
     {
