@@ -289,7 +289,10 @@ def service_health(now=None, store=None):
     result = {"state": "attention", "label": "ТРЕБУЕТ ВНИМАНИЯ",
               "dataset": "service_lines_v1",
               "slot": slot.isoformat(), "expected_date": require_day,
-              "last_success": None, "reason": "Нет подтверждённой автоматической выгрузки услуг."}
+              "last_success": None, "last_confirmed_date": None, "last_attempt": None,
+              "incomplete_days": 0, "incomplete_from": None, "incomplete_to": None,
+              "reason": "Нет подтверждённой автоматической выгрузки услуг.",
+              "action": "Ручная загрузка не требуется. При нарушении передачи нужна техническая проверка службы."}
     try:
         store = store or v2.configured_store()
         if store is None:
@@ -301,41 +304,59 @@ def service_health(now=None, store=None):
             result["reason"] = "Поток услуг IDENT не зарегистрирован."
             return result
         with store.connect() as c:
+            # The latest history packet may be unrelated to the expected
+            # date. Evaluate the exact day head, not the global latest packet.
             row = c.execute(
-                "SELECT coverage,applied_at,observed_at,start,end,snapshot_id,accepted_at "
-                "FROM snapshots WHERE stream_id=? ORDER BY last_seq DESC LIMIT 1",
-                (sid,)
+                "SELECT s.coverage,s.applied_at,s.observed_at,s.start,s.end,"
+                "s.snapshot_id,s.accepted_at,h.invalidated "
+                "FROM day_heads h JOIN snapshots s ON s.stream_id=h.stream_id "
+                "AND s.snapshot_id=h.latest_snapshot_id WHERE h.stream_id=? AND h.day=?",
+                (sid, require_day)
             ).fetchone()
-            latest = c.execute(
-                "SELECT max(accepted_at) FROM batches WHERE stream_id=?", (sid,)
-            ).fetchone()
-            accepted = _utc_datetime(latest[0] if latest else None)
             good = c.execute(
-                "SELECT max(observed_at) FROM snapshots "
-                "WHERE stream_id=? AND coverage='full_window' AND applied_at IS NOT NULL",
-                (sid,)
+                "SELECT h.day,s.observed_at FROM day_heads h JOIN snapshots s "
+                "ON s.stream_id=h.stream_id AND s.snapshot_id=h.full_snapshot_id "
+                "WHERE h.stream_id=? AND h.invalidated=0 AND h.day<=? "
+                "AND s.coverage='full_window' AND s.applied_at IS NOT NULL "
+                "ORDER BY h.day DESC LIMIT 1", (sid, require_day)
             ).fetchone()
-            result["last_success"] = good[0] if good else None
-            if row is None:
-                result["reason"] = "От IDENT ещё не поступали данные об услугах."
-            elif row[0] != v2.FULL or row[1] is None:
-                result["reason"] = "Последняя выгрузка услуг IDENT неполная."
-            elif (_utc_datetime(row[2]) and _utc_datetime(row[2]) >= slot
-                  and _utc_datetime(row[6]) and _utc_datetime(row[6]) >= slot
-                  and accepted and accepted >= slot
-                  and row[3] <= require_day < row[4]):
-                result["state"] = "ok"
-                result["label"] = "Данные IDENT получены"
-                result["reason"] = None
+            if good:
+                result["last_confirmed_date"], result["last_success"] = good
+            incomplete = c.execute(
+                "SELECT count(*),min(h.day),max(h.day) FROM day_heads h "
+                "JOIN snapshots s ON s.stream_id=h.stream_id AND s.snapshot_id=h.latest_snapshot_id "
+                "WHERE h.stream_id=? AND h.day<=? AND "
+                "(h.invalidated<>0 OR s.coverage<>'full_window' OR s.applied_at IS NULL)",
+                (sid, require_day)
+            ).fetchone()
+            result["incomplete_days"],result["incomplete_from"],result["incomplete_to"]=incomplete
+            result["last_attempt"]=row[2] if row else None
+            expected_ok=bool(row and row[0]==v2.FULL and row[1] is not None
+                and not row[7] and _utc_datetime(row[2]) and _utc_datetime(row[2])>=slot
+                and _utc_datetime(row[6]) and _utc_datetime(row[6])>=slot
+                and row[3]<=require_day<row[4])
+            if expected_ok:
+                if not result["incomplete_days"]:
+                    result.update(state="ok",label="Данные IDENT получены",reason=None,action=None)
+                else:
+                    result.update(state="updating",label="Восстановление истории IDENT",
+                        reason="Услуги за "+require_day+" получены. Неполные исторические дни: "+
+                        str(result["incomplete_days"])+" ("+result["incomplete_from"]+" — "+
+                        result["incomplete_to"]+").",
+                        action="Ручная загрузка не требуется. Служба повторяет получение неполных дней; подтверждённые снимки сохранены.")
                 return result
-            elif now < due:
-                result["state"] = "updating"
-                result["label"] = "Обновление данных IDENT"
-                result["reason"] = "Ожидается завершение выгрузки за " + require_day
+            if row and (row[0]!=v2.FULL or row[1] is None or row[7]):
+                result["reason"]="Выгрузка услуг за "+require_day+" неполная или требует обновления."
+                result["action"]="Ручная загрузка не требуется. Неполный пакет не заменяет подтверждённый снимок; служба повторяет получение."
+                if now<due:
+                    result.update(state="updating",label="Обновление данных IDENT")
+            elif now<due:
+                result.update(state="updating",label="Обновление данных IDENT",
+                              reason="Ожидается завершение выгрузки за "+require_day,
+                              action="Никаких действий не требуется.")
             else:
-                result["reason"] = ("Не получена полная выгрузка услуг IDENT "
-                                    "после " + slot.strftime("%d.%m %H:%M")
-                                    + " (Новосибирск) за " + require_day)
-    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError):
+                result["reason"]=("Не получена полная выгрузка услуг IDENT после "+
+                    slot.strftime("%d.%m %H:%M")+" (Новосибирск) за "+require_day)
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, v2.Rejected):
         result["reason"] = "Невозможно получить состояние автоматической выгрузки IDENT."
     return result
