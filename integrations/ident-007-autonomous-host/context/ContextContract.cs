@@ -37,6 +37,7 @@ internal sealed class ContextCatalog
     internal static ContextCatalog Current=>instance.Value;
     internal readonly Dictionary<string,ContextQuery> Queries=new(StringComparer.Ordinal);
     internal readonly Dictionary<string,ContextProfile> Profiles=new(StringComparer.Ordinal);
+    internal readonly string ProbeScript;
     private static byte[] Resource(string name)
     {
         using var s=typeof(ContextCatalog).Assembly.GetManifestResourceStream("ident.context."+name)??throw new Blocked("CONTEXT_RESOURCE");
@@ -54,6 +55,9 @@ internal sealed class ContextCatalog
             Guard.Require(e.Length>0&&e.Length<=Guard.MaxPayload,"CONTEXT_ARCHIVE_SIZE");
             using var s=e.Open();using var m=new MemoryStream();s.CopyTo(m);return m.ToArray();
         }
+        byte[] probe=Entry("Probe-AZ-CRM-06-12-A.ps1");
+        Guard.Require(Guard.Hash(probe)=="496e57c81c8361bc7a505154152e34068000770a55f02eade20fdf45beba6c37","CONTEXT_PROBE_HASH");
+        ProbeScript=new UTF8Encoding(false,true).GetString(probe).TrimStart('\ufeff');
         using var manifest=Guard.Parse(Resource("manifest"));
         using var map=Guard.Parse(Entry("mapping.json"));
         var mapping=map.RootElement.GetProperty("queries").EnumerateArray().ToDictionary(x=>x.GetProperty("record_kind").GetString()!,StringComparer.Ordinal);
@@ -62,7 +66,7 @@ internal sealed class ContextCatalog
         {
             var f=Guard.Object(x,"profile","kind","sql_sha256","fields");
             string code=Guard.Text(f,"profile"),kind=Guard.Text(f,"kind"),hash=Guard.Text(f,"sql_sha256");
-            Guard.Require(Regex.IsMatch(kind,@"\A[a-z_]+\z")&&code is "Q7" or "Q8" or "Q9"&&Guard.Hex(hash),"CONTEXT_MANIFEST");
+            Guard.Require(Regex.IsMatch(kind,@"\A[a-z_]+\z")&&(code is "Q7" or "Q8" or "Q9")&&Guard.Hex(hash),"CONTEXT_MANIFEST");
             var fields=f["fields"].EnumerateArray().Select(v=>v.GetString()!).ToArray();
             Guard.Require(fields.Length>0&&fields[0]=="external_pk"&&fields.Distinct(StringComparer.Ordinal).Count()==fields.Length,"CONTEXT_ALIASES");
             Guard.Require(mapping.TryGetValue(kind,out var a)&&a.GetProperty("query_sha256").GetString()==hash&&
@@ -107,8 +111,15 @@ internal sealed class ContextCatalog
 internal sealed record ContextScope(string record_kind,string branch_id,int mode,string? from,string? to,
     string? external_pk,string? patient_id,string? interest_revision,string? provider_id=null,string? channel_uid=null,string? own_phone=null,int? phone_side=null)
 {
+    private static DateTimeOffset FloorSql(DateTimeOffset utc,TimeZoneInfo zone)
+    {
+        DateTime local=Crm.Local(utc,zone);
+        DateTime rounded=new System.Data.SqlTypes.SqlDateTime(local).Value;
+        if(rounded>local)rounded=new System.Data.SqlTypes.SqlDateTime(local.AddMilliseconds(-4)).Value;
+        return Crm.LocalToUtc(rounded,zone);
+    }
     internal static ContextScope Window(ContextQuery q,ContextProfile p,DateTimeOffset a,DateTimeOffset b)=>
-        new(q.Kind,p.Branch,0,Guard.UtcText(a),Guard.UtcText(b),null,null,null);
+        new(q.Kind,p.Branch,0,Guard.UtcText(FloorSql(a,Guard.Zone(p.Zone))),Guard.UtcText(FloorSql(b,Guard.Zone(p.Zone))),null,null,null);
     internal static ContextScope Known(ContextQuery q,ContextProfile p,string pk)=>new(q.Kind,p.Branch,1,null,null,pk,null,null);
     internal static ContextScope Patient(ContextQuery q,ContextProfile p,string pk,string revision)=>new(q.Kind,p.Branch,2,null,null,null,pk,revision);
     internal string Key=>record_kind+"/"+mode.ToString(Guard.Inv)+"/"+(external_pk??patient_id??"window");
