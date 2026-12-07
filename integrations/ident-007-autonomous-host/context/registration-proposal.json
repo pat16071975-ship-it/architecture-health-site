@@ -1,0 +1,98 @@
+{
+  "status": "SOURCE_ONLY_PROPOSED_NOT_REGISTERED",
+  "archive_sha256": "4a6988e3d7643ea8ea7184428b012da142fe220109dadac7c012a5a8c4514dda",
+  "dataset": "md_crm_context_v1",
+  "batches": "https://az.md-mos.ru/api/ident-bridge/v1/crm/context/v1/batches",
+  "status_url": "https://az.md-mos.ru/api/ident-bridge/v1/crm/context/v1/status",
+  "interests": "existing Q2 credential /api/ident-bridge/v1/crm/interests",
+  "period_seconds": 300,
+  "registrations": [
+    {
+      "contract_version": 1,
+      "environment": "production",
+      "organization_id": "8608b2b3-6433-428f-9b0a-aa9a4ea3f25c",
+      "clinic_id": "244bd909-33d2-4c7b-8129-c6b9ab244b1d",
+      "source_id": "5618ea99-ae0d-4f9e-87d7-94ad78d03ec0",
+      "source_unit_id": "PZ",
+      "source_timezone": "Asia/Novosibirsk",
+      "allowed_branch_ids": [
+        "2"
+      ],
+      "enabled": false,
+      "call_accounts": [],
+      "chat_accounts": [],
+      "whole_registry_context_authorized": false,
+      "credential_sha256": null,
+      "entity_type": "communication_context",
+      "stream_id": "f4ed568c-7ea0-5695-80ec-9cd33c0ad40b",
+      "query_sha256": "d4cf9374e394ff6210f636dc460cd6a06dc379688e3cda2d7038c24040e68ea6",
+      "enabled_kinds": [
+        "communication_comment",
+        "chat_comment"
+      ]
+    },
+    {
+      "contract_version": 1,
+      "environment": "production",
+      "organization_id": "8608b2b3-6433-428f-9b0a-aa9a4ea3f25c",
+      "clinic_id": "244bd909-33d2-4c7b-8129-c6b9ab244b1d",
+      "source_id": "5618ea99-ae0d-4f9e-87d7-94ad78d03ec0",
+      "source_unit_id": "PZ",
+      "source_timezone": "Asia/Novosibirsk",
+      "allowed_branch_ids": [
+        "2"
+      ],
+      "enabled": false,
+      "call_accounts": [],
+      "chat_accounts": [],
+      "whole_registry_context_authorized": false,
+      "credential_sha256": null,
+      "entity_type": "workflow_context",
+      "stream_id": "f34c3581-5fa8-519b-abac-c7117d1baa08",
+      "query_sha256": "b8f795f3b35db469ec24a391f054af178828cf40f7493d9e2523f34bdc03a615",
+      "enabled_kinds": [
+        "manual_ticket",
+        "manual_ticket_message",
+        "online_ticket",
+        "appointment_context",
+        "reception_confirmation",
+        "crm_job",
+        "crm_job_comment",
+        "delay_appointment"
+      ]
+    },
+    {
+      "contract_version": 1,
+      "environment": "production",
+      "organization_id": "8608b2b3-6433-428f-9b0a-aa9a4ea3f25c",
+      "clinic_id": "244bd909-33d2-4c7b-8129-c6b9ab244b1d",
+      "source_id": "5618ea99-ae0d-4f9e-87d7-94ad78d03ec0",
+      "source_unit_id": "PZ",
+      "source_timezone": "Asia/Novosibirsk",
+      "allowed_branch_ids": [
+        "2"
+      ],
+      "enabled": false,
+      "call_accounts": [],
+      "chat_accounts": [],
+      "whole_registry_context_authorized": false,
+      "credential_sha256": null,
+      "entity_type": "patient_treatment_context",
+      "stream_id": "fc33cb6e-1a29-5f76-98db-b7f8d6e56931",
+      "query_sha256": "182e4d37e12b1e555116a4dc3bab9b3d8b8734250aec9288cad6e4d8c300ec76",
+      "enabled_kinds": [
+        "treatment_plan_context",
+        "treatment_plan_stage",
+        "treatment_episode_link",
+        "treatment_service_link",
+        "contact_group",
+        "contact_topic",
+        "job_type",
+        "cancel_reason",
+        "profession",
+        "direction",
+        "staff_ref"
+      ]
+    }
+  ]
+}
