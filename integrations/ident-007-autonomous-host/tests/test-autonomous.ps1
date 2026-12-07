@@ -127,6 +127,17 @@ try{
     if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $azSealed -Algorithm SHA256).Hash -cne $azHash){throw 'LAB_AZ_REGISTRATION_CHANGED'}
     & $installed --az-v2-authorize-delivery service_lines_v1
     if($LASTEXITCODE -ne 0){throw 'LAB_AZ_AUTHORIZE'}
+    $azMarker=Join-Path $root 'ident007.az-v2.service_lines_v1.delivery'
+    $azMarkerHash=(Get-FileHash -LiteralPath $azMarker -Algorithm SHA256).Hash
+    & $installed --az-v2-prepare-q08
+    if($LASTEXITCODE -ne 0){throw 'LAB_Q08_PREPARE'}
+    $q08Sealed=Join-Path $root 'ident007.az-v2.q08.registration.bin'
+    $q08Hash=(Get-FileHash -LiteralPath $q08Sealed -Algorithm SHA256).Hash
+    & $installed --az-v2-prepare-q08
+    if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $q08Sealed -Algorithm SHA256).Hash -cne $q08Hash){throw 'LAB_Q08_REGISTRATION_CHANGED'}
+    & $installed --az-v2-authorize-delivery paid_services_period_v1
+    if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $azSealed -Algorithm SHA256).Hash -cne $azHash -or
+       (Get-FileHash -LiteralPath $azMarker -Algorithm SHA256).Hash -cne $azMarkerHash){throw 'LAB_Q08_LEGACY_REGISTRATION_CHANGED'}
     Run @('-Mode','Enable')
     WaitAck
     $progress=@(& $installed --progress)
@@ -137,8 +148,8 @@ try{
     if($crmCheckpoint.Count -ne 1){throw 'LAB_CRM_CHECKPOINT_MISSING'}
     $crmCheckpointHash=(Get-FileHash -LiteralPath $crmCheckpoint[0] -Algorithm SHA256).Hash
     $azAck=@(Get-ChildItem -LiteralPath (Join-Path $root 'state') -Directory -Filter 'az-v2-*' | ForEach-Object {Join-Path $_.FullName 'ack-0000000000000001.bin'} | Where-Object {Test-Path -LiteralPath $_ -PathType Leaf})
-    if($azAck.Count -ne 1){throw 'LAB_AZ_ACK_MISSING'}
-    $azAckHash=(Get-FileHash -LiteralPath $azAck[0] -Algorithm SHA256).Hash
+    if($azAck.Count -ne 2){throw 'LAB_AZ_Q08_ACK_MISSING'}
+    $azAckHash=@($azAck | ForEach-Object {(Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash})
     Write-Output 'AUTONOMOUS_LAB_FIRST_DELIVERY=PASS; REAL_DPAPI=YES; ORIGINAL_CYCLE=YES; RECEIVER=IN_PROCESS_FAKE; CRM_PROTECTED_CHECKPOINT=PASS; AZ_V2_PROTECTED_ACK=PASS'
     Run @('-Mode','Disable')
     Run @('-Mode','Enable')
@@ -146,7 +157,12 @@ try{
     $progress=@(& $installed --progress)
     if($LASTEXITCODE -ne 0 -or 'LOCAL_SEQUENCE=1; ACKED_SEQUENCE=1' -cnotin $progress -or (Get-FileHash -LiteralPath $ack -Algorithm SHA256).Hash -cne $ackHash){throw 'LAB_RESTART_CHANGED_ACK'}
     if((Get-FileHash -LiteralPath $crmCheckpoint[0] -Algorithm SHA256).Hash -cne $crmCheckpointHash -or (Get-FileHash -LiteralPath $crmSealed -Algorithm SHA256).Hash -cne $crmHash){throw 'LAB_CRM_RESTART_CHANGED'}
-    if((Get-FileHash -LiteralPath $azAck[0] -Algorithm SHA256).Hash -cne $azAckHash -or (Get-FileHash -LiteralPath $azSealed -Algorithm SHA256).Hash -cne $azHash){throw 'LAB_AZ_RESTART_CHANGED'}
+    for($i=0;$i -lt $azAck.Count;$i++){
+        if((Get-FileHash -LiteralPath $azAck[$i] -Algorithm SHA256).Hash -cne $azAckHash[$i]){throw 'LAB_AZ_RESTART_CHANGED'}
+    }
+    if((Get-FileHash -LiteralPath $azSealed -Algorithm SHA256).Hash -cne $azHash -or
+       (Get-FileHash -LiteralPath $azMarker -Algorithm SHA256).Hash -cne $azMarkerHash -or
+       (Get-FileHash -LiteralPath $q08Sealed -Algorithm SHA256).Hash -cne $q08Hash){throw 'LAB_Q08_RESTART_CHANGED'}
     Write-Output 'AUTONOMOUS_LAB_RESTART=PASS; ACK_UNCHANGED=YES; CRM_CHECKPOINT_UNCHANGED=YES; AZ_V2_ACK_UNCHANGED=YES'
     Run @('-Mode','Disable')
     Write-Output 'AUTONOMOUS_LAB=PASS; REAL_IDENT=NONE; HTTP=NONE; SYSTEM_ACL_WRITES=NONE; EX18_4=UNTOUCHED'

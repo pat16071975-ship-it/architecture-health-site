@@ -410,6 +410,14 @@ internal static class AzReportLab
     {
         using var keys=new AzPatientKeys(Org,Source,Enumerable.Repeat((byte)7,32).ToArray());
         TestPaidPeriod(keys);
+        // Month boundary, exact MTD endpoints and closed-day cadence.
+        var q08Plan=AzReportSchedule.Plan(AzPaidPeriod.Dataset,new DateOnly(2026,12,1),
+            Array.Empty<AzV2Packet>(),Now,Zone);
+        Check(q08Plan?.From==new DateOnly(2026,12,1)&&q08Plan.End==new DateOnly(2026,12,3),"Q08_MTD_PLAN");
+        var firstOfMonth=new DateTimeOffset(2026,11,30,20,0,0,TimeSpan.Zero);
+        var previous=AzReportSchedule.Plan(AzPaidPeriod.Dataset,new DateOnly(2026,11,1),
+            Array.Empty<AzV2Packet>(),firstOfMonth,Zone);
+        Check(previous?.From==new DateOnly(2026,11,1)&&previous.End==new DateOnly(2026,12,1),"Q08_MONTH_BOUNDARY");
         var s=Services(keys);
         TestServiceRevision(keys);
         TestInvoiceHistoryChanges(keys);
@@ -622,6 +630,32 @@ internal static class AzReportLab
         Check(creds.Bindings.Count==7&&creds.Bindings.Values.Select(b=>b.Stream).Distinct().Count()==7,"PROTECTED_REGISTRATION");
         var b=creds.Bindings["service_lines_v1"];creds.VerifyActivation(b.Dataset);
         using var keys=creds.PatientKeys();var result=ServiceR2(keys);
+        if(AzReportCredentials.IsActive(AzPaidPeriod.Dataset))
+        {
+            using var q08=AzReportCredentials.OpenQ08(cfg);
+            var qb=q08.Bindings[AzPaidPeriod.Dataset];q08.VerifyActivation(qb.Dataset);
+            using var qkeys=q08.PatientKeys();
+            Check(qkeys.Get(201)==keys.Get(201)&&qb.Stream!=b.Stream&&qb.TokenHash!=b.TokenHash,
+                "Q08_SEPARATE_CREDENTIALS_SAME_HMAC");
+            var qwindow=new AzWindow(new DateOnly(Day.Year,Day.Month,1),Day.AddDays(1));
+            // Synthetic empty partial is not an authoritative zero.
+            var qresult=new AzReportData(AzPaidPeriod.Dataset,qwindow,At,Now,"partial_window",
+                new List<Dictionary<string,object?>>(),new[]{"evidence_complete"});
+            var qstore=new AzV2PrivateFiles(Path.Combine(PrivateStore.State,"az-v2-"+qb.Stream),
+                qb,q08.StoreBinding(qb),cfg.MaxBytes,cfg.Reserve);
+            var qbox=Open(qb,qstore,DateTimeOffset.UtcNow);
+            if(qbox.LastSequence==0)
+            {
+                var parts=AzReportWire.Pack(qb,qresult,1,DateTimeOffset.UtcNow);
+                qbox.Append(parts,DateTimeOffset.UtcNow);
+                qbox=Open(qb,qstore,DateTimeOffset.UtcNow);
+                Check(qbox.PendingBytes(DateTimeOffset.UtcNow).SequenceEqual(parts[0]),"Q08_EXACT_RETRY");
+                qbox.Ack(Ack(qb,parts[0]),DateTimeOffset.UtcNow);
+            }
+            qbox=Open(qb,qstore,DateTimeOffset.UtcNow);
+            Check(qbox.Acked==1&&!qbox.HasPending&&qbox.History().Length==1,"Q08_PROTECTED_ACK_RESTART");
+            Console.WriteLine("AZ_Q08_PROTECTED=PASS; SEPARATE_REGISTRATION=PASS; SAME_HMAC=PASS; EXACT_ACK=PASS; SQL=NONE");
+        }
         var store=new AzV2PrivateFiles(Path.Combine(PrivateStore.State,"az-v2-"+b.Stream),b,creds.StoreBinding(b),cfg.MaxBytes,cfg.Reserve);
         var box=Open(b,store,DateTimeOffset.UtcNow);
         if(box.LastSequence==0)

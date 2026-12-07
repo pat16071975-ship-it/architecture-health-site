@@ -318,8 +318,41 @@ internal static class AzReportSchedule
         return correction??normal;
     }
 
+    // Q08 windows are exact month-to-date aggregates, never rolling
+    // 31-day sums. Keep the existing finance slots, refresh the current
+    // closed endpoint first, then catch up missing historical endpoints.
+    private static AzWindow? PlanPaidPeriod(DateOnly start,AzV2Packet[] history,DateTimeOffset now,TimeZoneInfo zone)
+    {
+        var today=Guard.LocalDay(now,zone);
+        Guard.Require(start.Day==1,"Q08_HISTORY_START");
+        if(today<=start)return null;
+        static DateOnly MonthStart(DateOnly end)
+        {var last=end.AddDays(-1);return new(last.Year,last.Month,1);}
+        var known=history.Where(p=>p.From.HasValue&&p.End.HasValue)
+            .GroupBy(p=>(p.From!.Value,p.End!.Value))
+            .ToDictionary(g=>g.Key,g=>g.Last().Observed);
+        var current=(MonthStart(today),today);
+        DateTimeOffset? seen=known.TryGetValue(current,out var at)?at:null;
+        if(IndependentStreams.DueAtAzSlot(now,seen,zone))return new(current.Item1,current.Item2);
+        // Initial catch-up includes partial observations as attempts, not
+        // as proof of full coverage. Each endpoint has its own identity.
+        for(var end=start.AddDays(1);end<today;end=end.AddDays(1))
+        {
+            var key=(MonthStart(end),end);
+            if(!known.ContainsKey(key))return new(key.Item1,key.Item2);
+        }
+        // Historical corrections use the same protected queue, without
+        // delaying the regular slot or recomputing a just-observed period.
+        for(var end=start.AddDays(1);end<today;end=end.AddDays(1))
+        {
+            var key=(MonthStart(end),end);
+            if(now-known[key]>=TimeSpan.FromDays(30))return new(key.Item1,key.Item2);
+        }
+        return null;
+    }
     internal static AzWindow? Plan(string dataset,DateOnly start,AzV2Packet[] history,DateTimeOffset now,TimeZoneInfo zone)
     {
+        if(dataset==AzPaidPeriod.Dataset)return PlanPaidPeriod(start,history,now,zone);
         if(AzReportQueries.Dictionary(dataset))
             return IndependentStreams.DueAtAzSlot(now,history.LastOrDefault()?.Observed,zone)?AzWindow.Dictionary():null;
         // The classified visit profile covers only closed local calendar days.

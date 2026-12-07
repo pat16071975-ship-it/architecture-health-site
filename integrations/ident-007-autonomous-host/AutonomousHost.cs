@@ -246,7 +246,7 @@ internal static class AutonomousHost
                 return 0;
             }
 #endif
-            if((args.Length==1&&args[0]=="--az-v2-prepare")||(args.Length==2&&args[0]=="--az-v2-authorize-delivery"))
+            if((args.Length==1&&(args[0]=="--az-v2-prepare"||args[0]=="--az-v2-prepare-q08"))||(args.Length==2&&args[0]=="--az-v2-authorize-delivery"))
             {
                 var id=ReadIdentity();
                 // Registration-only preparation can run from a verified staged
@@ -254,7 +254,7 @@ internal static class AutonomousHost
                 // Bind to the original config; do not read/recover that journal,
                 // read the v1 secrets or change its service/activation state.
                 PrivateStore.VerifyLayout();
-                var cfg=args[0]=="--az-v2-prepare"
+                var cfg=args[0] is "--az-v2-prepare" or "--az-v2-prepare-q08"
                     ? Settings.Read(PrivateStore.Read(PrivateStore.ConfigPath,8192,false))
                     : Provision.CheckLocal();
                 HistoryQueueBridge.RequireIdentity(id,cfg);
@@ -262,6 +262,7 @@ internal static class AutonomousHost
                 AutonomousLab.RequireSynthetic(cfg);
 #endif
                 if(args[0]=="--az-v2-prepare")AzReportCredentials.Prepare(cfg);
+                else if(args[0]=="--az-v2-prepare-q08")AzReportCredentials.PrepareQ08(cfg);
                 else AzReportCredentials.Authorize(cfg,args[1]);
                 return 0;
             }
