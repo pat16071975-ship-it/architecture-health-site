@@ -453,7 +453,7 @@ internal static class AzReportLab
         var correction=Corrected(returnRows,discountRows);
         var byProvider=correction.Rows.ToDictionary(r=>Field(r,"provider_id")??throw new Blocked("LAB_Q08_PROVIDER_MISSING"));
         Check(correction.Coverage=="partial_window"&&Field(byProvider["72"],"paid")==AzMoney.Format(Money("130"))&&
-            Field(byProvider["71"],"paid")==AzMoney.Format(Money("0"))&&
+            !byProvider.ContainsKey("71")&&correction.Rows.Count==1&&
             Field(byProvider["72"],"opening")==AzMoney.Format(Money("350"))&&
             Field(byProvider["72"],"closing")==AzMoney.Format(Money("320")),"Q08_RETURN_DEFERRED_DISTINCT");
         // Later return is linked but does not affect the earlier endpoint.
