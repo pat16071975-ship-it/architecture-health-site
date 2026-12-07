@@ -5,7 +5,7 @@
   'use strict';
   const OLD='Назыров Уктам Алиевич';
   const CORRECT='Назыров Уктамжон Жумавоевич';
-  let verified=new Map(), serviceDays=new Map(), comparisons=new Map(), visitDays=new Map(), cashDays=new Map();
+  let verified=new Map(), serviceDays=new Map(), comparisons=new Map(), visitDays=new Map(), cashDays=new Map(), billedDays=new Map();
   const cashFields=['cashTotal','cashOOO','cashIP'];
   function moneyCents(v){
     if(v===null||v===undefined||v===''||typeof v==='boolean')return null;
@@ -28,7 +28,19 @@
       new Date(value+'T12:00:00Z').toISOString().slice(0,10)===value;
   }
   function configure(days,integration){
-    verified=new Map();serviceDays=new Map();comparisons=new Map();visitDays=new Map();cashDays=new Map();
+    verified=new Map();serviceDays=new Map();comparisons=new Map();visitDays=new Map();cashDays=new Map();billedDays=new Map();
+    if(Array.isArray(integration?.billed_core_days)){
+      const seen=new Set(),dupes=new Set();
+      for(const row of integration.billed_core_days){
+        if(!validDate(row?.date))continue;
+        if(seen.has(row.date)){dupes.add(row.date);continue;}
+        seen.add(row.date);
+        const cents=moneyCents(row.billedTotal);
+        if(cents===null)continue;
+        billedDays.set(row.date,Object.freeze({date:row.date,billedTotal:cents/100}));
+      }
+      for(const d of dupes)billedDays.delete(d);
+    }
     if(Array.isArray(integration?.cash_core_days)){
       const seen=new Set(),dupes=new Set();
       for(const row of integration.cash_core_days){
@@ -162,13 +174,59 @@
     values.factTotal=values.cashTotal;
     return {values,dates,aligned};
   }
+  function billed(date){return billedDays.get(date)||null}
+  function latestBilled(month){
+    const d=[...billedDays.keys()].filter(x=>x.slice(0,7)===month).sort().pop();
+    return d?billed(d):null;
+  }
+  function billedMetric(date,key){
+    if(key!=='billedTotal')return undefined;
+    return billed(date)?.billedTotal;
+  }
+  function periodBilled(rows,from,to){
+    const selected=new Map((rows||[]).filter(r=>validDate(r?.date)&&r.date>=from&&r.date<=to)
+      .map(r=>[r.date.slice(0,7),r]));
+    const months=new Set(selected.keys());
+    for(const d of billedDays.keys())if(d>=from&&d<=to)months.add(d.slice(0,7));
+    let total=0,used=false;
+    const dates=[];
+    for(const month of [...months].sort()){
+      const manual=selected.get(month),automatic=latestBilled(month);
+      const auto=automatic&&automatic.date>=from&&automatic.date<=to&&(!manual||automatic.date>=manual.date);
+      const source=auto?automatic:manual;
+      if(!source)continue;
+      if(auto)used=true;
+      dates.push(source.date);
+      const n=moneyCents(source.billedTotal);
+      total=total===null||n===null?null:total+n;
+      if(total!==null&&!Number.isSafeInteger(total))total=null;
+    }
+    return used?{value:total===null?null:total/100,dates}:null;
+  }
   function latestDate(store){
     const dates=Object.keys(store||{}).filter(validDate);
     for(const date of verified.keys())if(day(date))dates.push(date);
     for(const date of visitDays.keys())dates.push(date);
     for(const date of cashDays.keys())dates.push(date);
+    for(const date of billedDays.keys())dates.push(date);
     for(const [date,row] of comparisons)if(row?.status==='different'||row?.reason)dates.push(date);
     return dates.sort().pop()||null;
+  }
+  function initialDate(store,now=new Date()){
+    const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Novosibirsk',
+      year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'}).formatToParts(now);
+    const get=k=>parts.find(p=>p.type===k)?.value||'';
+    const today=get('year')+'-'+get('month')+'-'+get('day');
+    if(!validDate(today))return latestDate(store);
+    const previous=new Date(today+'T12:00:00Z');
+    previous.setUTCDate(previous.getUTCDate()-1);
+    const cutoff=Number(get('hour'))<15?previous.toISOString().slice(0,10):today;
+    const dates=Object.keys(store||{}).filter(validDate);
+    for(const d of verified.keys())if(day(d))dates.push(d);
+    for(const d of visitDays.keys())dates.push(d);
+    for(const d of cashDays.keys())dates.push(d);
+    for(const d of billedDays.keys())dates.push(d);
+    return dates.filter(d=>d<=cutoff).sort().pop()||cutoff;
   }
   function clinicToday(){
     const parts=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Novosibirsk',
@@ -209,14 +267,15 @@
   }
   function dateStatus(date,manual){
     const status=serviceDateStatus(date,manual);
-    if(!visit(date)&&!cash(date))return status;
+    if(!visit(date)&&!cash(date)&&!billed(date))return status;
     const prefix=status||(manual?'Ручная запись сохранена.':'Ручная запись отсутствует.');
     const asOf=date.split('-').reverse().join('.');
     return prefix+(visit(date)?' IDENT: завершённые приёмы по '+asOf+' (с начала месяца).':'')+
       (cash(date)?' IDENT: кассовый Факт и ООО/ИП по '+asOf+
-      ' (с начала месяца). Счета и зачтённые оплаты отдельно.':'');
+      ' (с начала месяца). Оплаты по счетам отдельно.':'')+
+      (billed(date)?' IDENT: выставлено счетов по '+asOf+' (с начала месяца).':'');
   }
-  const api={configure,day,visit,latestVisit,visitMetric,periodVisits,cash,latestCash,cashMetric,periodCash,latestDate,displayName,stableName,dateStatus};
+  const api={configure,day,visit,latestVisit,visitMetric,periodVisits,cash,latestCash,cashMetric,periodCash,billed,latestBilled,billedMetric,periodBilled,latestDate,initialDate,displayName,stableName,dateStatus};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;
   if(typeof window!=='undefined')window.azManagementIdentDaily=api;
 })();

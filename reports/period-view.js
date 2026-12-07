@@ -358,7 +358,7 @@
   function doctorPeriodData(def,year){
     const data=periodData(def,year),from=`${year}-${String(def.sm).padStart(2,'0')}-01`,to=paidMonthEnd(`${year}-${String(def.em).padStart(2,'0')}-01`);
     const pd={...data,bounds:{from,to},paidParts:doctorPeriodParts(data.rows,{from,to})};
-    return {...pd,visits:window.azManagementIdentDaily?.periodVisits?.(data.rows,from,to),cashPeriod:window.azManagementIdentDaily?.periodCash?.(data.rows,from,to),economics:paidEconomicsForPeriod(pd,year)};
+    return {...pd,visits:window.azManagementIdentDaily?.periodVisits?.(data.rows,from,to),cashPeriod:window.azManagementIdentDaily?.periodCash?.(data.rows,from,to),billedPeriod:window.azManagementIdentDaily?.periodBilled?.(data.rows,from,to),economics:paidEconomicsForPeriod(pd,year)};
   }
 
 
@@ -366,6 +366,7 @@
   function addSub(tbody,label,cls,colspan){const tr=document.createElement('tr');tr.className='sub-row '+cls;tr.innerHTML=`<td colspan="${colspan}">${label}</td>`;tbody.appendChild(tr)}
   function addMetric(tbody,label,cls,pds,getter,formatter,important=false,key='',doctorMetric=false){
     const values=pds.map(pd=>{
+      if(pd.billedPeriod&&key==='billedTotal')return pd.billedPeriod.value;
       if(pd.cashPeriod&&Object.hasOwn(pd.cashPeriod.values,key))return pd.cashPeriod.values[key];
       if(pd.cashPeriod&&key==='execution')return pd.cashPeriod.aligned&&pd.a?.plan>0&&pd.cashPeriod.values.factTotal!==null?pd.cashPeriod.values.factTotal/pd.a.plan:null;
       if(pd.visits&&Object.hasOwn(pd.visits.values,key))return pd.visits.values[key];
@@ -376,6 +377,7 @@
     const tr=document.createElement('tr');tr.className=cls+(important?' important':'');
     tr.innerHTML='<td>'+label+'</td>'+values.map((v,i)=>{const out=v===null||v===undefined?'<span class="empty">—</span>':formatter(v);const st=styles[i]?` style="background:${styles[i]}"`:'';return `<td class="heat-cell"${st}>${out==='—'?'<span class="empty">—</span>':out}</td>`}).join('');
     pds.forEach((pd,i)=>{
+      if(pd.billedPeriod&&key==='billedTotal')tr.cells[i+1].title='Выставлено счетов: срезы по '+pd.billedPeriod.dates.join(', ');
       if(pd.cashPeriod&&Object.hasOwn(pd.cashPeriod.values,key))tr.cells[i+1].title='Касса: срезы по '+pd.cashPeriod.dates.join(', ');
       if(pd.visits&&Object.hasOwn(pd.visits.values,key))tr.cells[i+1].title='Приёмы: срезы по '+pd.visits.dates.join(', ');
     });
@@ -436,7 +438,7 @@
     const head=document.getElementById('periodCompareHead'),tbody=document.getElementById('periodCompareBody'),note=document.getElementById('periodSummaryNote');if(!head||!tbody)return;
     document.getElementById('periodTitle').textContent=mode==='quarter'?'Кварталы '+year:mode==='half'?'Полугодия '+year:'Год '+year;
     head.innerHTML='<tr><th>Показатель</th>'+pds.map(pd=>`<th><span class="period-name">${pd.def.name}</span><span class="period-months">${pd.def.months}<br>данных: ${pd.rows.length} из ${pd.expected} мес.${!pd.a&&pd.paidParts.length?'<br>есть выручка врачей':''}${pd.visits?'<br>приёмы: '+pd.visits.dates.length+' мес.':''}${pd.cashPeriod?'<br>касса: '+pd.cashPeriod.dates.length+' мес.':''}</span></th>`).join('')+'</tr>';
-    tbody.innerHTML='';const cols=pds.length+1,any=pds.some(x=>x.a||x.paidParts.length||x.visits||x.cashPeriod);
+    tbody.innerHTML='';const cols=pds.length+1,any=pds.some(x=>x.a||x.paidParts.length||x.visits||x.cashPeriod||x.billedPeriod);
     note.textContent=any?'Периоды показаны рядом для сравнения. Цветовой градиент применяется только к сопоставимым показателям: меньшее значение красноватое, большее — зеленоватое. Потери, отказы и недошедшие не окрашиваются.':'За выбранный год пока нет сохранённых данных.';
     addGroup(tbody,'Основные показатели','group-general',cols);addSub(tbody,'План и выполнение','sub-general',cols);
     addMetric(tbody,'План','row-general',pds,a=>a.plan,fmtMoney,false,'plan');addMetric(tbody,'Должно быть','row-general row-secondary',pds,a=>a.due,fmtMoney,false,'due');addMetric(tbody,'Факт','row-general',pds,a=>a.factTotal,fmtMoney,true,'factTotal');addMetric(tbody,'Выставлено счетов','row-general row-billed',pds,a=>a.billedTotal,fmtMoney,false,'billedTotal');addMetric(tbody,'ДС ООО','row-general row-secondary',pds,a=>a.cashOOO,fmtMoney,false,'cashOOO');addMetric(tbody,'ДС ИП','row-general row-secondary',pds,a=>a.cashIP,fmtMoney,false,'cashIP');addMetric(tbody,'% выполнения плана месяца','row-general',pds,a=>a.execution,fmtPct,true,'execution');
@@ -641,7 +643,9 @@
     const visit=latestVisit&&(!r||latestVisit.date>=target)?latestVisit:window.azManagementIdentDaily?.visit?.(target);
     const latestCash=window.azManagementIdentDaily?.latestCash?.(key);
     const cash=latestCash&&(!r||latestCash.date>=target)?latestCash:window.azManagementIdentDaily?.cash?.(target);
-    return {month,target,r,d,paidParts,monthly:true,payers,visit,cash};
+    const latestBilled=window.azManagementIdentDaily?.latestBilled?.(key);
+    const billed=latestBilled&&(!r||latestBilled.date>=target)?latestBilled:window.azManagementIdentDaily?.billed?.(target);
+    return {month,target,r,d,paidParts,monthly:true,payers,visit,cash,billed};
   }
   function comparisonPayer(column,scope){
     if(column.monthly)return column.payers?rawOrNull(column.payers[scope]):null;
@@ -667,15 +671,16 @@
     });
     };
     const addCashDateMetric=(tbody,label,cls,months,getter,formatter,key='',important=false)=>{
-      const values=months.map(m=>m.cash?
-        window.azManagementIdentDaily?.cashMetric?.(m.cash.date,key,m.target===m.cash.date?m.r:null):undefined);
+      const values=months.map(m=>key==='billedTotal'?
+        window.azManagementIdentDaily?.billedMetric?.(m.billed?.date,key):
+        m.cash?window.azManagementIdentDaily?.cashMetric?.(m.cash.date,key,m.target===m.cash.date?m.r:null):undefined);
       if(values.every(v=>v===undefined))return addDateMetric(tbody,label,cls,months,getter,formatter,key,important);
       const cells=months.map((m,i)=>values[i]===undefined?m:{...m,r:{cashCoreValue:values[i]},d:null});
       addDateMetric(tbody,label,cls,cells,(d,r)=>Object.hasOwn(r,'cashCoreValue')?r.cashCoreValue:getter(d,r),
         formatter,key,important);
       const row=tbody.lastElementChild;
       months.forEach((m,i)=>{
-        if(values[i]!==undefined&&row?.cells?.[i+1])row.cells[i+1].title='Касса по '+m.cash.date+' (с начала месяца)';
+        if(values[i]!==undefined&&row?.cells?.[i+1])row.cells[i+1].title=(key==='billedTotal'?'Выставлено счетов по '+m.billed.date:'Касса по '+m.cash.date)+' (с начала месяца)';
       });
     };
     const date=document.getElementById('reportDate').value;if(!date)return;const base=new Date(date+'T12:00:00'),year=base.getFullYear(),day=base.getDate(),selectedMonth=base.getMonth()+1,range=document.getElementById('compareRange').value,store=loadStore();
@@ -684,13 +689,13 @@
       if(monthly)return monthlyReportColumn(year,month,store);
       const target=clampDate(year,month,day===new Date(year,selectedMonth,0).getDate()?31:day),r=store[target]||null,paid=doctorDatePaidParts(target);
       const economics=paidEconomicsForDate(target,r);
-      return {month,target,r,d:r?{...derive(r),...economics}:null,economics,paidParts:paid.length?paid:r?[r]:[],visit:window.azManagementIdentDaily?.visit?.(target),cash:window.azManagementIdentDaily?.cash?.(target)};
+      return {month,target,r,d:r?{...derive(r),...economics}:null,economics,paidParts:paid.length?paid:r?[r]:[],visit:window.azManagementIdentDaily?.visit?.(target),cash:window.azManagementIdentDaily?.cash?.(target),billed:window.azManagementIdentDaily?.billed?.(target)};
     });
     const head=document.getElementById('dateCompareHead'),tbody=document.getElementById('dateCompareBody'),note=document.getElementById('dateSummaryNote');if(!head||!tbody)return;
     document.getElementById('dateCompareTitle').textContent=monthly||day===new Date(year,selectedMonth,0).getDate()?`Итоги месяцев ${year}`:`На ${day} число по месяцам ${year}`;document.getElementById('dateCompareHint').textContent=monthly?'Итог каждого месяца — по указанной дате загруженного среза. Месячный итог не является срезом на выбранное число.':'В последний день выбранного месяца каждый месяц показан целиком. В остальные дни — по выбранное число, но не позже конца каждого месяца.';
     head.innerHTML='<tr><th>Показатель</th>'+months.map(m=>`<th><span class="period-name">${monthNames[m.month-1]}</span><span class="period-months">${new Date(m.target+'T12:00:00').toLocaleDateString('ru-RU')}<br>${m.r?'есть ручные данные':(!monthly&&window.azManagementIdentDaily?.day(m.target))?'есть услуги IDENT':m.paidParts.length?'есть подтверждённые оплаты':m.visit?'есть приёмы IDENT':m.cash?'есть касса IDENT':'нет данных'}${m.visit&&m.visit.date!==m.target?'<br>приёмы по '+m.visit.date.split('-').reverse().join('.'):''}${m.cash&&m.cash.date!==m.target?'<br>касса по '+m.cash.date.split('-').reverse().join('.'):''}</span></th>`).join('')+'</tr>';tbody.innerHTML='';
     note.textContent='Градиент применяется внутри каждой строки по видимым месяцам: меньшее значение красноватое, большее — зеленоватое. Потери, отказы и недошедшие не окрашиваются.';const cols=months.length+1;
-    addGroup(tbody,'Основные показатели','group-general',cols);addSub(tbody,'План и выполнение','sub-general',cols);addDateMetric(tbody,'План','row-general',months,(d,r)=>rawOrNull(r.plan),fmtMoney,'plan');addDateMetric(tbody,'Должно быть','row-general row-secondary',months,d=>rawOrNull(d.due),fmtMoney,'due');addCashDateMetric(tbody,'Факт','row-general',months,d=>rawOrNull(d.factTotal),fmtMoney,'factTotal',true);addDateMetric(tbody,'Выставлено счетов','row-general row-billed',months,d=>rawOrNull(d.billedTotal),fmtMoney,'billedTotal');addCashDateMetric(tbody,'ДС ООО','row-general row-secondary',months,d=>rawOrNull(d.cashOOO),fmtMoney,'cashOOO');addCashDateMetric(tbody,'ДС ИП','row-general row-secondary',months,d=>rawOrNull(d.cashIP),fmtMoney,'cashIP');addCashDateMetric(tbody,'% выполнения плана месяца','row-general',months,d=>rawOrNull(d.execution),fmtPct,'execution',true);addDateMetric(tbody,'ПП 2025 на этот день','row-general',months,(d,r)=>rawOrNull(r.pp25),fmtCount,'pp25');addDateMetric(tbody,'Средний чек 2025','row-general',months,(d,r)=>rawOrNull(r.avg25),fmtMoney,'avg25');addSub(tbody,'Пациенты','sub-general',cols);addDateDoctorMetric(tbody,'Оплатившие пациенты','row-general',months,m=>comparisonPayer(m,'medicine'),fmtCount,'paidPatients',true);addVisitDateMetric(tbody,'Первичные приёмы','row-general',months,(d,r)=>rawOrNull(r.primary),fmtCount,'primary');addVisitDateMetric(tbody,'Повторные приёмы','row-general',months,(d,r)=>rawOrNull(r.repeat),fmtCount,'repeat');addVisitDateMetric(tbody,'ПП в день','row-general',months,d=>rawOrNull(d.ppDay),fmtCount,'ppDay');addDateMetric(tbody,'Средний чек медицины на оплатившего пациента','row-general',months,d=>rawOrNull(d.avgCheck),fmtMoney,'avgCheck',true);
+    addGroup(tbody,'Основные показатели','group-general',cols);addSub(tbody,'План и выполнение','sub-general',cols);addDateMetric(tbody,'План','row-general',months,(d,r)=>rawOrNull(r.plan),fmtMoney,'plan');addDateMetric(tbody,'Должно быть','row-general row-secondary',months,d=>rawOrNull(d.due),fmtMoney,'due');addCashDateMetric(tbody,'Факт','row-general',months,d=>rawOrNull(d.factTotal),fmtMoney,'factTotal',true);addCashDateMetric(tbody,'Выставлено счетов','row-general row-billed',months,d=>rawOrNull(d.billedTotal),fmtMoney,'billedTotal');addCashDateMetric(tbody,'ДС ООО','row-general row-secondary',months,d=>rawOrNull(d.cashOOO),fmtMoney,'cashOOO');addCashDateMetric(tbody,'ДС ИП','row-general row-secondary',months,d=>rawOrNull(d.cashIP),fmtMoney,'cashIP');addCashDateMetric(tbody,'% выполнения плана месяца','row-general',months,d=>rawOrNull(d.execution),fmtPct,'execution',true);addDateMetric(tbody,'ПП 2025 на этот день','row-general',months,(d,r)=>rawOrNull(r.pp25),fmtCount,'pp25');addDateMetric(tbody,'Средний чек 2025','row-general',months,(d,r)=>rawOrNull(r.avg25),fmtMoney,'avg25');addSub(tbody,'Пациенты','sub-general',cols);addDateDoctorMetric(tbody,'Оплатившие пациенты','row-general',months,m=>comparisonPayer(m,'medicine'),fmtCount,'paidPatients',true);addVisitDateMetric(tbody,'Первичные приёмы','row-general',months,(d,r)=>rawOrNull(r.primary),fmtCount,'primary');addVisitDateMetric(tbody,'Повторные приёмы','row-general',months,(d,r)=>rawOrNull(r.repeat),fmtCount,'repeat');addVisitDateMetric(tbody,'ПП в день','row-general',months,d=>rawOrNull(d.ppDay),fmtCount,'ppDay');addDateMetric(tbody,'Средний чек медицины на оплатившего пациента','row-general',months,d=>rawOrNull(d.avgCheck),fmtMoney,'avgCheck',true);
     addGroup(tbody,'Стоматология','group-dent',cols);addSub(tbody,'Приёмы','sub-visits-dent',cols);addVisitDateMetric(tbody,'Первичные','row-visits-dent',months,(d,r)=>rawOrNull(r.dentPrimary),fmtCount,'dentPrimary');addVisitDateMetric(tbody,'Повторные','row-visits-dent',months,(d,r)=>rawOrNull(r.dentRepeat),fmtCount,'dentRepeat');addVisitDateMetric(tbody,'ПП в день','row-visits-dent',months,d=>rawOrNull(d.dentPPDay),fmtCount,'dentPPDay');addSub(tbody,'Выручка и экономика','sub-money-dent',cols);addDateDoctorMetric(tbody,'Оплатившие пациенты','row-money-dent',months,m=>comparisonPayer(m,'dent'),fmtCount,'paidDentPatients');addDateDoctorMetric(tbody,'Выручка стоматологии','row-money-dent',months,m=>rawOrNull(m.monthly?doctorPartsDirectionPaid(m.paidParts,'dentists'):m.d?.dentRev),fmtMoney,'dentRev',true);addDateDoctorMetric(tbody,'Средний чек стоматологии на оплатившего пациента','row-money-dent',months,m=>m.monthly?(comparisonPayer(m,'dent')&&m.paidParts.length?doctorPartsDirectionPaid(m.paidParts,'dentists')/comparisonPayer(m,'dent'):null):m.economics.dentAvg,fmtMoney,'dentAvg');addSub(tbody,'Выручка по врачам','sub-team-dent',cols);managementStaffEntries('dentists').forEach(entry=>addDateManagementStaffMetric(tbody,'dentists',entry,'row-team-dent',months,m=>rawOrNull(m.monthly?doctorPartsPaid(m.paidParts,'dentists',entry.name):doctorPaidValue(m.target,'dentists',entry.name,(m.r?.dentists||{})[entry.name])),fmtMoney,'dentist'));
     addGroup(tbody,'Клиника','group-clinic',cols);addSub(tbody,'Приёмы','sub-visits-clinic',cols);addVisitDateMetric(tbody,'Первичные','row-visits-clinic',months,(d,r)=>rawOrNull(r.clinicPrimary),fmtCount,'clinicPrimary');addVisitDateMetric(tbody,'Повторные','row-visits-clinic',months,(d,r)=>rawOrNull(r.clinicRepeat),fmtCount,'clinicRepeat');addVisitDateMetric(tbody,'ПП в день','row-visits-clinic',months,d=>rawOrNull(d.clinicPPDay),fmtCount,'clinicPPDay');addSub(tbody,'Выручка и экономика','sub-money-clinic',cols);addDateDoctorMetric(tbody,'Оплатившие пациенты','row-money-clinic',months,m=>comparisonPayer(m,'structure'),fmtCount,'paidClinicPatients');addDateDoctorMetric(tbody,'Выручка клиники','row-money-clinic',months,m=>rawOrNull(m.monthly?doctorPartsDirectionPaid(m.paidParts,'clinicDocs'):m.d?.clinicRev),fmtMoney,'clinicRev',true);addDateDoctorMetric(tbody,'Средний чек клиники на оплатившего пациента','row-money-clinic',months,m=>m.monthly?(comparisonPayer(m,'structure')&&m.paidParts.length?doctorPartsDirectionPaid(m.paidParts,'clinicDocs')/comparisonPayer(m,'structure'):null):m.economics.clinicAvg,fmtMoney,'clinicAvg');addSub(tbody,'Выручка по специалистам','sub-team-clinic',cols);managementStaffEntries('clinicDocs').forEach(entry=>addDateManagementStaffMetric(tbody,'clinicDocs',entry,'row-team-clinic',months,m=>rawOrNull(m.monthly?doctorPartsPaid(m.paidParts,'clinicDocs',entry.name):doctorPaidValue(m.target,'clinicDocs',entry.name,(m.r?.clinicDocs||{})[entry.name])),fmtMoney,'clinicDoctor'));
     if(window.azManagementLab?.available())addLaboratoryRows(tbody,months.map(m=>({from:m.target.slice(0,7)+'-01',to:m.target})),cols);else{

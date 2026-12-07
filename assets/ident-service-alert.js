@@ -22,6 +22,12 @@
   box.append(heading, detail);
   document.body.prepend(box);
 
+  const localTime=value=>{
+    if(!value||Number.isNaN(Date.parse(value)))return '';
+    return new Intl.DateTimeFormat('ru-RU',{timeZone:'Asia/Novosibirsk',day:'2-digit',
+      month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'}).format(new Date(value))+' (Новосибирск)';
+  };
+  const day=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)?value.split('-').reverse().join('.'):'';
   async function refresh() {
     try {
       const response = await fetch('/api/uploads/ident-services-status', {
@@ -35,15 +41,17 @@
         return;
       }
       const updating = info.state === 'updating';
-      heading.textContent = updating ? 'ОБНОВЛЕНИЕ ДАННЫХ IDENT' : 'ТРЕБУЕТ ВНИМАНИЯ';
+      heading.textContent = updating ? 'АВТОМАТИЧЕСКОЕ ОБНОВЛЕНИЕ IDENT' : 'СБОЙ ОБНОВЛЕНИЯ IDENT';
+      const confirmed=day(info.last_confirmed_date),received=localTime(info.last_success);
       detail.textContent = String(info.reason || 'Не удалось подтвердить полноту выгрузки услуг IDENT.') +
-        (info.last_success ? ' Последняя полная выгрузка: ' + info.last_success + '.' : '');
+        (confirmed?' Последний подтверждённый день: '+confirmed+(received?' · получено '+received:'')+'.':'') +
+        ' '+String(info.action||'Ручная загрузка не требуется. Необходима техническая проверка службы.');
       box.style.borderColor = updating ? '#b59662' : '#a34a41';
       box.style.background = updating ? '#fff8e8' : '#fff0ec';
       box.hidden = false;
     } catch (error) {
-      heading.textContent = 'ТРЕБУЕТ ВНИМАНИЯ';
-      detail.textContent = 'Статус автоматической выгрузки IDENT недоступен.';
+      heading.textContent = 'СБОЙ ПРОВЕРКИ IDENT';
+      detail.textContent = 'Статус автоматической выгрузки IDENT недоступен. Ручная загрузка не требуется; необходима техническая проверка.';
       box.style.borderColor = '#a34a41';
       box.style.background = '#fff0ec';
       box.hidden = false;

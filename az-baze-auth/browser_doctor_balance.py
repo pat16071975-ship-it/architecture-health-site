@@ -386,6 +386,27 @@ with sync_playwright() as pw:
         assert metric_cell('#periodCompareBody','Выставлено счетов',1).inner_text()=='—'
         assert page.evaluate('JSON.stringify(SERVER_STORE)===window.visitTestBefore')
         print(f'IDENT_CASH_CORE_WITHOUT_MANUAL_{width}=PASS; SINGLE=PASS; COMPARE=PASS; YEAR=PASS; NO_FINANCIAL_RECORD=PASS')
+        page.evaluate("""() => {
+          azManagementIdentDaily.configure([], {billed_core_days:[
+            {date:'2025-12-02',billedTotal:445580}
+          ]});
+        }""")
+        page.select_option('#mode','date')
+        page.locator('#reportDate').fill('2025-12-02')
+        page.locator('#reportDate').dispatch_event('change')
+        page.select_option('#dateViewMode','single')
+        assert page.locator('#generalGrid [data-key="billedTotal"]').input_value().split()==['445','580','₽']
+        assert page.locator('#generalGrid [data-key="cashTotal"]').input_value()=='—'
+        page.select_option('#dateViewMode','compare')
+        page.select_option('#compareRange','ytd')
+        assert metric_cell('#dateCompareBody','Выставлено счетов',12).inner_text().split()==['445','580','₽']
+        assert metric_cell('#dateCompareBody','Факт',12).inner_text()=='—'
+        page.select_option('#year','2025')
+        page.select_option('#mode','year')
+        assert metric_cell('#periodCompareBody','Выставлено счетов',1).inner_text().split()==['445','580','₽']
+        assert metric_cell('#periodCompareBody','Факт',1).inner_text()=='—'
+        assert page.evaluate('JSON.stringify(SERVER_STORE)===window.visitTestBefore')
+        print(f'IDENT_BILLED_WITHOUT_MANUAL_{width}=PASS; NO_CASH_OR_PAID_RECLASSIFICATION=PASS')
         assert not errors, errors
         assert not writes, writes
         page.close()

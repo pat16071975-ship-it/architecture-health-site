@@ -1,6 +1,6 @@
 """Synthetic exact schedule receiver health; never touches real SQL/IDENT."""
 from contextlib import contextmanager, closing
-from datetime import datetime
+from datetime import datetime, date, timedelta
 import sqlite3
 import unittest
 from zoneinfo import ZoneInfo
@@ -19,6 +19,8 @@ class Store:
           stream_id TEXT, coverage TEXT, applied_at TEXT, observed_at TEXT,
           start TEXT, end TEXT, snapshot_id TEXT, accepted_at TEXT,last_seq INTEGER);
         CREATE TABLE batches(stream_id TEXT,accepted_at TEXT);
+        CREATE TABLE day_heads(stream_id TEXT,day TEXT,full_snapshot_id TEXT,
+            latest_snapshot_id TEXT,invalidated INTEGER,PRIMARY KEY(stream_id,day));
         """)
         self.sequence=0
 
@@ -26,15 +28,24 @@ class Store:
     def connect(self):
         yield self.db
 
-    def append(self,local,accepted=None,start="2026-11-05",end="2026-12-07"):
+    def append(self,local,accepted=None,start="2026-11-05",end="2026-12-07",coverage="full_window"):
         self.sequence+=1
         obs=datetime.fromisoformat(local).astimezone(Z).astimezone(
             __import__("datetime").timezone.utc).isoformat().replace("+00:00","Z")
         ack=(datetime.fromisoformat(accepted) if accepted else datetime.fromisoformat(local)).astimezone(
             __import__("datetime").timezone.utc).isoformat().replace("+00:00","Z")
         self.db.execute("INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?,?)",
-            (SID,"full_window",ack,obs,start,end,str(self.sequence),ack,self.sequence))
+            (SID,coverage,ack if coverage=="full_window" else None,obs,start,end,str(self.sequence),ack,self.sequence))
         self.db.execute("INSERT INTO batches VALUES(?,?)",(SID,ack))
+        cursor=date.fromisoformat(start)
+        while cursor<date.fromisoformat(end):
+            snap=str(self.sequence)
+            full=snap if coverage=="full_window" else None
+            self.db.execute("INSERT INTO day_heads VALUES(?,?,?,?,0) ON CONFLICT(stream_id,day) "
+                "DO UPDATE SET latest_snapshot_id=excluded.latest_snapshot_id,"
+                "full_snapshot_id=coalesce(excluded.full_snapshot_id,day_heads.full_snapshot_id)",
+                (SID,cursor.isoformat(),full,snap))
+            cursor+=timedelta(days=1)
         self.db.commit()
 
 
@@ -73,6 +84,29 @@ class Freshness(unittest.TestCase):
         self.store.append("2026-12-06T03:00:07+07:00",
                           accepted="2026-12-06T03:00:31+07:00",end="2026-12-07")
         self.assertEqual(self.status("2026-12-06T03:05:00+07:00")["state"],"ok")
+
+    def test_partial_history_does_not_masquerade_as_missing_expected_day(self):
+        self.store.append("2026-12-07T03:00:11+07:00",start="2026-11-06",end="2026-12-07")
+        self.store.append("2026-12-07T03:01:00+07:00",start="2026-11-04",end="2026-11-06",coverage="partial_window")
+        result=self.status("2026-12-07T08:55:00+07:00")
+        self.assertEqual(result["state"],"updating")
+        self.assertEqual(result["expected_date"],"2026-12-06")
+        self.assertEqual(result["last_confirmed_date"],"2026-12-06")
+        self.assertEqual(result["incomplete_days"],2)
+        self.assertIn("Ручная загрузка не требуется",result["action"])
+        self.assertIn("2026-11-04",result["reason"])
+        self.store.append("2026-12-07T09:00:00+07:00",start="2026-11-04",end="2026-11-06")
+        self.assertEqual(self.status("2026-12-07T09:05:00+07:00")["state"],"ok")
+
+    def test_partial_expected_day_preserves_confirmed_snapshot(self):
+        self.store.append("2026-12-06T21:30:10+07:00",start="2026-11-06",end="2026-12-07")
+        self.store.append("2026-12-07T03:00:11+07:00",start="2026-12-06",end="2026-12-07",coverage="partial_window")
+        result=self.status("2026-12-07T08:55:00+07:00")
+        self.assertEqual(result["state"],"attention")
+        self.assertEqual(result["last_confirmed_date"],"2026-12-06")
+        self.assertEqual(result["incomplete_days"],1)
+        self.assertIn("2026-12-06",result["reason"])
+        self.assertIn("Ручная загрузка не требуется",result["action"])
 
     def test_new_ack_on_old_snapshot_must_not_satisfy_slot(self):
         self.store.db.execute("INSERT INTO batches VALUES(?,?)",
