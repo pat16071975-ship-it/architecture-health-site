@@ -32,11 +32,12 @@ DATASET_HASHES = {
     "departments_v1": "94d0eb069dec99bdb41016bc7ba20c73c7f377184ef273b90a3a0f3a9b4b1d14",
     "cash_registers_v1": "5add9dd8935e59f300b476c47d9476e16e580903e2385fff5c6aa88ea2b53ade",
 }
-# Existing registration anchors stay immutable. Q08 has a specified wire
-# contract, but no proven production SQL query digest. Keep it unregistered
-# rather than inventing a hash or accepting an arbitrary new source.
+# Existing registration anchors stay immutable. This exact Q08 candidate
+# comes from the source-only IDENT007 PR330 SQL resource. Its historical
+# rules are not yet proven complete: accept partial evidence only.
 PAID_PERIOD_DATASET = "paid_services_period_v1"
-PAID_PERIOD_QUERY_HASHES = frozenset()
+PAID_PERIOD_CANDIDATE_QUERY = "eef360287aec3ff3d25a63cfe8e1197a83f18f9f36a521a871e225d3c890b1f9"
+PAID_PERIOD_QUERY_HASHES = frozenset({PAID_PERIOD_CANDIDATE_QUERY})
 # Only the explicitly approved query revisions below are additional;
 # do not change the existing DATASET_HASHES or store binding.
 SERVICE_QUERY_R2 = "320a56f29b917ab60b491a4c1cead6e0c77ff245c128157f7b24fce00d228ef0"
@@ -530,8 +531,13 @@ def validate(raw, reg, sid, now):
             need(end<=local,"VISIT_CLOSED_WINDOW")
         if cash_core_r2 and coverage==FULL:
             need(end<=local,"CASH_CLOSED_WINDOW")
-        if ds==PAID_PERIOD_DATASET and coverage==FULL:
-            need(end<=local,"PAID_PERIOD_CLOSED_WINDOW")
+        if ds==PAID_PERIOD_DATASET:
+            need(start.day==1 and (end-timedelta(days=1)).replace(day=1)==start,
+                 "PAID_PERIOD_MONTH_WINDOW")
+            if p["query_sha256"]==PAID_PERIOD_CANDIDATE_QUERY:
+                need(coverage!=FULL,"PAID_PERIOD_CANDIDATE_PARTIAL_ONLY")
+            if coverage==FULL:
+                need(end<=local,"PAID_PERIOD_CLOSED_WINDOW")
     count=uint(p["part_count"],1,2**31-1);idx=uint(p["part_index"],1,count)
     c=fields(p["control"],CONTROL)
     need(type(p["rows"]) is list and uint(c["row_count"])==len(p["rows"]),"ROW_COUNT")

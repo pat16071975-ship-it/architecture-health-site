@@ -1089,7 +1089,7 @@ class ReceiverTests(unittest.TestCase):
 
     def test_q08_wire_to_existing_period_adapter_no_fake_source(self):
         ds=v2.PAID_PERIOD_DATASET
-        self.assertEqual(v2.PAID_PERIOD_QUERY_HASHES,frozenset())
+        self.assertEqual(v2.PAID_PERIOD_QUERY_HASHES,frozenset({v2.PAID_PERIOD_CANDIDATE_QUERY}))
         query=v2.sha(b"synthetic Q08 test fixture; not a production SQL query")
         sid=ident(100)
         token=hashlib.sha256(b"synthetic Q08 token").hexdigest()
@@ -1101,8 +1101,8 @@ class ReceiverTests(unittest.TestCase):
         with self.assertRaises(v2.Rejected) as rejected:
             v2.Registration(cfg)
         self.assertEqual(rejected.exception.code,"STREAM_BINDING")
-        # No production pin is added. Only this isolated synthetic store is
-        # temporarily allowed to use the test digest.
+        # A synthetic complete source is confined to this test. The actual
+        # candidate query can never claim full coverage.
         with patch.object(v2,"PAID_PERIOD_QUERY_HASHES",frozenset({query})):
             reg=v2.Registration(cfg)
             store=v2.Store(self.root/"q08-test.sqlite3",reg)
@@ -1168,6 +1168,46 @@ class ReceiverTests(unittest.TestCase):
             partial=packets([[total,d1]],seq=3,coverage="partial_window")[0]
             self.assertEqual(send(partial).status_code,200)
             self.assertEqual(periods(),[])  # latest partial must not become full
+
+    def test_q08_actual_source_pin_is_partial_only(self):
+        ds=v2.PAID_PERIOD_DATASET
+        query=v2.PAID_PERIOD_CANDIDATE_QUERY
+        sid=ident(101)
+        token=hashlib.sha256(b"Q08 partial candidate test").hexdigest()
+        cfg={"organization_id":self.reg.org,"source_id":self.reg.source,
+             "source_timezone":self.reg.zone_name,"scope":"whole_source_database",
+             "max_store_bytes":64*1024**2,"min_free_bytes":16*1024**2,
+             "streams":[{"dataset":ds,"stream_id":sid,"token_sha256":v2.sha(token.encode()),
+                         "query_sha256":query}]}
+        reg=v2.Registration(cfg)
+        store=v2.Store(self.root/"q08-candidate.sqlite3",reg)
+        store.initialize()
+        first,end="2026-12-01","2026-12-04"
+        row1=row("q08:11:"+PATIENT,{"period_from":first,"period_to_exclusive":end,
+            "level":"patient_provider","provider_id":"11","patient_key":PATIENT,"group_id":None,
+            "opening":"100.0000000000","billed":"50.0000000000","paid":"120.0000000000",
+            "closing":"30.0000000000","evidence_complete":False},["evidence_complete"])
+        p={"contract_version":2,"dataset":ds,"source_id":reg.source,"stream_id":sid,
+           "batch_id":str(uuid.uuid4()),"sequence":1,"source_timezone":reg.zone_name,
+           "currency":"RUB","date_from":first,"date_to_exclusive":end,
+           "query_started_at":"2026-12-04T09:00:00.0000000Z","observed_at":OBSERVED,
+           "query_sha256":query,"scope":"whole_source_database","coverage":"partial_window",
+           "snapshot_id":str(uuid.uuid4()),"part_index":1,"part_count":1,
+           "schema":{"version":1,"money_scale":10,"qty_scale":None},"rows":[row1],
+           "control":{"row_count":1,"snapshot_row_count":1,
+                      "totals":dict.fromkeys(("opening","billed","paid","closing")),
+                      "snapshot_totals":dict.fromkeys(("opening","billed","paid","closing")),
+                      "unavailable_fields":["evidence_complete","source_updated_at","source_version"]}}
+        full=copy.deepcopy(p);full["coverage"]=v2.FULL
+        with self.assertRaises(v2.Rejected) as rejected:
+            store.ingest(sid,encoded(full),NOW)
+        self.assertEqual(rejected.exception.code,"PAID_PERIOD_CANDIDATE_PARTIAL_ONLY")
+        self.assertEqual(store.ingest(sid,encoded(p),NOW)["status"],"accepted")
+        with store.connect() as c:
+            self.assertEqual(projection.confirmed_paid_periods(c,store,
+                {"activate_from":first,"provider_links":{"11":"Dent"}},
+                {"dent":{"Dent":"Dent"},"structure":{},"lab":{}},set()),[])
+        self.assertIsNone(store.status(sid)["last_applied_coverage"])
 
     def test_disabled_projection_leaves_original_payload(self):
         with patch.dict("os.environ",{"AZ_IDENT_V2_CONFIG":"","AZ_IDENT_V2_STORE":""}), patch.object(v2,"DEFAULT_CONFIG",self.root/"absent.json"):
