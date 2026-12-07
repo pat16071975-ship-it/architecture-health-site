@@ -878,11 +878,54 @@ def _management_ident_projection(status, owner):
     }
 
 
-def _management_paid_patients_monthly(conn, intervals=None):
+def _overlay_paid_patient_counts(record, record_date, payer_counts):
+    # These are derived read-view fields, never a fallback stored count.
+    for key in ("paidPatientEvidenceComplete", "paidPatients", "paidDentPatients",
+                "paidClinicPatients", "paidDentPatientsByDoctor",
+                "paidClinicPatientsByDoctor", "paidPatientPeriodFrom", "paidPatientPeriodTo"):
+        record.pop(key, None)
+    if payer_counts is not None:
+        record["paidPatientPeriodFrom"] = record_date[:7] + "-01"
+        record["paidPatientPeriodTo"] = record_date
+        record["paidPatientEvidenceComplete"] = True
+        record["paidPatients"] = payer_counts["medicine"]
+        record["paidDentPatients"] = payer_counts["dent"]
+        record["paidClinicPatients"] = payer_counts["structure"]
+        if "dentists" in payer_counts:
+            record["paidDentPatientsByDoctor"] = payer_counts["dentists"]
+        if "clinicDocs" in payer_counts:
+            record["paidClinicPatientsByDoctor"] = payer_counts["clinicDocs"]
+
+
+def _apply_automatic_paid_periods(data, payer_by_date, periods, mappings, ignored):
+    """Use the original membership/direction/union calculator on exact Q08 input.
+
+    Do not combine old name-hash tokens with IDENT patient keys, expand a
+    period into daily guesses, or change any cash numerator. No stored record
+    is created for a date which exists only in the automatic paid read view.
+    """
+    for source in periods:
+        first, end = source["from"], source["to"]
+        if first != end[:7] + "-01":
+            continue
+        interval = _paid_patient_interval(source["payload"], first, end, mappings, ignored)
+        if interval is None:
+            continue
+        counts = _combine_paid_patient_intervals([interval])
+        if counts is None:
+            continue
+        payer_by_date[end] = {"from": first, "to": end, "asOf": end, **counts}
+        if end in data:
+            _overlay_paid_patient_counts(data[end], end, counts)
+
+
+def _management_paid_patients_monthly(conn, intervals=None, payer_by_date=None):
     # A late incremental slice can extend an earlier MTD source. It need not
     # itself begin on day 1; the complete covering is proven above.
     result = {}
-    for end, row in _management_paid_patients_by_date(conn, intervals).items():
+    rows = (_management_paid_patients_by_date(conn, intervals)
+            if payer_by_date is None else payer_by_date)
+    for end, row in sorted(rows.items()):
         result[end[:7]] = {key: value for key, value in row.items()
                           if key not in ("from", "to")}
     return result
@@ -1481,24 +1524,8 @@ def register_report_storage(app):
             if month in monthly_plans:
                 record["plan"] = monthly_plans[month]
             record_date = str(row["date"])
-            month_start = record_date[:7] + "-01"
             payer_counts = payer_by_date.get(record_date)
-            # These are derived read-view fields, never a fallback stored count.
-            for key in ("paidPatientEvidenceComplete", "paidPatients", "paidDentPatients",
-                        "paidClinicPatients", "paidDentPatientsByDoctor",
-                        "paidClinicPatientsByDoctor", "paidPatientPeriodFrom", "paidPatientPeriodTo"):
-                record.pop(key, None)
-            if payer_counts is not None:
-                record["paidPatientPeriodFrom"] = month_start
-                record["paidPatientPeriodTo"] = record_date
-                record["paidPatientEvidenceComplete"] = True
-                record["paidPatients"] = payer_counts["medicine"]
-                record["paidDentPatients"] = payer_counts["dent"]
-                record["paidClinicPatients"] = payer_counts["structure"]
-                if "dentists" in payer_counts:
-                    record["paidDentPatientsByDoctor"] = payer_counts["dentists"]
-                if "clinicDocs" in payer_counts:
-                    record["paidClinicPatientsByDoctor"] = payer_counts["clinicDocs"]
+            _overlay_paid_patient_counts(record, record_date, payer_counts)
             data[row["date"]] = record
         # The exact completed-source month-to-date counts always win over
         # stale daily snapshots from manual saves, legacy uploads or backups.
@@ -1517,9 +1544,13 @@ def register_report_storage(app):
         lab_paid, lab_days = management_lab_recovery.project(db(), _paid_report_sources(db()))
         mappings, ignored = _management_doctor_provider_mappings(db())
         doctor_days = doctor_service_totals.service_days(db(), mappings, ignored)
+        automatic_paid_periods = []
         doctor_days, lab_days, ident_status = ident_az_reports.project(
-            db(), doctor_days, lab_days, mappings, ignored, records=data
+            db(), doctor_days, lab_days, mappings, ignored, records=data,
+            paid_periods=automatic_paid_periods
         )
+        _apply_automatic_paid_periods(data, payer_by_date, automatic_paid_periods, mappings, ignored)
+        payer_by_date = dict(sorted(payer_by_date.items()))
         paid_cash = _historical_paid_cash_by_date(db(), payer_by_date, ident_status, payer_intervals)
         owner = is_owner(getattr(g, "user", None))
         visible_ident = _management_ident_projection(ident_status, owner)
@@ -1530,7 +1561,7 @@ def register_report_storage(app):
             doctorServiceDays=doctor_days,
             laboratoryPaidPeriods=lab_paid,
             laboratoryServiceDays=lab_days,
-            paidPatientsMonthly=_management_paid_patients_monthly(db(), payer_intervals),
+            paidPatientsMonthly=_management_paid_patients_monthly(db(), payer_intervals, payer_by_date),
             paidPatientsByDate=payer_by_date,
             paidCashByDate=paid_cash,
             canViewIdentStatus=owner,

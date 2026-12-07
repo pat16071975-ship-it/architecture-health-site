@@ -40,6 +40,40 @@ class CashPaidTimelineTests(unittest.TestCase):
         )
         self.f.conn.commit()
 
+    def test_automatic_exact_period_uses_existing_report_fields_without_xlsx(self):
+        day="2026-12-06"
+        original=self.f.add_record(day)
+        a,b="p-"+"a"*64,"p-"+"b"*64
+        sources=[{"from":"2026-12-01","to":day,
+                  "payload":{"paid_patient_evidence_complete":True,
+                             "paid_patients":{"Dent A.":[a],"Clinic B.":[a,b]}}},
+                 {"from":"2026-12-01","to":"2026-12-07",
+                  "payload":{"paid_patient_evidence_complete":True,
+                             "paid_patients":{"Dent A.":[a],"Clinic B.":[a,b]}}}]
+        def projection(conn, doctors, lab, mappings, ignored, records=None, paid_periods=None):
+            paid_periods.extend(sources)
+            return doctors,lab,None
+        before="\n".join(self.f.conn.iterdump())
+        self.f.conn.execute("PRAGMA query_only=ON")
+        with patch.object(report_storage.ident_az_reports,"project",side_effect=projection):
+            response=self.f.client().get("/api/reports/data")
+        self.assertEqual(response.status_code,200)
+        body=response.get_json()
+        self.assertEqual(body["paidPatientsByDate"][day]["medicine"],2)
+        self.assertEqual(body["paidPatientsByDate"][day]["dent"],1)
+        self.assertEqual(body["paidPatientsByDate"][day]["structure"],2)
+        self.assertEqual(body["paidPatientsByDate"][day]["dentists"],{"Dent Doctor":1})
+        self.assertNotIn("2026-12-05",body["paidPatientsByDate"])
+        self.assertIn("2026-12-07",body["paidPatientsByDate"])
+        self.assertNotIn("2026-12-07",body["data"])
+        self.assertEqual(body["paidPatientsMonthly"]["2026-12"]["asOf"],"2026-12-07")
+        self.assertEqual(body["data"][day]["paidPatients"],2)
+        for key,value in original.items():
+            self.assertEqual(body["data"][day][key],value)
+        self.assertNotIn(a,json.dumps(body))
+        self.assertNotIn(b,json.dumps(body))
+        self.assertEqual(before,"\n".join(self.f.conn.iterdump()))
+
     def test_arbitrary_days_come_from_cash_dates_after_month_end_reconciliation(self):
         shared, other = self.f.store("2026-01-05", "2026-01-31", confirmed=True)
         self._put("2026-01-05", self._payload({"dent": {shared}}))

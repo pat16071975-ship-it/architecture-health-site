@@ -508,6 +508,113 @@ def project_automatic_paid_inputs(c,store,policy,mappings,ignored):
             "months":by_month}
 
 
+def normalize_paid_period_membership(rows, start, end_exclusive, links, mappings, ignored):
+    """Adapt the agreed Q08 patient_provider level, not cash/visit candidates.
+
+    Only an independently confirmed exact MTD window can enter the existing
+    paid-patient interval calculator. The other Q08 levels are controls, not
+    extra patients. No new allocation, date placement or average-check rule.
+    This consumer does not register or activate the as-yet unavailable Q08
+    source. Stable IDENT patient keys never enter the public response.
+    """
+    first, end = v2.day(start), v2.day(end_exclusive)
+    v2.need(first.day == 1 and end > first, "PAYER_PERIOD")
+    last = end - timedelta(days=1)
+    v2.need(first.month == last.month and first.year == last.year, "PAYER_PERIOD")
+    known = approved_names(mappings, ignored)
+    patients = defaultdict(set)
+    pairs = set()
+    totals = 0
+    for row in rows:
+        d = row["data"]
+        v2.need(row["operation"] == "upsert" and d["evidence_complete"] is True
+                and d["period_from"] == start and d["period_to_exclusive"] == end_exclusive,
+                "PAYER_PERIOD_EVIDENCE")
+        level = d["level"]
+        v2.need(level in ("total", "provider", "patient_provider", "group_provider", "residual"),
+                "PAYER_PERIOD_LEVEL")
+        opening, billed, paid, closing = (v2.money(d[key], 10)
+                                          for key in ("opening", "billed", "paid", "closing"))
+        v2.need(opening + billed - paid == closing, "PAYER_PERIOD_BALANCE")
+        if level == "total":
+            v2.need(d["provider_id"] is None and d["patient_key"] is None,
+                    "PAYER_PERIOD_TOTAL")
+            totals += 1
+        if level != "patient_provider":
+            continue
+        token, provider = d["patient_key"], d["provider_id"]
+        v2.need(isinstance(token, str) and re.fullmatch(r"p-[0-9a-f]{64}", token)
+                and isinstance(provider, str) and d["group_id"] is None,
+                "PAYER_PERIOD_IDENTITY")
+        v2.pk(provider)
+        pair = (provider, token)
+        v2.need(pair not in pairs, "PAYER_PERIOD_DUPLICATE")
+        pairs.add(pair)
+        # Exactly the existing positive paid patient-summary membership.
+        if paid <= 0:
+            continue
+        name = provider_name(links, known, provider)
+        direction, display = next(iter(known[name]))
+        if direction == "ignore":
+            continue
+        # The existing interval normalizer expects its approved source alias.
+        # Resolve only the already pinned provider link, never a patient name.
+        alias = next((source for source, target in mappings[direction].items()
+                      if target == display), None)
+        v2.need(alias is not None, "PAYER_PERIOD_PROVIDER")
+        patients[alias].add(token)
+    # A total-only packet does not establish a complete patient-provider
+    # level. A present, fully evidenced level with no positive rows is zero.
+    v2.need(totals == 1 and pairs, "PAYER_PERIOD_MEMBERSHIP_UNAVAILABLE")
+    return {"from": start, "to": last.isoformat(),
+            "payload": {"paid_patient_evidence_complete": True,
+                        "paid_patients": {name: sorted(tokens) for name, tokens in patients.items()}}}
+
+
+def confirmed_paid_periods(c, store, policy, mappings, ignored):
+    """Read accepted Q08 exact periods without changing the existing receiver.
+
+    Q08 is specified in AZ-IDENT-AZBAZE-001 v1.0/1.1 but is not registered
+    in the installed receiver. In that case this is deliberately empty.
+    Do not substitute company-only allocations or enable an unproven query.
+    """
+    sid = registered_stream(store, "paid_services_period_v1")
+    if sid is None:
+        return []
+    start = policy.get("comparison_from", policy["activate_from"])
+    windows = c.execute(
+        "SELECT snapshot_id,start,end,coverage,applied_at,row_count FROM snapshots "
+        "WHERE stream_id=? AND dataset='paid_services_period_v1' AND start>=? "
+        "ORDER BY last_seq DESC", (sid, start)).fetchall()
+    seen = set()
+    periods = []
+    for snapshot, first, end, coverage, applied, count in windows:
+        key = (first, end)
+        if key in seen:
+            continue
+        seen.add(key)
+        # A newer partial observation of the exact period blocks an older
+        # complete result for that period; other exact windows stay separate.
+        if coverage != v2.FULL or applied is None:
+            continue
+        try:
+            last = (v2.day(end) - timedelta(days=1)).isoformat()
+            if last < policy["activate_from"]:
+                continue
+            if c.execute("SELECT 1 FROM day_heads WHERE stream_id=? AND day>=? AND day<? "
+                         "AND invalidated=1 LIMIT 1", (sid, first, end)).fetchone():
+                continue
+            rows = [json.loads(r[0]) for r in c.execute(
+                "SELECT row_json FROM snapshot_rows WHERE stream_id=? AND snapshot_id=? "
+                "ORDER BY external_id", (sid, snapshot))]
+            v2.need(len(rows) == count, "PAYER_PERIOD_ROW_COUNT")
+            periods.append(normalize_paid_period_membership(
+                rows, first, end, policy["provider_links"], mappings, ignored))
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            continue
+    return sorted(periods, key=lambda source: source["to"])
+
+
 def merge_cash_core(conn,c,store,policy,records):
     """Authoritative positive receipt totals ONLY, not all 'Счета и оплаты'.
 
@@ -1041,7 +1148,7 @@ def project_billed_core(c, store, policy):
     return output
 
 
-def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
+def project(conn, doctor_days, lab_days, mappings, ignored, records=None, paid_periods=None):
     """Failure or unconfigured integration leaves the old API rows intact."""
     metadata={"service_state":"not_activated","automatic_days":[]}
     try:
@@ -1073,6 +1180,13 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
             metadata["report_fact_controls"] = report_fact_controls(
                 conn, c, store, proof["comparison_from"])
             if records is not None:
+                if paid_periods is not None:
+                    try:
+                        # Private backend-only input; never add patient keys to metadata.
+                        paid_periods.extend(confirmed_paid_periods(
+                            c,store,v2.private_config(path),mappings,ignored))
+                    except (sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+                        pass
                 try:
                     metadata["paid_patient_inputs"]=project_automatic_paid_inputs(
                         c,store,v2.private_config(path),mappings,ignored)

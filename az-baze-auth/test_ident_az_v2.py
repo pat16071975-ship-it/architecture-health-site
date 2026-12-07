@@ -1039,6 +1039,54 @@ class ReceiverTests(unittest.TestCase):
         self.assertFalse(result["months"][0]["used_in_report"])
         self.assertNotIn(PATIENT,json.dumps(result))
 
+    def test_confirmed_q08_exact_period_membership_no_double_count(self):
+        maps={"dent":{"Dent":"Dent"},"structure":{"Clinic":"Clinic"},"lab":{"Lab":"Lab"}}
+        links={"11":"Dent","12":"Clinic","13":"Lab"}
+        first,end="2026-12-01","2026-12-07"
+        def q08(external,level,provider,patient,paid):
+            return row(external,{"period_from":first,"period_to_exclusive":end,
+                "level":level,"provider_id":provider,"patient_key":patient,"group_id":None,
+                "opening":"0","billed":paid,"paid":paid,"closing":"0","evidence_complete":True})
+        other="p-"+"b"*64
+        negative="p-"+"c"*64
+        rows=[q08("total","total",None,None,"250"),
+              q08("provider","provider","11",None,"100"),
+              q08("d1","patient_provider","11",PATIENT,"100"),
+              q08("s1","patient_provider","12",PATIENT,"50"),
+              q08("s2","patient_provider","12",other,"30"),
+              q08("s3","patient_provider","12",negative,"-10"),
+              q08("l1","patient_provider","13",other,"80")]
+        result=projection.normalize_paid_period_membership(rows,first,end,links,maps,set())
+        self.assertEqual((result["from"],result["to"]),(first,"2026-12-06"))
+        self.assertEqual(result["payload"]["paid_patients"],
+                         {"Dent":[PATIENT],"Clinic":[PATIENT,other],"Lab":[other]})
+        for bad in ([rows[0],rows[1]],rows+[copy.deepcopy(rows[2])]):
+            with self.assertRaises(v2.Rejected):
+                projection.normalize_paid_period_membership(bad,first,end,links,maps,set())
+        incomplete=copy.deepcopy(rows)
+        incomplete[3]["data"]["evidence_complete"]=False
+        with self.assertRaises(v2.Rejected):
+            projection.normalize_paid_period_membership(incomplete,first,end,links,maps,set())
+        class PeriodStore:
+            class Reg:
+                streams={"period":{"dataset":"paid_services_period_v1"}}
+            reg=Reg()
+        db=sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.executescript(v2.SCHEMA)
+        db.execute("INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("period","full","paid_services_period_v1",1,1,first,end,OBSERVED,OBSERVED,
+             v2.FULL,len(rows),"{}",OBSERVED))
+        db.executemany("INSERT INTO snapshot_rows VALUES(?,?,?,?,?)",
+            [("period","full",r["external_id"],first,json.dumps(r)) for r in rows])
+        policy={"activate_from":first,"provider_links":links}
+        self.assertEqual(projection.confirmed_paid_periods(db,PeriodStore(),policy,maps,set()),[result])
+        self.assertEqual(projection.confirmed_paid_periods(db,self.store,policy,maps,set()),[])
+        db.execute("INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("period","partial","paid_services_period_v1",2,2,first,end,OBSERVED,OBSERVED,
+             "partial_window",0,"{}",None))
+        self.assertEqual(projection.confirmed_paid_periods(db,PeriodStore(),policy,maps,set()),[])
+
     def test_disabled_projection_leaves_original_payload(self):
         with patch.dict("os.environ",{"AZ_IDENT_V2_CONFIG":"","AZ_IDENT_V2_STORE":""}), patch.object(v2,"DEFAULT_CONFIG",self.root/"absent.json"):
             d=[{"date":D}];l=[{"date":D}]
