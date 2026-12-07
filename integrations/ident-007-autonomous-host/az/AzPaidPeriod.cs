@@ -245,9 +245,11 @@ internal static class AzPaidPeriod
         // grouped value (0x0600C0AB). The preserved report-cache path
         // 0x06006426/0x0600BF49/0x0600BF4A reads positive DeferredDiscountSum
         // on matching ID_Orders + ID_SanationTypes and sums those values.
-        // The compiled PaymentValue delegate body is not in this archive:
-        // accept only the unambiguous single effective record per group
-        // as a partial source candidate, never assert full equivalence.
+        // The archived report-cache DiscountValue is not proof of the
+        // native PaymentValue. Preserve source/eligibility mapping, but
+        // never turn a positive stored discount into a guessed payment.
+        // An effective discount with unknown PaymentValue makes this
+        // patient's history unavailable, even inside a partial snapshot.
         var groups=deferredLines.GroupBy(l=>(l.Order,l.Sanation))
             .ToDictionary(g=>g.Key,g=>g.Aggregate(BigInteger.Zero,(n,l)=>n+l.Amount));
         var effective=new HashSet<(int Order,int Sanation)>();
@@ -271,8 +273,11 @@ internal static class AzPaidPeriod
             var key=(order,sanation);
             Guard.Require(effective.Add(key)&&groups.TryGetValue(key,out var amount)&&amount>0,
                 "Q08_DEFERRED_AMOUNT_UNPROVEN");
-            CentExact(groups[key]);
-            result.Add(new Payment(id,patient,branch,time,null,null,groups[key],4));
+            // No established PaymentValue for this effective record.
+            // Abort only this patient, not other patients or the stream.
+            // Canceled, pending and future discounts above do not block
+            // an otherwise supported history.
+            throw new Blocked("Q08_DEFERRED_PAYMENT_VALUE_UNAVAILABLE");
         }
         return result.ToArray();
     }
