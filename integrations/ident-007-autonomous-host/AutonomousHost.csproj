@@ -50,6 +50,7 @@
     <Compile Include="crm/CrmHost.cs" />
     <Compile Include="context/ContextContract.cs" />
     <Compile Include="context/ContextRuntime.cs" />
+    <Compile Include="context/ContextEvidence.cs" />
     <EmbeddedResource Include="context/source-archive.zip.b64" LogicalName="ident.context.archive" />
     <EmbeddedResource Include="context/receiver-manifest.json" LogicalName="ident.context.manifest" />
     <EmbeddedResource Include="context/registration-proposal.json" LogicalName="ident.context.proposal" />
