@@ -514,8 +514,7 @@ def normalize_paid_period_membership(rows, start, end_exclusive, links, mappings
     Only an independently confirmed exact MTD window can enter the existing
     paid-patient interval calculator. The other Q08 levels are controls, not
     extra patients. No new allocation, date placement or average-check rule.
-    This consumer does not register or activate the as-yet unavailable Q08
-    source. Stable IDENT patient keys never enter the public response.
+    Stable IDENT patient keys never enter the public response.
     """
     first, end = v2.day(start), v2.day(end_exclusive)
     v2.need(first.day == 1 and end > first, "PAYER_PERIOD")
@@ -574,9 +573,8 @@ def normalize_paid_period_membership(rows, start, end_exclusive, links, mappings
 def confirmed_paid_periods(c, store, policy, mappings, ignored):
     """Read accepted Q08 exact periods without changing the existing receiver.
 
-    Q08 is specified in AZ-IDENT-AZBAZE-001 v1.0/1.1 but is not registered
-    in the installed receiver. In that case this is deliberately empty.
-    Do not substitute company-only allocations or enable an unproven query.
+    Q08 can use its independent protected store. Do not substitute
+    company-only allocations or treat partial source evidence as complete.
     """
     sid = registered_stream(store, "paid_services_period_v1")
     if sid is None:
@@ -1148,6 +1146,21 @@ def project_billed_core(c, store, policy):
     return output
 
 
+def stream_metadata(c, store):
+    streams=[]
+    for sid,reg in store.reg.streams.items():
+        n,last=c.execute("SELECT count(*),max(accepted_at) FROM batches WHERE stream_id=?",(sid,)).fetchone()
+        latest=c.execute("SELECT coverage,observed_at,start,end,row_count,totals FROM snapshots WHERE stream_id=? ORDER BY last_seq DESC LIMIT 1",(sid,)).fetchone()
+        full=c.execute("SELECT observed_at FROM snapshots WHERE stream_id=? AND coverage='full_window' ORDER BY last_seq DESC LIMIT 1",(sid,)).fetchone()
+        streams.append({"dataset":reg["dataset"],"accepted_batches":n,
+            "last_accepted_at":last,"latest_complete_snapshot":full[0] if full else None,
+            "latest":None if latest is None else {
+                "coverage":latest[0],"observed_at":latest[1],"from":latest[2],
+                "to_exclusive":latest[3],"row_count":latest[4],
+                "known_totals":json.loads(latest[5])}})
+    return streams
+
+
 def project(conn, doctor_days, lab_days, mappings, ignored, records=None, paid_periods=None):
     """Failure or unconfigured integration leaves the old API rows intact."""
     metadata={"service_state":"not_activated","automatic_days":[]}
@@ -1157,18 +1170,7 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None, paid_p
             return doctor_days,lab_days,None
         with store.connect() as c:
             c.execute("BEGIN")
-            streams=[]
-            for sid,reg in store.reg.streams.items():
-                n,last=c.execute("SELECT count(*),max(accepted_at) FROM batches WHERE stream_id=?",(sid,)).fetchone()
-                latest=c.execute("SELECT coverage,observed_at,start,end,row_count,totals FROM snapshots WHERE stream_id=? ORDER BY last_seq DESC LIMIT 1",(sid,)).fetchone()
-                full=c.execute("SELECT observed_at FROM snapshots WHERE stream_id=? AND coverage='full_window' ORDER BY last_seq DESC LIMIT 1",(sid,)).fetchone()
-                streams.append({"dataset":reg["dataset"],"accepted_batches":n,
-                    "last_accepted_at":last,"latest_complete_snapshot":full[0] if full else None,
-                    "latest":None if latest is None else {
-                        "coverage":latest[0],"observed_at":latest[1],"from":latest[2],
-                        "to_exclusive":latest[3],"row_count":latest[4],
-                        "known_totals":json.loads(latest[5])}})
-            metadata["streams"]=streams
+            metadata["streams"]=stream_metadata(c,store)
             path=os.environ.get("AZ_IDENT_V2_SERVICE_POLICY")
             if not path:
                 if not os.path.lexists(v2.DEFAULT_POLICY):
@@ -1183,10 +1185,20 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None, paid_p
                 if paid_periods is not None:
                     try:
                         # Private backend-only input; never add patient keys to metadata.
-                        paid_periods.extend(confirmed_paid_periods(
-                            c,store,v2.private_config(path),mappings,ignored))
-                    except (sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
-                        pass
+                        policy=v2.private_config(path)
+                        if registered_stream(store,v2.PAID_PERIOD_DATASET) is not None:
+                            # Retain exact-period compatibility with a Q08-only
+                            # synthetic/explicit test store.
+                            paid_periods.extend(confirmed_paid_periods(c,store,policy,mappings,ignored))
+                        else:
+                            q08=v2.configured_paid_period_store(store)
+                            if q08 is not None:
+                                with q08.connect() as qc:
+                                    qc.execute("BEGIN")
+                                    metadata["streams"].extend(stream_metadata(qc,q08))
+                                    paid_periods.extend(confirmed_paid_periods(qc,q08,policy,mappings,ignored))
+                    except (OSError,sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+                        metadata["paid_period_reason"]="Q08_SOURCE_UNAVAILABLE"
                 try:
                     metadata["paid_patient_inputs"]=project_automatic_paid_inputs(
                         c,store,v2.private_config(path),mappings,ignored)

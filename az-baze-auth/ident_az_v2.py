@@ -87,6 +87,8 @@ ROUTE = "/api/ident-bridge/v2"
 DEFAULT_CONFIG = Path("/etc/az-ident007-az-v2/config.json")
 DEFAULT_STORE = Path("/var/lib/az-ident007-az-v2/state/az-v2.sqlite3")
 DEFAULT_POLICY = Path("/etc/az-ident007-az-v2/service-policy.json")
+DEFAULT_Q08_CONFIG = Path("/etc/az-ident007-az-v2/q08-config.json")
+DEFAULT_Q08_STORE = Path("/var/lib/az-ident007-az-v2/state/q08-v2.sqlite3")
 FULL = "full_window"
 
 
@@ -832,7 +834,44 @@ def configured_store():
     return Store(DEFAULT_STORE,Registration(private_config(DEFAULT_CONFIG)))
 
 
-def register(app, receiver=None, clock=None):
+def validate_paid_period_registration(base, q08):
+    """Only add a single independently bound Q08 stream for the same source.
+
+    Separate protected storage preserves the seven existing immutable query
+    anchors, registration digest, sequences, ACKs and all accepted history.
+    """
+    need(base is not None and q08 is not None, "Q08_NOT_CONFIGURED", 503)
+    old, new = base.reg, q08.reg
+    need((old.org, old.source, old.zone_name) == (new.org, new.source, new.zone_name)
+         and len(new.streams) == 1
+         and all(s["dataset"] == PAID_PERIOD_DATASET for s in new.streams.values())
+         and all(s["dataset"] != PAID_PERIOD_DATASET for s in old.streams.values())
+         and not (set(old.streams) & set(new.streams))
+         and not ({s["token_sha256"] for s in old.streams.values()}
+                  & {s["token_sha256"] for s in new.streams.values()})
+         and base.path.resolve() != q08.path.resolve(),
+         "Q08_REGISTRATION_BINDING", 503)
+    return q08
+
+
+def configured_paid_period_store(base):
+    config = os.environ.get("AZ_IDENT_Q08_CONFIG")
+    path = os.environ.get("AZ_IDENT_Q08_STORE")
+    if config or path:
+        need(bool(config and path), "Q08_NOT_CONFIGURED", 503)
+    else:
+        # A non-default receiver configuration never implicitly inherits a
+        # default production sidecar. Both explicit paths must be supplied.
+        if os.environ.get("AZ_IDENT_V2_CONFIG") or os.environ.get("AZ_IDENT_V2_STORE"):
+            return None
+        if not os.path.lexists(DEFAULT_Q08_CONFIG):
+            return None
+        config, path = DEFAULT_Q08_CONFIG, DEFAULT_Q08_STORE
+    return validate_paid_period_registration(
+        base, Store(Path(path), Registration(private_config(config))))
+
+
+def register(app, receiver=None, clock=None, paid_receiver=None):
     """Machine-only endpoints. The existing v1 routes are not registered here."""
     def respond(value,status=200):
         return Response(canonical(value),status=status,mimetype="application/json",
@@ -847,7 +886,19 @@ def register(app, receiver=None, clock=None):
             need(TOKEN.fullmatch(header or ""),"UNAUTHORIZED",401)
             store=receiver or configured_store()
             need(store is not None,"V2_NOT_CONFIGURED",503)
-            sid=store.reg.authenticate(header)
+            try:
+                sid=store.reg.authenticate(header)
+            except Rejected as exc:
+                if exc.status != 401:
+                    raise
+                # Legacy callers never depend on the optional Q08 sidecar.
+                # Only a bearer not belonging to the existing streams can
+                # select it; source/stream/token collision is rejected.
+                q08=(paid_receiver if receiver is not None
+                     else configured_paid_period_store(store))
+                need(q08 is not None,"UNAUTHORIZED",401)
+                store=validate_paid_period_registration(store,q08)
+                sid=store.reg.authenticate(header)
             need(not request.headers.get("Content-Encoding") and not request.headers.get("Transfer-Encoding"),"TRANSPORT",400)
             if is_status:
                 need(set(request.args)=={"stream_id"} and request.args.getlist("stream_id")==[sid],
@@ -877,12 +928,24 @@ def register(app, receiver=None, clock=None):
 def main():
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--init",action="store_true",required=True)
-    parser.parse_args()
-    store=configured_store()
-    need(store is not None,"V2_NOT_CONFIGURED",503)
-    store.initialize()
-    print("AZ_IDENT_V2_STORE=READY; FINANCE_V1=UNCHANGED")
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--init",action="store_true")
+    mode.add_argument("--init-q08",action="store_true")
+    args=parser.parse_args()
+    base=configured_store()
+    need(base is not None,"V2_NOT_CONFIGURED",503)
+    if args.init_q08:
+        # Explicit operator operation. Check the original binding without
+        # changing the existing database; initialize only the new sidecar.
+        with base.connect():
+            pass
+        store=configured_paid_period_store(base)
+        need(store is not None,"Q08_NOT_CONFIGURED",503)
+        store.initialize()
+        print("AZ_IDENT_Q08_STORE=READY; EXISTING_STREAMS=UNCHANGED")
+    else:
+        base.initialize()
+        print("AZ_IDENT_V2_STORE=READY; FINANCE_V1=UNCHANGED")
 
 
 if __name__=="__main__":

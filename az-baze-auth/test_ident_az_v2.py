@@ -1169,6 +1169,107 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(send(partial).status_code,200)
             self.assertEqual(periods(),[])  # latest partial must not become full
 
+    def test_q08_independent_store_and_existing_routes(self):
+        ds=v2.PAID_PERIOD_DATASET
+        self.assertEqual(v2.PAID_PERIOD_QUERY_HASHES,frozenset({v2.PAID_PERIOD_CANDIDATE_QUERY,v2.PAID_PERIOD_DIRECTION_QUERY}))
+        query=v2.sha(b"synthetic Q08 test fixture; not a production SQL query")
+        sid=ident(100)
+        token=hashlib.sha256(b"synthetic Q08 token").hexdigest()
+        cfg={"organization_id":self.reg.org,"source_id":self.reg.source,
+             "source_timezone":self.reg.zone_name,"scope":"whole_source_database",
+             "max_store_bytes":64*1024**2,"min_free_bytes":16*1024**2,
+             "streams":[{"dataset":ds,"stream_id":sid,"token_sha256":v2.sha(token.encode()),
+                         "query_sha256":query}]}
+        with self.assertRaises(v2.Rejected) as rejected:
+            v2.Registration(cfg)
+        self.assertEqual(rejected.exception.code,"STREAM_BINDING")
+        # A synthetic complete source is confined to this test. The actual
+        # candidate query can never claim full coverage.
+        with patch.object(v2,"PAID_PERIOD_QUERY_HASHES",frozenset({query})):
+            reg=v2.Registration(cfg)
+            store=v2.Store(self.root/"q08-sidecar.sqlite3",reg)
+            store.initialize()
+            app=Flask(__name__);app.config["TESTING"]=True
+            v2.register(app,self.store,clock=lambda:NOW,paid_receiver=store)
+            client=app.test_client()
+            first,end="2026-12-01","2026-12-04"
+            other="p-"+"b"*64
+            def item(key,level,provider,patient,paid):
+                return row(key,{"period_from":first,"period_to_exclusive":end,
+                    "level":level,"provider_id":provider,"patient_key":patient,"group_id":None,
+                    "opening":"0","billed":paid,"paid":paid,"closing":"0",
+                    "evidence_complete":True})
+            total=item("total","total",None,None,"180")
+            d1=item("d1","patient_provider","11",PATIENT,"100")
+            d2=item("d2","patient_provider","12",PATIENT,"50")
+            d3=item("d3","patient_provider","12",other,"30")
+            def packets(groups,seq=1,coverage=v2.FULL,observed=OBSERVED):
+                allrows=[r for group in groups for r in group]
+                snap=str(uuid.uuid4())
+                return [{"contract_version":2,"dataset":ds,"source_id":reg.source,
+                    "stream_id":sid,"batch_id":str(uuid.uuid4()),"sequence":seq+i,
+                    "source_timezone":reg.zone_name,"currency":"RUB",
+                    "date_from":first,"date_to_exclusive":end,"query_started_at":"2026-12-04T09:00:00.0000000Z",
+                    "observed_at":observed,"query_sha256":query,"scope":"whole_source_database",
+                    "coverage":coverage,"snapshot_id":snap,"part_index":i+1,"part_count":len(groups),
+                    "schema":{"version":1,"money_scale":10,"qty_scale":None},
+                    "rows":group,"control":{"row_count":len(group),"totals":v2.totals(ds,coverage,group),
+                        "snapshot_row_count":len(allrows),"snapshot_totals":v2.totals(ds,coverage,allrows),
+                        "unavailable_fields":["source_updated_at","source_version"]}}
+                    for i,group in enumerate(groups)]
+            def send(p,auth=token):
+                return client.post(v2.ROUTE+"/batches",base_url="https://az-baze.ru",
+                    data=encoded(p),content_type="application/json",
+                    headers={"Authorization":"Bearer "+auth})
+            policy={"activate_from":first,"provider_links":{"11":"Dent","12":"Clinic"}}
+            maps={"dent":{"Dent":"Dent"},"structure":{"Clinic":"Clinic"},"lab":{}}
+            def periods():
+                with store.connect() as c:
+                    return projection.confirmed_paid_periods(c,store,policy,maps,set())
+            original=self.parts("service_lines_v1",[[service()]])[0]
+            self.assertEqual(self.send(original)["status"],"accepted")
+            with self.store.connect() as c:
+                binding_before=c.execute("SELECT digest FROM binding").fetchone()[0]
+            # Q08 uses the same endpoints but cannot authenticate as a
+            # different registered stream or mutate its original history.
+            self.assertIs(v2.validate_paid_period_registration(self.store,store),store)
+            badcfg=copy.deepcopy(cfg);badcfg["streams"][0]["stream_id"]=self.sids["service_lines_v1"]
+            with self.assertRaises(v2.Rejected) as rejected:
+                v2.validate_paid_period_registration(self.store,v2.Store(self.root/"q08-collision.sqlite3",v2.Registration(badcfg)))
+            self.assertEqual(rejected.exception.code,"Q08_REGISTRATION_BINDING")
+            full=packets([[total],[d1,d2,d3]])
+            self.assertEqual(send(full[0],self.tokens["service_lines_v1"]).status_code,422)
+            self.assertEqual(send(full[0]).status_code,200)
+            self.assertEqual(periods(),[])  # not applied until all parts
+            self.assertEqual(send(full[1]).status_code,200)
+            self.assertEqual(send(full[1]).json["status"],"already_accepted")
+            source=periods()
+            self.assertEqual(len(source),1)
+            self.assertEqual(source[0]["to"],"2026-12-03")
+            self.assertEqual(source[0]["payload"]["paid_patients"],{"Dent":[PATIENT],"Clinic":[PATIENT,other]})
+            self.assertEqual(full[0]["control"]["snapshot_totals"]["paid"],"180.0000000000")
+            self.assertIsNone(full[1]["control"]["totals"]["paid"])
+            with store.connect() as c:
+                self.assertEqual(c.execute("SELECT count(*) FROM day_heads").fetchone()[0],0)
+            bad=packets([[total,d1,d2,dict(d2,external_id="duplicated-pair")]],seq=3)[0]
+            self.assertEqual(send(bad).json["error"],"PAID_PERIOD_DUPLICATE")
+            bad=packets([[total]],seq=3)[0]
+            self.assertEqual(send(bad).json["error"],"PAID_PERIOD_MEMBERSHIP_UNAVAILABLE")
+            wrong=copy.deepcopy(d3);wrong["data"]["evidence_complete"]=False
+            bad=packets([[total,d1,wrong]],seq=3)[0]
+            self.assertEqual(send(bad).json["error"],"PAID_PERIOD_EVIDENCE")
+            partial=packets([[total,d1]],seq=3,coverage="partial_window")[0]
+            self.assertEqual(send(partial).status_code,200)
+            self.assertEqual(periods(),[])  # latest partial must not become full
+            self.assertEqual(self.send(original)["status"],"already_accepted")
+            with self.store.connect() as c:
+                self.assertEqual(c.execute("SELECT digest FROM binding").fetchone()[0],binding_before)
+                self.assertEqual(c.execute("SELECT count(*) FROM batches").fetchone()[0],1)
+            status=client.get(v2.ROUTE+"/status",base_url="https://az-baze.ru",
+                query_string={"stream_id":sid},headers={"Authorization":"Bearer "+token})
+            self.assertEqual(status.status_code,200)
+            self.assertEqual(status.json["max_sequence"],3)
+
     def test_q08_actual_source_pin_is_partial_only(self):
         ds=v2.PAID_PERIOD_DATASET
         for query in sorted(v2.PAID_PERIOD_CANDIDATE_QUERIES):
