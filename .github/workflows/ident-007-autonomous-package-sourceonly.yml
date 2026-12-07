@@ -83,6 +83,15 @@ jobs:
           $lab=Join-Path $env:RUNNER_TEMP 'ident007-lab/runtime/AzIdentSender.exe'
           & $lab --lab-az-reports
           if($LASTEXITCODE -ne 0){throw 'AZ_REPORT_LAB_FAILED'}
+      - name: Exercise new independent context profiles and exact MD receiver validator
+        shell: pwsh
+        run: |
+          $lab=Join-Path $env:RUNNER_TEMP 'ident007-lab/runtime/AzIdentSender.exe'
+          $fixtures=Join-Path $env:RUNNER_TEMP 'context-fixtures'
+          & $lab --lab-context $fixtures
+          if($LASTEXITCODE -ne 0){throw 'CONTEXT_LAB_FAILED'}
+          node (Join-Path $env:GITHUB_WORKSPACE 'integrations/ident-007-autonomous-host/tests/context-receiver/check.mjs') $fixtures
+          if($LASTEXITCODE -ne 0){throw 'CONTEXT_RECEIVER_VALIDATION_FAILED'}
       - name: Exercise automatic installation and collection on disposable synthetic runner
         shell: pwsh
         run: |
