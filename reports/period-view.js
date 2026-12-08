@@ -661,7 +661,9 @@
     // incomplete payer observation and no matching financial record.
     const target=payers&&(!payers.payerBounds||store[payers.asOf]||!dates.length)?
       payers.asOf:dates[dates.length-1]||paidMonthEnd(key+'-01');
-    const selectedPayers=target===payers?.asOf?payers:exactPayersForDate(target,store[target]);
+    const exactDate=typeof PAID_PATIENTS_BY_DATE==="undefined"?null:PAID_PATIENTS_BY_DATE?.[target];
+    const selectedPayers=target===payers?.asOf?payers:(payers&&exactDate&&exactDate.asOf===target&&
+      exactDate.from===target.slice(0,7)+"-01"&&exactDate.to===target?exactPayersForDate(target,null):null);
     const original=store[target]||null;
     // An amount from a different date must not be divided by this payer count.
     const r=original?{...original,paidPatientEvidenceComplete:!!selectedPayers&&
@@ -674,7 +676,7 @@
     if(d){
       // Use the unchanged exact numerator/denominator rule even if another
       // scope is incomplete. Never use a minimum count in a full average.
-      d.avgCheck=paidEconomicsForDate(target,r).avgCheck;
+      d.avgCheck=selectedPayers?paidEconomicsForDate(target,r).avgCheck:null;
     }
     const latestVisit=window.azManagementIdentDaily?.latestVisit?.(key);
     const visit=latestVisit&&(!r||latestVisit.date>=target)?latestVisit:window.azManagementIdentDaily?.visit?.(target);
