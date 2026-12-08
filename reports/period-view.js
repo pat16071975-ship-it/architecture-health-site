@@ -238,15 +238,12 @@
     if(!row)return null;
     // Completeness belongs to the individual scope, not the whole date.
     const result={medicine:paidCount(row.medicine),dent:paidCount(row.dent),structure:paidCount(row.structure)};
-    const bounds={};
-    for(const key of ['medicine','dent','structure']){
-      const b=row.payerBounds?.[key],min=paidCount(b?.minimum),max=paidCount(b?.maximum);
-      if(result[key]===null&&min!==null&&max!==null&&max>min)bounds[key]={minimum:min,maximum:max};
-    }
-    // Older archives had only all-or-nothing completeness. A missing
-    // legacy field is not new scoped evidence; retain the old rejection.
-    if(['medicine','dent','structure'].some(key=>result[key]===null&&!bounds[key]))return null;
-    if(Object.keys(bounds).length)result.payerBounds=bounds;
+    const unknown=Array.isArray(row.payerUnknownScopes)?row.payerUnknownScopes:[];
+    // Older archives had only all-or-nothing completeness. Do not
+    // promote an absent legacy field into a confirmed scoped count.
+    if(['medicine','dent','structure'].some(key=>result[key]===null&&!unknown.includes(key)))return null;
+    const unknownScopes=['medicine','dent','structure'].filter(key=>result[key]===null);
+    if(unknownScopes.length)result.payerUnknownScopes=unknownScopes;
     return result;
   }
   function cashDirectionAmount(record,key){
@@ -276,7 +273,7 @@
     const result={paidPatients:payers?payers.medicine:null,paidDentPatients:payers?payers.dent:null,
       paidClinicPatients:payers?payers.structure:null,avgCheck:null,dentAvg:null,clinicAvg:null};
     if(!payers)return result;
-    if(payers.payerBounds)result.payerBounds=payers.payerBounds;
+    if(payers.payerUnknownScopes)result.payerUnknownScopes=payers.payerUnknownScopes;
     const {medicine,dent,structure:clinic}=paidCashNumerators(date,record);
     if(payers.medicine>0&&medicine!==null)result.avgCheck=medicine/payers.medicine;
     if(payers.dent>0&&dent!==null)result.dentAvg=dent/payers.dent;
@@ -324,12 +321,8 @@
     for(const [out,key] of [['paidPatients','medicine'],['paidDentPatients','dent'],['paidClinicPatients','structure']]){
       if(dates.every(x=>x.payers[key]!==null)){
         result[out]=dates.reduce((sum,x)=>sum+x.payers[key],0);
-      }else if(dates.every(x=>x.payers[key]!==null||x.payers.payerBounds?.[key])){
-        result.payerBounds??={};
-        result.payerBounds[key]={
-          minimum:dates.reduce((sum,x)=>sum+(x.payers[key]??x.payers.payerBounds[key].minimum),0),
-          maximum:dates.reduce((sum,x)=>sum+(x.payers[key]??x.payers.payerBounds[key].maximum),0)
-        };
+      }else{
+        (result.payerUnknownScopes??=[]).push(key);
       }
     }
     // Preserve the existing period denominator: sum of monthly unique counts.
@@ -396,15 +389,10 @@
     const tr=document.createElement('tr');tr.className=cls+(important?' important':'');
     tr.innerHTML='<td>'+label+'</td>'+values.map((v,i)=>{const out=v===null||v===undefined?'<span class="empty">—</span>':formatter(v);const st=styles[i]?` style="background:${styles[i]}"`:'';return `<td class="heat-cell"${st}>${out==='—'?'<span class="empty">—</span>':out}</td>`}).join('');
     pds.forEach((pd,i)=>{
-      const scope={paidPatients:'medicine',paidDentPatients:'dent',paidClinicPatients:'structure'}[key];
-      const b=scope&&(pd.economics?.payerBounds||pd.payers?.payerBounds)?.[scope];
-      if(values[i]==null&&b){
-        const cell=tr.cells[i+1];
-        // Same cell and existing formatter; this is a confirmed minimum,
-        // never a fabricated exact count or average-check denominator.
-        if(b.minimum>0)cell.textContent='≥ '+fmtCount(b.minimum);
-        cell.title='IDENT: подтверждено '+fmtCount(b.minimum)+'; полный состав пока не определён (не более '+fmtCount(b.maximum)+').';
-      }
+      const scope={paidPatients:'medicine',paidDentPatients:'dent',paidClinicPatients:'structure',
+        avgCheck:'medicine',dentAvg:'dent',clinicAvg:'structure'}[key];
+      if(values[i]==null&&scope&&(pd.economics?.payerUnknownScopes||pd.payers?.payerUnknownScopes||[]).includes(scope))
+        tr.cells[i+1].title='IDENT: точный состав оплативших пациентов не подтверждён.';
       if(pd.billedPeriod&&key==='billedTotal')tr.cells[i+1].title='Выставлено счетов: срезы по '+pd.billedPeriod.dates.join(', ');
       if(pd.cashPeriod&&Object.hasOwn(pd.cashPeriod.values,key))tr.cells[i+1].title='Касса: срезы по '+pd.cashPeriod.dates.join(', ');
       if(pd.visits&&Object.hasOwn(pd.visits.values,key))tr.cells[i+1].title='Приёмы: срезы по '+pd.visits.dates.join(', ');
@@ -659,7 +647,7 @@
     const dates=Object.keys(store).filter(d=>paidDate(d)&&d.slice(0,7)===key).sort();
     // Do not move an existing financial month to a date with only an
     // incomplete payer observation and no matching financial record.
-    const target=payers&&(!payers.payerBounds||store[payers.asOf]||!dates.length)?
+    const target=payers&&(!payers.payerUnknownScopes?.length||store[payers.asOf]||!dates.length)?
       payers.asOf:dates[dates.length-1]||paidMonthEnd(key+'-01');
     const exactDate=typeof PAID_PATIENTS_BY_DATE==="undefined"?null:PAID_PATIENTS_BY_DATE?.[target];
     const selectedPayers=target===payers?.asOf?payers:(payers&&exactDate&&exactDate.asOf===target&&

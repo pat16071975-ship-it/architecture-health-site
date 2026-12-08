@@ -1337,8 +1337,8 @@ class ReceiverTests(unittest.TestCase):
         counts=reports._scoped_automatic_paid_counts(source,mappings,set())
         self.assertEqual(counts["structure"],1)
         self.assertIsNone(counts["dent"])
-        self.assertEqual(counts["payerBounds"]["dent"],{"minimum":1,"maximum":2})
-        self.assertEqual(counts["payerBounds"]["medicine"],{"minimum":2,"maximum":3})
+        self.assertEqual(counts["payerUnknownScopes"],["medicine","dent"])
+        self.assertNotIn("payerBounds",counts)
         # The unresolved patient is already a confirmed member of medicine:
         # exact union survives an unresolved dental membership.
         rows[2]=row(v2.Q08_UNKNOWN_STATUS,"1",b)
@@ -1407,7 +1407,8 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(dates["2026-01-06"]["medicine"],2)
         self.assertEqual(dates["2026-01-06"]["structure"],1)
         self.assertIsNone(dates["2026-01-06"]["dent"])
-        self.assertEqual(dates["2026-01-06"]["payerBounds"]["dent"],{"minimum":1,"maximum":2})
+        self.assertEqual(dates["2026-01-06"]["payerUnknownScopes"],["dent"])
+        self.assertNotIn("payerBounds",dates["2026-01-06"])
         # The payer membership is known independently of the precise
         # monetary allocation, so it must count without any fake payment.
         member=copy.deepcopy(rows[2])
@@ -1420,6 +1421,7 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(counts["dent"],2)
         self.assertEqual(counts["structure"],1)
         self.assertNotIn("payerBounds",counts)
+        self.assertNotIn("payerUnknownScopes",counts)
 
     def test_q08_actual_source_pin_is_partial_only(self):
         ds=v2.PAID_PERIOD_DATASET

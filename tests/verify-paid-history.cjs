@@ -123,4 +123,26 @@ test('absent medicine revenue is unknown rather than a zero average',()=>{
  const h=harness();const day=h.add(1,31);delete h.store[day].factMedicine;h.render();
  assert.equal(h.values('paidPatients')[0],2);assert.equal(h.values('avgCheck')[0],null);
 });
+test('unknown payer membership is nonnumeric and independent exact scopes remain visible',()=>{
+ const h=harness();const day=h.add(10,27);
+ const scoped={asOf:day,medicine:null,dent:1,structure:null,payerUnknownScopes:['medicine','structure']};
+ h.ctx.PAID_PATIENTS_BY_DATE={[day]:{...scoped,from:'2026-10-01',to:day}};
+ h.ctx.PAID_PATIENTS_MONTHLY['2026-10']=scoped;
+ h.nodes.dateViewMode.value='compare';h.render();
+ assert.equal(h.values('paidPatients')[9],null);
+ assert.equal(h.values('paidDentPatients')[9],1);
+ assert.equal(h.values('paidClinicPatients')[9],null);
+ assert.equal(h.values('avgCheck')[9],null);
+ assert.equal(h.values('dentAvg')[9],150);
+ assert.equal(h.values('clinicAvg')[9],null);
+ h.nodes.dateViewMode.value='monthly';h.render();
+ assert.equal(h.values('paidPatients')[9],null);
+ assert.equal(h.values('paidDentPatients')[9],1);
+ assert.equal(h.values('paidClinicPatients')[9],null);
+ assert.equal(h.values('avgCheck')[9],null);
+ assert.equal(h.values('dentAvg')[9],100);
+ assert.equal(h.values('clinicAvg')[9],null);
+ assert(!period.includes("payerBounds"));
+ assert(!period.includes("cell.textContent='≥ '"));
+});
 console.log(`PAID_HISTORY_JS=PASS; SCENARIOS=${passed}`);

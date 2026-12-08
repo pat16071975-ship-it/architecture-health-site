@@ -900,35 +900,35 @@ def _overlay_paid_patient_counts(record, record_date, payer_counts):
 
 
 def _scoped_automatic_paid_counts(source, mappings, ignored):
-    """Exact counts when the confirmed and possible sets have the same size.
+    """Publish an exact count only when all possible members are confirmed.
 
     Keep the existing provider mapping and distinct-patient union rules.
-    Incomplete amounts or unrelated providers do not invalidate exact
-    membership of an unaffected scope. Never expose the private keys.
+    Unknown membership is a non-numeric state, not a lower or upper bound.
+    Incomplete amounts in other scopes do not suppress independent exact
+    membership. Never expose private keys or numerical approximations.
     """
     first,end=source["from"],source["to"]
     certain=_paid_patient_interval(source["payload"],first,end,mappings,ignored,membership_subset=True)
     uncertain=_paid_patient_interval(source["uncertain"],first,end,mappings,ignored,membership_subset=True)
     if certain is None or uncertain is None:
         return None
-    low=_combine_paid_patient_sets([certain])
-    high=_combine_paid_patient_sets([certain,uncertain])
+    known=_combine_paid_patient_sets([certain])
+    possible=_combine_paid_patient_sets([certain,uncertain])
     wild=set(source["unmapped"])
-    counts={};bounds={}
+    counts={};unknown_scopes=[]
     for key in ("medicine","dent","structure"):
-        minimum=len(low[key]);maximum=len(high[key]|wild)
-        counts[key]=minimum if minimum==maximum else None
-        if minimum!=maximum:
-            bounds[key]={"minimum":minimum,"maximum":maximum}
+        counts[key]=len(known[key]) if known[key]==(possible[key]|wild) else None
+        if counts[key] is None:
+            unknown_scopes.append(key)
     for key,direction in (("dentists","dent"),("clinicDocs","structure")):
         counts[key]={}
-        for name in set(low[key])|set(high[key])|set(mappings[direction].values()):
-            members=low[key].get(name,set())
-            possible=high[key].get(name,set())|wild
-            if len(members)==len(possible):
+        for name in set(known[key])|set(possible[key])|set(mappings[direction].values()):
+            members=known[key].get(name,set())
+            candidates=possible[key].get(name,set())|wild
+            if members==candidates:
                 counts[key][name]=len(members)
-    if bounds:
-        counts["payerBounds"]=bounds
+    if unknown_scopes:
+        counts["payerUnknownScopes"]=unknown_scopes
     return counts
 
 
@@ -950,17 +950,19 @@ def _apply_automatic_paid_periods(data, payer_by_date, periods, mappings, ignore
                 continue
             # A confirmed automatic count wins independently in each scope.
             # An incomplete automatic subset must not erase a previously
-            # exact archived count. Never merge patient identities or treat
-            # the lower bound as the denominator of a full average.
+            # exact archived count. Never merge patient identities or
+            # substitute an approximate denominator for an exact one.
             prior=payer_by_date.get(end,{})
-            bounds=counts.get("payerBounds",{})
+            unknown_scopes=counts.get("payerUnknownScopes",[])
             for key in ("medicine","dent","structure"):
                 if counts[key] is None and type(prior.get(key)) is int:
-                    counts[key]=prior[key];bounds.pop(key,None)
+                    counts[key]=prior[key]
+                    if key in unknown_scopes:
+                        unknown_scopes.remove(key)
             for key in ("dentists","clinicDocs"):
                 counts[key]={**(prior.get(key) or {}),**counts[key]}
-            if not bounds:
-                counts.pop("payerBounds",None)
+            if not unknown_scopes:
+                counts.pop("payerUnknownScopes",None)
         else:
             interval = _paid_patient_interval(source["payload"], first, end, mappings, ignored)
             if interval is None:
@@ -1610,10 +1612,12 @@ def register_report_storage(app):
         if applied_paid_periods and isinstance(ident_status, dict):
             payer_status = ident_status.get("paid_patient_inputs")
             if isinstance(payer_status, dict):
-                payer_status["membership"] = (
-                    "scoped_membership" if any(payer_by_date[d].get("payerBounds") for d in applied_paid_periods)
-                    else "confirmed_exact_periods")
-                if payer_status.get("reason") == "PAID_PATIENT_PROVIDER_SUMMARY_UNAVAILABLE":
+                incomplete=any(payer_by_date[d].get("payerUnknownScopes") for d in applied_paid_periods)
+                payer_status["membership"]="scoped_membership" if incomplete else "confirmed_exact_periods"
+                if incomplete:
+                    payer_status["reason"]="PAID_PATIENT_PROVIDER_SUMMARY_INCOMPLETE"
+                elif payer_status.get("reason") in ("PAID_PATIENT_PROVIDER_SUMMARY_UNAVAILABLE",
+                                                    "PAID_PATIENT_PROVIDER_SUMMARY_INCOMPLETE"):
                     payer_status.pop("reason")
         payer_by_date = dict(sorted(payer_by_date.items()))
         paid_cash = _historical_paid_cash_by_date(db(), payer_by_date, ident_status, payer_intervals)
