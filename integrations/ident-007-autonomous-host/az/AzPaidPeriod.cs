@@ -3,13 +3,20 @@
 // No new AZ formulas, no guessed invoice allocation, no native DLL execution.
 // The aggregate control on 02.12 matched 15/15 providers, but the original
 // evidence does NOT establish every patient history or full period balances.
-// Consequently this revision is always partial, never authoritative.
+// Monetary coverage remains partial when it is not proven. Membership
+// inventory is independent: retain each supported pair and explicitly
+// identify each patient/provider whose membership is still unresolved.
 using System.Numerics;
 using System.Data.SqlTypes;
 
 internal static class AzPaidPeriod
 {
     internal const string Dataset="paid_services_period_v1";
+    internal const string MembershipMarker="q08:zz-membership:v2";
+    internal const string MembershipStatus="Q08_MEMBERSHIP_V2";
+    internal const string KnownStatus="Q08_KNOWN";
+    internal const string UnknownStatus="Q08_UNKNOWN";
+    internal static readonly string[] UnknownMoney={"opening","billed","paid","closing","evidence_complete"};
     private static readonly BigInteger Cent=BigInteger.Pow(10,8);
     internal sealed record Order(int Id,int Patient,int Provider,int Branch,DateTime At,DateTime Bill,BigInteger Amount,
         IReadOnlyDictionary<int,BigInteger>? Directions=null);
@@ -291,6 +298,12 @@ internal static class AzPaidPeriod
             end.AddDays(-1).Year==first.Year,"Q08_PERIOD");
         DateTime from=first.ToDateTime(TimeOnly.MinValue),to=end.ToDateTime(TimeOnly.MinValue);
         var result=new List<Dictionary<string,object?>>();
+        Dictionary<string,object?> UnknownRow(string id,string level,string? provider,string? token,string status)=>
+            AzNormalize.Row(id,AzNormalize.Obj(
+                ("period_from",Guard.Day(first)),("period_to_exclusive",Guard.Day(end)),
+                ("level",level),("provider_id",provider),("patient_key",token),("group_id",null),
+                ("opening",null),("billed",null),("paid",null),("closing",null),
+                ("evidence_complete",false),("source_status",status)),UnknownMoney);
         var initial=sets[0].ToDictionary(r=>r.NeedInt("patient_id"));
         var orders=sets[1].ToLookup(r=>r.NeedInt("patient_id"));
         var payments=sets[2].ToLookup(r=>r.NeedInt("patient_id"));
@@ -302,6 +315,44 @@ internal static class AzPaidPeriod
             new Payment(r.NeedInt("transfer_id"),r.NeedInt("from_patient"),0,r.NeedDate("transfer_time"),null,null,-r.NeedMoney("amount"),1),
             new Payment(r.NeedInt("transfer_id"),r.NeedInt("to_patient"),0,r.NeedDate("transfer_time"),null,null,r.NeedMoney("amount"),2)
         }).ToLookup(p=>p.Patient);
+        void RecordUnknown(int patient)
+        {
+            var token=keys.Get(patient);
+            // No new bill or movement between the two endpoints means
+            // the endpoint inputs are identical for this patient. A
+            // historical calculation error alone cannot add an MTD payer.
+            // If any relevant date/link is missing, retain uncertainty.
+            try
+            {
+                bool activity=orders[patient].Any(r=>r.NeedDate("bill_time")>=from)||
+                    payments[patient].Any(r=>r.NeedDate("payment_time")>=from)||
+                    transfers[patient].Any(p=>p.At>=from)||
+                    returns[patient].Any(r=>r.NeedDate("return_time")>=from&&r.NeedDate("return_time")<to)||
+                    deferred[patient].Any(r=>!r.Bit("canceled")&&r.Bit("sanation_bill_formed")&&
+                        r.NeedDate("payment_time")>=from&&r.NeedDate("payment_time")<to);
+                if(!activity)return;
+                var billIds=orders[patient].Select(r=>r.NeedInt("order_id")).ToHashSet();
+                var possible=orders[patient].Select(r=>r.NeedInt("provider_id")).Distinct().Order().ToArray();
+                if(possible.Length==0||possible.Any(p=>p<=0)||
+                    returns[patient].Any(r=>r.NeedDate("return_time")<to&&!billIds.Contains(r.NeedInt("order_id")))||
+                    deferred[patient].Any(r=>!r.Bit("canceled")&&r.Bit("sanation_bill_formed")&&
+                        r.NeedDate("payment_time")<to&&(!billIds.Contains(r.NeedInt("order_id"))||
+                        !billIds.Contains(r.NeedInt("sanation_order_id")))))
+                    throw new Blocked("Q08_UNKNOWN_PROVIDER");
+                foreach(var provider in possible)
+                {
+                    var id=AzNormalize.Id(provider);
+                    result.Add(UnknownRow("q08:unknown:"+id+":"+token,"patient_provider",id,token,UnknownStatus));
+                }
+                return;
+            }
+            catch(Blocked){}
+            catch(OverflowException){}
+            // A missing provider is an unknown membership possibility for
+            // this patient, not an invented provider or a zero payment.
+            result.Add(UnknownRow("q08:unknown:all:"+token,"residual",null,token,UnknownStatus));
+        }
+
         foreach(var patient in initial.Keys.Concat(orders.Select(g=>g.Key)).Concat(payments.Select(g=>g.Key))
             .Concat(transfers.Select(g=>g.Key)).Concat(returns.Select(g=>g.Key)).Concat(deferred.Select(g=>g.Key))
             .Distinct().Order())
@@ -378,15 +429,17 @@ internal static class AzPaidPeriod
                         AzNormalize.Obj(("period_from",Guard.Day(first)),("period_to_exclusive",Guard.Day(end)),
                             ("level","patient_provider"),("provider_id",providerId),("patient_key",token),("group_id",null),
                             ("opening",Money(v.Opening)),("billed",Money(v.Billed)),("paid",Money(v.Paid)),("closing",Money(v.Closing)),
-                            ("evidence_complete",false)),new[]{"evidence_complete"}));
+                            ("evidence_complete",true),("source_status",KnownStatus)),Array.Empty<string>()));
                 }
                 result.AddRange(local);
             }
-            catch(Blocked){/* unsupported patient history stays absent, never zero */}
-            catch(OverflowException){/* keep partial evidence */}
+            catch(Blocked){RecordUnknown(patient);}
+            catch(OverflowException){RecordUnknown(patient);}
         }
-        // No authoritative total row: incomplete/unknown histories and
-        // unresolved source semantics cannot be advertised as a complete sum.
+        // This marker attests enumeration, NOT a complete monetary total.
+        // Sort it last so the existing acknowledged history can identify
+        // this revision without changing registrations or pending bytes.
+        result.Add(UnknownRow(MembershipMarker,"residual",null,null,MembershipStatus));
         var missing=result.SelectMany(r=>(string[])r["unavailable_fields"]!).Append("evidence_complete")
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         return new(Dataset,window,started,observed,"partial_window",

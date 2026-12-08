@@ -417,8 +417,10 @@ internal static class AzReportLab
             ("payment_time",p.At),("target_staff",p.Staff),("target_direction",p.Direction),("amount",p.Amount))).ToArray();
         var result=AzNormalize.Build(AzPaidPeriod.Dataset,window,At,Now,
             new IReadOnlyList<AzRaw>[] {new[]{fact},history,pay,Array.Empty<AzRaw>(),Array.Empty<AzRaw>(),Array.Empty<AzRaw>()},keys,Zone,Local(1,12));
-        Check(result.Coverage=="partial_window"&&result.Rows.Count==2,"Q08_CANDIDATE");
-        Check(result.Rows.All(r=>Field(r,"patient_key")==keys.Get(1)),"Q08_HMAC");
+        var knownRows=result.Rows.Where(r=>Field(r,"source_status")==AzPaidPeriod.KnownStatus).ToArray();
+        Check(result.Coverage=="partial_window"&&knownRows.Length==2&&result.Rows.Count==3,"Q08_CANDIDATE");
+        Check(knownRows.All(r=>Field(r,"patient_key")==keys.Get(1)),"Q08_HMAC");
+        Check(Field(result.Rows.Last(),"source_status")==AzPaidPeriod.MembershipStatus,"Q08_MEMBERSHIP_MARKER");
 
         // Raw return 3 uses the original movement ID/date. An effective
         // deferred record is identified, but its unproven PaymentValue
@@ -454,22 +456,25 @@ internal static class AzReportLab
         // The active discount's group total is not established as
         // PaymentValue. Omit the affected patient, never emit 50 or zero
         // as a known settlement for that effective discount.
-        Check(Corrected(returnRows,discountRows).Rows.Count==0,"Q08_UNKNOWN_PAYMENT_VALUE_EXCLUDED");
+        var unresolved=Corrected(returnRows,discountRows);
+        Check(unresolved.Rows.Count(r=>Field(r,"source_status")==AzPaidPeriod.UnknownStatus)==2&&
+            unresolved.Rows.All(r=>Field(r,"source_status")!=AzPaidPeriod.KnownStatus),"Q08_UNKNOWN_PAYMENT_VALUE_EXCLUDED");
         var inactiveDiscounts=discountRows.Skip(1).ToArray();
         var correction=Corrected(returnRows,inactiveDiscounts);
-        var byProvider=correction.Rows.ToDictionary(r=>Field(r,"provider_id")??throw new Blocked("LAB_Q08_PROVIDER_MISSING"));
+        var byProvider=correction.Rows.Where(r=>Field(r,"source_status")==AzPaidPeriod.KnownStatus)
+            .ToDictionary(r=>Field(r,"provider_id")??throw new Blocked("LAB_Q08_PROVIDER_MISSING"));
         Check(correction.Coverage=="partial_window"&&Field(byProvider["72"],"paid")==AzMoney.Format(Money("80"))&&
-            !byProvider.ContainsKey("71")&&correction.Rows.Count==1&&
+            !byProvider.ContainsKey("71")&&correction.Rows.Count==2&&
             Field(byProvider["72"],"opening")==AzMoney.Format(Money("350"))&&
             Field(byProvider["72"],"closing")==AzMoney.Format(Money("370")),"Q08_RETURN_WITH_INACTIVE_DEFERRED");
         // Later return is linked but does not affect the earlier endpoint.
         var future=Corrected(new[]{ReturnQ(901,Local(1,11))},inactiveDiscounts);
         Check(Field(future.Rows.Single(r=>Field(r,"provider_id")=="72"),"paid")==AzMoney.Format(Money("0")),
             "Q08_RETURN_PERIOD");
-        Check(Corrected(Array.Empty<AzRaw>(),inactiveDiscounts).Rows.Count==0,"Q08_MISSING_RETURN_LINK");
-        Check(Corrected(returnRows,discountRows.Append(DiscountQ(905,62,7,false,true,Local(0,15))).ToArray()).Rows.Count==0,
+        Check(Corrected(Array.Empty<AzRaw>(),inactiveDiscounts).Rows.All(r=>Field(r,"source_status")!=AzPaidPeriod.KnownStatus),"Q08_MISSING_RETURN_LINK");
+        Check(Corrected(returnRows,discountRows.Append(DiscountQ(905,62,7,false,true,Local(0,15))).ToArray()).Rows.All(r=>Field(r,"source_status")!=AzPaidPeriod.KnownStatus),
             "Q08_AMBIGUOUS_DEFERRED_DUPLICATE");
-        Check(Corrected(returnRows,inactiveDiscounts.Append(DiscountQ(906,64,9,false,true,Local(0,15))).ToArray()).Rows.Count==0,
+        Check(Corrected(returnRows,inactiveDiscounts.Append(DiscountQ(906,64,9,false,true,Local(0,15))).ToArray()).Rows.All(r=>Field(r,"source_status")!=AzPaidPeriod.KnownStatus),
             "Q08_UNPROVEN_DEFERRED_GROUP");
         var b=Bind(AzPaidPeriod.Dataset);
         var parts=AzReportWire.Pack(b,result,1,Now);

@@ -71,10 +71,38 @@ internal static class AzReportWire
         {
             Guard.Require(Guard.Date(Text(data["period_from"],10))==window.From&&
                 Guard.Date(Text(data["period_to_exclusive"],10))==window.End,"Q08_WIRE_PERIOD");
-            Code(data["level"],"patient_provider");Required("provider_id",v=>Prefixed(v,""));
-            Required("patient_key",Patient);Guard.Require(Null(data["group_id"]),"Q08_WIRE_GROUP");
             Bool(data["evidence_complete"]);
-            Guard.Require(!data["evidence_complete"].GetBoolean()&&!full,"Q08_UNPROVEN_FULL");
+            Guard.Require(!full&&Null(data["group_id"]),"Q08_UNPROVEN_FULL");
+            if(data.TryGetValue("source_status",out var statusValue))
+            {
+                var status=Text(statusValue);var level=Text(data["level"]);
+                var missing=row.GetProperty("unavailable_fields").EnumerateArray().Select(TextField).ToHashSet(StringComparer.Ordinal);
+                string TextField(JsonElement v)=>Text(v);
+                if(status==AzPaidPeriod.MembershipStatus)
+                    Guard.Require(id==AzPaidPeriod.MembershipMarker&&level=="residual"&&Null(data["provider_id"])&&Null(data["patient_key"]),"Q08_MEMBERSHIP_MARKER");
+                else if(status==AzPaidPeriod.UnknownStatus)
+                {
+                    Required("patient_key",Patient);
+                    if(level=="patient_provider")Required("provider_id",v=>Prefixed(v,""));
+                    else Guard.Require(level=="residual"&&Null(data["provider_id"]),"Q08_UNKNOWN_PROVIDER");
+                }
+                else
+                {
+                    Guard.Require(status==AzPaidPeriod.KnownStatus&&level=="patient_provider"&&
+                        data["evidence_complete"].GetBoolean()&&missing.Count==0,"Q08_KNOWN_EVIDENCE");
+                    Required("provider_id",v=>Prefixed(v,""));Required("patient_key",Patient);
+                    Guard.Require(id=="q08:"+Text(data["provider_id"])+":"+Text(data["patient_key"]),"Q08_KNOWN_ID");
+                    Guard.Require(Money(data["opening"])+Money(data["billed"])-Money(data["paid"])==Money(data["closing"]),"Q08_WIRE_BALANCE");
+                    return;
+                }
+                Guard.Require(!data["evidence_complete"].GetBoolean()&&AzPaidPeriod.UnknownMoney.All(missing.Contains)&&
+                    new[]{"opening","billed","paid","closing"}.All(k=>Null(data[k])),"Q08_UNKNOWN_MONEY");
+                return;
+            }
+            // Existing queued packets are immutable and remain deliverable.
+            Code(data["level"],"patient_provider");Required("provider_id",v=>Prefixed(v,""));
+            Required("patient_key",Patient);
+            Guard.Require(!data["evidence_complete"].GetBoolean(),"Q08_LEGACY_EVIDENCE");
             Guard.Require(Money(data["opening"])+Money(data["billed"])-Money(data["paid"])==Money(data["closing"]),"Q08_WIRE_BALANCE");
             return;
         }
@@ -258,6 +286,12 @@ internal static class AzReportWire
         Guard.Require(expected.HasValue&&coverage is not null,"AZ_EMPTY_SNAPSHOT");
         foreach(var r in rows)foreach(var field in r.GetProperty("unavailable_fields").EnumerateArray())
             Guard.Require(missing.Contains(Text(field)),"AZ_UNAVAILABLE_CONTROL");
+        if(binding.Dataset==AzPaidPeriod.Dataset&&rows.Any(r=>r.GetProperty("data").TryGetProperty("source_status",out _)))
+        {
+            Guard.Require(rows.All(r=>r.GetProperty("data").TryGetProperty("source_status",out _))&&
+                rows.Count(r=>Text(r.GetProperty("data").GetProperty("source_status"))==AzPaidPeriod.MembershipStatus)==1&&
+                Text(rows[^1].GetProperty("external_id"))==AzPaidPeriod.MembershipMarker,"Q08_MEMBERSHIP_INVENTORY");
+        }
         CompareTotals(expected!.Value,Totals(binding.Dataset,rows,coverage!));
     }
     internal static IReadOnlyList<byte[]> Pack(AzV2Binding binding,AzReportData result,long first,DateTimeOffset now)
@@ -328,12 +362,24 @@ internal static class AzReportSchedule
         if(today<=start)return null;
         static DateOnly MonthStart(DateOnly end)
         {var last=end.AddDays(-1);return new(last.Year,last.Month,1);}
-        var known=history.Where(p=>p.From.HasValue&&p.End.HasValue)
+        // Acknowledge legacy bytes exactly as before. They cannot establish
+        // the new membership inventory; refresh their exact endpoints once.
+        var known=history.Where(p=>p.From.HasValue&&p.End.HasValue&&p.RowIds.Contains(AzPaidPeriod.MembershipMarker,StringComparer.Ordinal))
             .GroupBy(p=>(p.From!.Value,p.End!.Value))
             .ToDictionary(g=>g.Key,g=>g.Last().Observed);
         var current=(MonthStart(today),today);
         DateTimeOffset? seen=known.TryGetValue(current,out var at)?at:null;
         if(IndependentStreams.DueAtAzSlot(now,seen,zone))return new(current.Item1,current.Item2);
+        // Fill the four exact dates identified in the existing report
+        // defect first. This is a one-time catch-up priority, not a new
+        // recurring cadence, report formula, or restriction on history.
+        foreach(var end in new[]{new DateOnly(2026,1,7),new DateOnly(2026,2,7),
+            new DateOnly(2026,3,7),new DateOnly(2026,12,7)})
+        {
+            if(end<=start||end>=today)continue;
+            var key=(MonthStart(end),end);
+            if(!known.ContainsKey(key))return new(key.Item1,key.Item2);
+        }
         // Initial catch-up includes partial observations as attempts, not
         // as proof of full coverage. Each endpoint has its own identity.
         for(var end=start.AddDays(1);end<today;end=end.AddDays(1))
