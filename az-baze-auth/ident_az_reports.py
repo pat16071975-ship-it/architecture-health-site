@@ -6,7 +6,7 @@ gate. Never merge patient HMACs with legacy names, write report_data, or
 promote unsupported source coverage to full coverage.
 """
 from collections import Counter, defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import os
@@ -346,6 +346,12 @@ def _cash_fact_candidate(rows, registers):
         amount = v2.money(d["amount"], 10)
         if amount <= 0:
             continue
+        # The approved rule excludes an explicitly absent linked KKM.
+        # Ambiguous checks/unknown registers are still unresolved.
+        if (d.get("source_status")=="no_fiscal_check" and d["kkm_id"] is None
+                and d["kkm_number"] is None and d["operation_kind"]=="unknown"
+                and d["status"]=="unknown"):
+            continue
         legal = cash_payments.LEGAL_BY_KKM.get(d["kkm_number"])
         if (d["status"] != "posted" or d["operation_kind"] != "receipt"
                 or d["source_kind"] != "PaymentsIn"
@@ -589,10 +595,11 @@ def normalize_scoped_paid_membership(rows, start, end_exclusive, links, mappings
         d=row["data"];status=d.get("source_status")
         v2.need(row["operation"]=="upsert" and d["period_from"]==start
                 and d["period_to_exclusive"]==end_exclusive,"PAYER_PERIOD_EVIDENCE")
-        if status==v2.Q08_MEMBERSHIP_STATUS:
-            v2.need(row["external_id"]==v2.Q08_MEMBERSHIP_MARKER,"Q08_MEMBERSHIP_MARKER")
+        if status in v2.Q08_INVENTORY_MARKERS:
+            v2.need(row["external_id"]==v2.Q08_INVENTORY_MARKERS[status],"Q08_MEMBERSHIP_MARKER")
             markers+=1;continue
-        v2.need(status in (v2.Q08_KNOWN_STATUS,v2.Q08_UNKNOWN_STATUS),"Q08_MEMBERSHIP_INVENTORY")
+        v2.need(status in (v2.Q08_KNOWN_STATUS,v2.Q08_UNKNOWN_STATUS,v2.Q08_POSITIVE_MEMBERSHIP),
+                "Q08_MEMBERSHIP_INVENTORY")
         token,provider=d["patient_key"],d["provider_id"]
         v2.need(isinstance(token,str) and re.fullmatch(r"p-[0-9a-f]{64}",token),"PAYER_PERIOD_IDENTITY")
         pair=(provider,token)
@@ -615,8 +622,11 @@ def normalize_scoped_paid_membership(rows, start, end_exclusive, links, mappings
         alias=next((source for source,target in mappings[direction].items() if target==display),None)
         if alias is None:
             unmapped.add(token);continue
-        (present if status==v2.Q08_KNOWN_STATUS else uncertain)[alias].add(token)
-    v2.need(markers==1,"Q08_MEMBERSHIP_INVENTORY")
+        (present if status in (v2.Q08_KNOWN_STATUS,v2.Q08_POSITIVE_MEMBERSHIP) else uncertain)[alias].add(token)
+    v2.need(markers==1 and
+            (not any(r["data"].get("source_status")==v2.Q08_POSITIVE_MEMBERSHIP for r in rows)
+             or any(r["data"].get("source_status")==v2.Q08_MEMBERSHIP_STATUS for r in rows)),
+            "Q08_MEMBERSHIP_INVENTORY")
     def payload(members):
         return {"paid_patient_evidence_complete":False,
                 "paid_patients":{name:sorted(tokens) for name,tokens in members.items()}}
@@ -624,7 +634,7 @@ def normalize_scoped_paid_membership(rows, start, end_exclusive, links, mappings
             "scope_inventory":True,"uncertain":payload(uncertain),"unmapped":sorted(unmapped)}
 
 
-def confirmed_paid_periods(c, store, policy, mappings, ignored):
+def confirmed_paid_periods(c, store, policy, mappings, ignored, now=None):
     """Read accepted Q08 exact periods without changing the existing receiver.
 
     Q08 can use its independent protected store. Do not substitute
@@ -637,12 +647,13 @@ def confirmed_paid_periods(c, store, policy, mappings, ignored):
     # activation of the unrelated service projection is not a payer gate.
     start = "2026-01-01"
     windows = c.execute(
-        "SELECT snapshot_id,start,end,coverage,applied_at,row_count FROM snapshots "
+        "SELECT snapshot_id,start,end,coverage,applied_at,row_count,observed_at FROM snapshots "
         "WHERE stream_id=? AND dataset='paid_services_period_v1' AND start>=? "
         "ORDER BY last_seq DESC", (sid, start)).fetchall()
     seen = set()
     periods = []
-    for snapshot, first, end, coverage, applied, count in windows:
+    today=(now or datetime.now(timezone.utc)).astimezone(store.reg.zone).date()
+    for snapshot, first, end, coverage, applied, count, observed in windows:
         key = (first, end)
         if key in seen:
             continue
@@ -654,7 +665,13 @@ def confirmed_paid_periods(c, store, policy, mappings, ignored):
         if coverage==v2.FULL and applied is None:
             continue
         try:
-            last = (v2.day(end) - timedelta(days=1)).isoformat()
+            last_day=v2.day(end)-timedelta(days=1)
+            last=last_day.isoformat()
+            observation=datetime.fromisoformat(observed.replace("Z","+00:00")).astimezone(store.reg.zone).date()
+            # A same-day observation is valid today, not a final historical
+            # day. Once midnight passes, require the closed-period refresh.
+            if v2.day(end)>observation and (last_day!=today or observation!=today):
+                continue
             if coverage==v2.FULL and last < policy["activate_from"]:
                 continue
             if c.execute("SELECT 1 FROM day_heads WHERE stream_id=? AND day>=? AND day<? "
@@ -667,7 +684,7 @@ def confirmed_paid_periods(c, store, policy, mappings, ignored):
             if coverage==v2.FULL:
                 periods.append(normalize_paid_period_membership(
                     rows, first, end, policy["provider_links"], mappings, ignored))
-            elif any(r["data"].get("source_status")==v2.Q08_MEMBERSHIP_STATUS for r in rows):
+            elif any(r["data"].get("source_status") in v2.Q08_INVENTORY_MARKERS for r in rows):
                 periods.append(normalize_scoped_paid_membership(
                     rows, first, end, policy["provider_links"], mappings, ignored))
         except (ValueError, TypeError, KeyError, ArithmeticError):
@@ -675,12 +692,12 @@ def confirmed_paid_periods(c, store, policy, mappings, ignored):
     return sorted(periods, key=lambda source: source["to"])
 
 
-def merge_cash_core(conn,c,store,policy,records):
-    """Authoritative positive receipt totals ONLY, not all 'Счета и оплаты'.
+def merge_cash_core(conn,c,store,policy,records,now=None):
+    """One automatic cash source per exact MTD period.
 
-    Never infer invoice dues, paid services, payer identity matches or provider
-    allocation from these movements. An independent monthly read view leaves
-    the existing financial snapshot and raw manual data untouched.
+    Use a controlled current-day observation without claiming a closed day.
+    Manual archives are comparison-only: never complete a missing automatic
+    day by adding archived money, or relabel yesterday as today's total.
     """
     sid=registered_stream(store,"cash_operations_v1")
     if sid is None:
@@ -688,9 +705,28 @@ def merge_cash_core(conn,c,store,policy,records):
     eligible={r[0] for r in c.execute(
         "SELECT day FROM day_heads WHERE stream_id=? AND invalidated=0 "
         "AND full_snapshot_id=latest_snapshot_id",(sid,))}
-    fulls={day:rows for day,coverage,_,applied,rows in
-           v2.finished_fact_days(c,sid,policy["activate_from"])
-           if coverage==v2.FULL and applied is not None and day in eligible}
+    today=(now or datetime.now(timezone.utc)).astimezone(store.reg.zone).date()
+    fulls={}
+    # The source independently covers the full calendar month even when the
+    # service projection was activated part-way through that month.
+    start=policy["activate_from"][:7]+"-01"
+    for day,coverage,observed,applied,rows in v2.finished_fact_days(c,sid,start):
+        if coverage==v2.FULL and applied is not None and day in eligible:
+            fulls[day]=rows
+        elif coverage=="partial_window" and day==today.isoformat():
+            proof=c.execute(
+                "SELECT b.raw FROM day_heads h JOIN snapshots s ON s.stream_id=h.stream_id "
+                "AND s.snapshot_id=h.latest_snapshot_id JOIN batches b ON b.stream_id=s.stream_id "
+                "AND b.sequence=s.last_seq WHERE h.stream_id=? AND h.day=? AND h.invalidated=0",
+                (sid,day)).fetchone()
+            if proof is not None:
+                packet=json.loads(proof[0])
+                observation=datetime.fromisoformat(observed.replace("Z","+00:00")).astimezone(store.reg.zone).date()
+                if (observation==today and packet["query_sha256"]==v2.CASH_QUERY_R2
+                        and packet["date_from"]==day
+                        and packet["date_to_exclusive"]==(today+timedelta(days=1)).isoformat()
+                        and packet["control"].get("cash_observed_complete") is True):
+                    fulls[day]=rows
     if not fulls:
         return {},[]
     registers=_cash_register_ids(c,store)
@@ -726,8 +762,7 @@ def merge_cash_core(conn,c,store,policy,records):
             diagnostics.append({"date":day,"control":control,"used_in_report":False})
         if not auto:
             continue
-        days={day:value for day,value in manual.items() if value is not None}
-        days.update(auto)
+        days=auto
         targets=sorted(set(auto)|{day for day in records if day.startswith(month+"-")})
         total=dict.fromkeys(CASH_CORE_FIELDS,0)
         used=set()
@@ -741,7 +776,7 @@ def merge_cash_core(conn,c,store,policy,records):
                 total[field]+=days[day][field]
             if day in auto:
                 used.add(day)
-            if day in targets and used:
+            if day in targets and day>=policy["activate_from"] and used:
                 # Compare the saved MTD value, but use the complete automatic
                 # day in the existing report cells without rewriting the XLSX.
                 record=records.get(day,{})

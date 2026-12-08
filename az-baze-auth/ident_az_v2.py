@@ -42,8 +42,13 @@ PAID_PERIOD_ADVANCE_TRANSFER_QUERY = "14599d4da9592ca5af073e2515e94ffb92b54efce7
 PAID_PERIOD_CORRECTIONS_QUERY = "e15a82e7357494e3968bc9513a675ffe153c0d014f5faa48cd15fe6737e0907a"
 PAID_PERIOD_CANDIDATE_QUERIES = frozenset({PAID_PERIOD_CANDIDATE_QUERY, PAID_PERIOD_DIRECTION_QUERY, PAID_PERIOD_ADVANCE_TRANSFER_QUERY, PAID_PERIOD_CORRECTIONS_QUERY})
 PAID_PERIOD_QUERY_HASHES = PAID_PERIOD_CANDIDATE_QUERIES
-Q08_MEMBERSHIP_MARKER = "q08:zz-membership:v2"
-Q08_MEMBERSHIP_STATUS = "Q08_MEMBERSHIP_V2"
+Q08_LEGACY_MEMBERSHIP_MARKER = "q08:zz-membership:v2"
+Q08_LEGACY_MEMBERSHIP_STATUS = "Q08_MEMBERSHIP_V2"
+Q08_MEMBERSHIP_MARKER = "q08:zz-membership:v3"
+Q08_MEMBERSHIP_STATUS = "Q08_MEMBERSHIP_V3"
+Q08_INVENTORY_MARKERS = {Q08_MEMBERSHIP_STATUS: Q08_MEMBERSHIP_MARKER,
+                         Q08_LEGACY_MEMBERSHIP_STATUS: Q08_LEGACY_MEMBERSHIP_MARKER}
+Q08_POSITIVE_MEMBERSHIP = "Q08_POSITIVE_MEMBERSHIP"
 Q08_KNOWN_STATUS = "Q08_KNOWN"
 Q08_UNKNOWN_STATUS = "Q08_UNKNOWN"
 Q08_MONEY_FIELDS = ("opening","billed","paid","closing")
@@ -305,7 +310,7 @@ def validate_row(r, ds, start, end, observed, zone, visit_kinds_r2=False, full=F
             need(d["provider_id"] is not None and token is None and d["group_id"] is not None,
                  "PAID_PERIOD_GROUP")
         status=d.get("source_status")
-        if status in (Q08_MEMBERSHIP_STATUS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS):
+        if status in (*Q08_INVENTORY_MARKERS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS,Q08_POSITIVE_MEMBERSHIP):
             need(not full and d["group_id"] is None,"Q08_SCOPE_EVIDENCE")
             if status==Q08_KNOWN_STATUS:
                 need(level=="patient_provider" and d["evidence_complete"] is True
@@ -314,9 +319,12 @@ def validate_row(r, ds, start, end, observed, zone, visit_kinds_r2=False, full=F
             else:
                 need(d["evidence_complete"] is False and Q08_UNKNOWN_FIELDS<=unknown
                      and all(d[k] is None for k in Q08_MONEY_FIELDS),"Q08_UNKNOWN_MONEY")
-                if status==Q08_MEMBERSHIP_STATUS:
-                    need(key==Q08_MEMBERSHIP_MARKER and level=="residual"
+                if status in Q08_INVENTORY_MARKERS:
+                    need(key==Q08_INVENTORY_MARKERS[status] and level=="residual"
                          and d["provider_id"] is None and token is None,"Q08_MEMBERSHIP_MARKER")
+                elif status==Q08_POSITIVE_MEMBERSHIP:
+                    need(level=="patient_provider" and token is not None
+                         and key=="q08:member:"+d["provider_id"]+":"+token,"Q08_MEMBER_ID")
                 else:
                     need(token is not None and
                          ((level=="patient_provider" and key=="q08:unknown:"+d["provider_id"]+":"+token)
@@ -570,7 +578,15 @@ def validate(raw, reg, sid, now):
             if coverage==FULL:
                 need(end<=local,"PAID_PERIOD_CLOSED_WINDOW")
     count=uint(p["part_count"],1,2**31-1);idx=uint(p["part_index"],1,count)
-    c=fields(p["control"],CONTROL)
+    c=fields(p["control"],CONTROL,("cash_observed_complete",))
+    cash_evidence=False
+    if "cash_observed_complete" in c:
+        cash_evidence=c["cash_observed_complete"]
+        boolean(cash_evidence)
+        need(cash_core_r2 and coverage!="unavailable" and (coverage!=FULL or cash_evidence),
+             "CASH_OBSERVATION")
+        if cash_evidence and coverage!=FULL:
+            need(start==local and end==local+timedelta(days=1),"CASH_OBSERVATION_WINDOW")
     need(type(p["rows"]) is list and uint(c["row_count"])==len(p["rows"]),"ROW_COUNT")
     uint(c["snapshot_row_count"],len(p["rows"]))
     unavailable=missing(c["unavailable_fields"])
@@ -584,11 +600,15 @@ def validate(raw, reg, sid, now):
         need(key not in seen and unknown<=unavailable,"ROW_CONTROL")
         seen.add(key)
         parsed.append((key,d,canonical(r)))
-        if cash_core_r2 and coverage==FULL:
+        if cash_core_r2 and (coverage==FULL or cash_evidence):
             data=r["data"]
+            excluded=(cash_evidence and data.get("source_status")=="no_fiscal_check"
+                      and data["operation_kind"]=="unknown" and data["status"]=="unknown"
+                      and data["kkm_id"] is None and data["kkm_number"] is None)
             if money(data["amount"],10)>0:
-                need(data["operation_kind"]=="receipt" and data["status"]=="posted"
-                     and all(data[k] is not None for k in ("kkm_id","kkm_number","occurred_at")),
+                need(data["occurred_at"] is not None and (excluded or
+                     (data["operation_kind"]=="receipt" and data["status"]=="posted"
+                      and all(data[k] is not None for k in ("kkm_id","kkm_number")))),
                      "FULL_CASH_CORE")
                 happened=datetime.fromisoformat(data["occurred_at"][:19]).replace(tzinfo=timezone.utc)
                 need(happened.astimezone(reg.zone).date().isoformat()==d,"CASH_LOCAL_DATE")
@@ -606,7 +626,8 @@ def validate(raw, reg, sid, now):
     same_totals(c["totals"],totals(ds,coverage,p["rows"]))
     shared=canonical({**{k:p[k] for k in ENVELOPE-{"batch_id","sequence","part_index","rows","control"}},
         "snapshot_row_count":c["snapshot_row_count"],"snapshot_totals":c["snapshot_totals"],
-        "unavailable_fields":c["unavailable_fields"]})
+        "unavailable_fields":c["unavailable_fields"],
+        **({"cash_observed_complete":cash_evidence} if "cash_observed_complete" in c else {})})
     return p,parsed,shared,observed
 
 
@@ -799,11 +820,13 @@ class Store:
                 has_total=has_total or d["level"]=="total"
                 has_membership=has_membership or d["level"]=="patient_provider"
                 scoped_statuses.append(d.get("source_status"))
-            if any(s in (Q08_MEMBERSHIP_STATUS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS) for s in scoped_statuses):
+            scoped_kinds=(*Q08_INVENTORY_MARKERS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS,Q08_POSITIVE_MEMBERSHIP)
+            if any(s in scoped_kinds for s in scoped_statuses):
                 need(coverage=="partial_window" and p["query_sha256"]==PAID_PERIOD_CORRECTIONS_QUERY
-                     and scoped_statuses.count(Q08_MEMBERSHIP_STATUS)==1
-                     and all(s in (Q08_MEMBERSHIP_STATUS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS)
-                             for s in scoped_statuses),"Q08_MEMBERSHIP_INVENTORY")
+                     and sum(s in Q08_INVENTORY_MARKERS for s in scoped_statuses)==1
+                     and all(s in scoped_kinds for s in scoped_statuses)
+                     and (Q08_POSITIVE_MEMBERSHIP not in scoped_statuses
+                          or Q08_MEMBERSHIP_STATUS in scoped_statuses),"Q08_MEMBERSHIP_INVENTORY")
             if coverage==FULL:
                 need(has_total and has_membership,"PAID_PERIOD_MEMBERSHIP_UNAVAILABLE")
         seq=p["sequence"]

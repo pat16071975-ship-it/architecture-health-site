@@ -671,6 +671,39 @@ class ReceiverTests(unittest.TestCase):
         open_day=self.parts("cash_operations_v1",[[]],seq=3,coverage=v2.FULL,start="2026-12-04",end="2026-12-05")[0]
         open_day["query_sha256"]=v2.CASH_QUERY_R2
         self.rejected(open_day,"CASH_CLOSED_WINDOW")
+        # A current observation remains partial, but is a complete cash
+        # numerator as of its actual source time. An archive cannot fill
+        # a missing day in the independent automatic MTD projection.
+        current="2026-12-04"
+        observed_now=NOW
+        current_receipt=copy.deepcopy(receipts[0])
+        current_receipt["external_id"]="pi:1001"
+        current_receipt["data"].update(operation_date=current,occurred_at=current+"T03:00:00.0000000Z")
+        open_day=self.parts("cash_operations_v1",[[current_receipt]],seq=3,
+            start=current,end="2026-12-05",coverage="partial_window")[0]
+        open_day["query_sha256"]=v2.CASH_QUERY_R2
+        open_day["control"]["cash_observed_complete"]=True
+        self.send(open_day)
+        with sqlite3.connect(":memory:") as manual:
+            manual.execute("CREATE TABLE cash_receipts_daily(data_date TEXT,payload_json TEXT)")
+            for missing_day in ("2026-12-02","2026-12-03"):
+                manual.execute("INSERT INTO cash_receipts_daily VALUES(?,?)",(missing_day,json.dumps(expected)))
+            with self.store.connect() as c:
+                out,_=projection.merge_cash_core(manual,c,self.store,policy,{},now=observed_now)
+            self.assertNotIn(current,out)
+            self.assertEqual(out,{day:expected})
+        closed_gap=self.parts("cash_operations_v1",[[]],seq=4,
+            start="2026-12-02",end="2026-12-04",coverage=v2.FULL)[0]
+        closed_gap["query_sha256"]=v2.CASH_QUERY_R2
+        closed_gap["control"]["cash_observed_complete"]=True
+        self.send(closed_gap)
+        with sqlite3.connect(":memory:") as manual:
+            with self.store.connect() as c:
+                out,_=projection.merge_cash_core(manual,c,self.store,policy,{},now=observed_now)
+                later,_=projection.merge_cash_core(manual,c,self.store,policy,{},
+                    now=observed_now+__import__("datetime").timedelta(days=1))
+            self.assertEqual(out[current]["cashTotal"],554990)
+            self.assertNotIn(current,later)
 
     def test_excel_journal_preserves_untruncated_candidates_and_literal_text(self):
         import io
@@ -1373,6 +1406,18 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(dates["2026-01-06"]["structure"],1)
         self.assertIsNone(dates["2026-01-06"]["dent"])
         self.assertEqual(dates["2026-01-06"]["payerBounds"]["dent"],{"minimum":1,"maximum":2})
+        # The payer membership is known independently of the precise
+        # monetary allocation, so it must count without any fake payment.
+        member=copy.deepcopy(rows[2])
+        member["external_id"]="q08:member:1:"+b
+        member["data"]["source_status"]=v2.Q08_POSITIVE_MEMBERSHIP
+        revised=[rows[0],rows[1],member,rows[-1]]
+        source=projection.normalize_scoped_paid_membership(revised,start,end,links,mappings,set())
+        counts=reports._scoped_automatic_paid_counts(source,mappings,set())
+        self.assertEqual(counts["medicine"],2)
+        self.assertEqual(counts["dent"],2)
+        self.assertEqual(counts["structure"],1)
+        self.assertNotIn("payerBounds",counts)
 
     def test_q08_actual_source_pin_is_partial_only(self):
         ds=v2.PAID_PERIOD_DATASET
