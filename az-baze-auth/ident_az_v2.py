@@ -308,7 +308,8 @@ def validate_row(r, ds, start, end, observed, zone, visit_kinds_r2=False, full=F
         if status in (Q08_MEMBERSHIP_STATUS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS):
             need(not full and d["group_id"] is None,"Q08_SCOPE_EVIDENCE")
             if status==Q08_KNOWN_STATUS:
-                need(level=="patient_provider" and d["evidence_complete"] is True and not unknown
+                need(level=="patient_provider" and d["evidence_complete"] is True
+                     and unknown <= {"source_updated_at","source_version"}
                      and key=="q08:"+d["provider_id"]+":"+token,"Q08_KNOWN_EVIDENCE")
             else:
                 need(d["evidence_complete"] is False and Q08_UNKNOWN_FIELDS<=unknown
@@ -799,7 +800,8 @@ class Store:
                 has_membership=has_membership or d["level"]=="patient_provider"
                 scoped_statuses.append(d.get("source_status"))
             if any(s in (Q08_MEMBERSHIP_STATUS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS) for s in scoped_statuses):
-                need(coverage=="partial_window" and scoped_statuses.count(Q08_MEMBERSHIP_STATUS)==1
+                need(coverage=="partial_window" and p["query_sha256"]==PAID_PERIOD_CORRECTIONS_QUERY
+                     and scoped_statuses.count(Q08_MEMBERSHIP_STATUS)==1
                      and all(s in (Q08_MEMBERSHIP_STATUS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS)
                              for s in scoped_statuses),"Q08_MEMBERSHIP_INVENTORY")
             if coverage==FULL:
