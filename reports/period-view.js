@@ -243,8 +243,11 @@
       const b=row.payerBounds?.[key],min=paidCount(b?.minimum),max=paidCount(b?.maximum);
       if(result[key]===null&&min!==null&&max!==null&&max>min)bounds[key]={minimum:min,maximum:max};
     }
+    // Older archives had only all-or-nothing completeness. A missing
+    // legacy field is not new scoped evidence; retain the old rejection.
+    if(['medicine','dent','structure'].some(key=>result[key]===null&&!bounds[key]))return null;
     if(Object.keys(bounds).length)result.payerBounds=bounds;
-    return ['medicine','dent','structure'].every(key=>result[key]===null)&&!result.payerBounds?null:result;
+    return result;
   }
   function cashDirectionAmount(record,key){
     if(!record||typeof record!=='object'||!record[key]||typeof record[key]!=='object'||Array.isArray(record[key]))return null;

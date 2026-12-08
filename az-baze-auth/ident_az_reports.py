@@ -1238,29 +1238,29 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None, paid_p
                 if not os.path.lexists(v2.DEFAULT_POLICY):
                     return doctor_days,lab_days,metadata
                 path=v2.DEFAULT_POLICY
+            if paid_periods is not None:
+                try:
+                    # Private backend-only input; never add patient keys to metadata.
+                    policy=v2.private_config(path)
+                    if registered_stream(store,v2.PAID_PERIOD_DATASET) is not None:
+                        # Retain exact-period compatibility with a Q08-only
+                        # synthetic/explicit test store.
+                        paid_periods.extend(confirmed_paid_periods(c,store,policy,mappings,ignored))
+                    else:
+                        q08=v2.configured_paid_period_store(store)
+                        if q08 is not None:
+                            with q08.connect() as qc:
+                                qc.execute("BEGIN")
+                                metadata["streams"].extend(stream_metadata(qc,q08))
+                                paid_periods.extend(confirmed_paid_periods(qc,q08,policy,mappings,ignored))
+                except (OSError,sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+                    metadata["paid_period_reason"]="Q08_SOURCE_UNAVAILABLE"
             d,l,proof=merge_services(conn,c,store,v2.private_config(path),
                                      doctor_days,lab_days,mappings,ignored)
             metadata.update(proof)
             metadata["report_fact_controls"] = report_fact_controls(
                 conn, c, store, proof["comparison_from"])
             if records is not None:
-                if paid_periods is not None:
-                    try:
-                        # Private backend-only input; never add patient keys to metadata.
-                        policy=v2.private_config(path)
-                        if registered_stream(store,v2.PAID_PERIOD_DATASET) is not None:
-                            # Retain exact-period compatibility with a Q08-only
-                            # synthetic/explicit test store.
-                            paid_periods.extend(confirmed_paid_periods(c,store,policy,mappings,ignored))
-                        else:
-                            q08=v2.configured_paid_period_store(store)
-                            if q08 is not None:
-                                with q08.connect() as qc:
-                                    qc.execute("BEGIN")
-                                    metadata["streams"].extend(stream_metadata(qc,q08))
-                                    paid_periods.extend(confirmed_paid_periods(qc,q08,policy,mappings,ignored))
-                    except (OSError,sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
-                        metadata["paid_period_reason"]="Q08_SOURCE_UNAVAILABLE"
                 try:
                     metadata["paid_patient_inputs"]=project_automatic_paid_inputs(
                         c,store,v2.private_config(path),mappings,ignored)

@@ -1326,6 +1326,53 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(dates["2026-01-06"]["medicine"],2)
         self.assertEqual(dates["2026-01-06"]["dent"],5)
         self.assertEqual(dates["2026-01-06"]["structure"],1)
+        # Exercise the actual installed query registration, durable
+        # multipart snapshot and existing exact-period read path.
+        sid=ident(108)
+        token=hashlib.sha256(b"Q08 scoped test only").hexdigest()
+        cfg={"organization_id":self.reg.org,"source_id":self.reg.source,
+             "source_timezone":self.reg.zone_name,"scope":"whole_source_database",
+             "max_store_bytes":64*1024**2,"min_free_bytes":16*1024**2,
+             "streams":[{"dataset":v2.PAID_PERIOD_DATASET,"stream_id":sid,
+                         "token_sha256":v2.sha(token.encode()),
+                         "query_sha256":v2.PAID_PERIOD_CORRECTIONS_QUERY}]}
+        reg=v2.Registration(cfg);store=v2.Store(self.root/"q08-scoped.sqlite3",reg)
+        store.initialize()
+        app=Flask(__name__);app.config["TESTING"]=True
+        v2.register(app,self.store,clock=lambda:NOW,paid_receiver=store)
+        client=app.test_client()
+        coverage="partial_window";snapshot=str(uuid.uuid4())
+        groups=[rows[:-1],rows[-1:]]
+        for r in rows:
+            r["unavailable_fields"]+=["source_updated_at","source_version"]
+        missing=sorted({k for r in rows for k in r["unavailable_fields"]})
+        policy={"activate_from":"2026-12-01","provider_links":links}
+        for i,group in enumerate(groups):
+            packet={"contract_version":2,"dataset":v2.PAID_PERIOD_DATASET,"source_id":reg.source,
+                "stream_id":sid,"batch_id":str(uuid.uuid4()),"sequence":i+1,
+                "source_timezone":reg.zone_name,"currency":"RUB",
+                "date_from":start,"date_to_exclusive":end,"query_started_at":"2026-12-04T09:00:00.0000000Z",
+                "observed_at":OBSERVED,"query_sha256":v2.PAID_PERIOD_CORRECTIONS_QUERY,
+                "scope":"whole_source_database","coverage":coverage,"snapshot_id":snapshot,
+                "part_index":i+1,"part_count":2,"schema":{"version":1,"money_scale":10,"qty_scale":None},
+                "rows":group,"control":{"row_count":len(group),
+                    "totals":v2.totals(v2.PAID_PERIOD_DATASET,coverage,group),
+                    "snapshot_row_count":len(rows),
+                    "snapshot_totals":v2.totals(v2.PAID_PERIOD_DATASET,coverage,rows),
+                    "unavailable_fields":missing}}
+            response=client.post(v2.ROUTE+"/batches",base_url="https://az-baze.ru",
+                data=encoded(packet),content_type="application/json",
+                headers={"Authorization":"Bearer "+token})
+            self.assertEqual(response.status_code,200,response.get_data(as_text=True))
+            with store.connect() as db:
+                periods=projection.confirmed_paid_periods(db,store,policy,mappings,set())
+            self.assertEqual(len(periods),i)
+        dates={}
+        reports._apply_automatic_paid_periods({},dates,periods,mappings,set())
+        self.assertEqual(dates["2026-01-06"]["medicine"],2)
+        self.assertEqual(dates["2026-01-06"]["structure"],1)
+        self.assertIsNone(dates["2026-01-06"]["dent"])
+        self.assertEqual(dates["2026-01-06"]["payerBounds"]["dent"],{"minimum":1,"maximum":2})
 
     def test_q08_actual_source_pin_is_partial_only(self):
         ds=v2.PAID_PERIOD_DATASET
