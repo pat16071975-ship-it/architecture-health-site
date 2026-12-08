@@ -48,6 +48,7 @@ internal sealed record AzV2Packet(string BatchId,long Sequence,string SnapshotId
     string Coverage,string[] RowIds)
 {
     internal string QueryHash{get;init;}="";
+    internal bool? CashObservationComplete{get;init;}
     internal DateOnly? From{get;init;}
     internal DateOnly? End{get;init;}
     internal static DateTimeOffset Time(string s)
@@ -116,7 +117,17 @@ internal sealed record AzV2Packet(string BatchId,long Sequence,string SnapshotId
         Guard.Int(schema,"version",1,1);
         foreach(var key in new[]{"money_scale","qty_scale"})
             if(schema[key].ValueKind!=JsonValueKind.Null)Guard.Int(schema,key,0,key=="money_scale"?18:38);
-        var c=Guard.Object(d["control"],"row_count","totals","snapshot_row_count","snapshot_totals","unavailable_fields");
+        var controlKeys=new[]{"row_count","totals","snapshot_row_count","snapshot_totals","unavailable_fields"};
+        bool hasCashProof=d["control"].TryGetProperty("cash_observed_complete",out var proof);
+        if(hasCashProof)controlKeys=controlKeys.Append("cash_observed_complete").ToArray();
+        var c=Guard.Object(d["control"],controlKeys);
+        bool? cashProofValue=null;
+        if(hasCashProof)
+        {
+            Guard.Require(b.Dataset=="cash_operations_v1"&&proof.ValueKind is JsonValueKind.True or JsonValueKind.False,
+                "V2_CASH_OBSERVATION");
+            cashProofValue=proof.GetBoolean();
+        }
         Guard.Require(c["totals"].ValueKind==JsonValueKind.Object&&c["snapshot_totals"].ValueKind==JsonValueKind.Object,
             "V2_TOTALS");
         FieldList(c["unavailable_fields"]);
@@ -147,8 +158,10 @@ internal sealed record AzV2Packet(string BatchId,long Sequence,string SnapshotId
             "date_from","date_to_exclusive","query_started_at","observed_at","query_sha256","scope","coverage",
             "snapshot_id","part_count","schema"}.Select(k=>d[k].GetRawText())
             .Concat(new[]{c["snapshot_row_count"].GetRawText(),c["snapshot_totals"].GetRawText(),c["unavailable_fields"].GetRawText()}));
+        // Preserve the exact old shared metadata for immutable pending bytes.
+        if(hasCashProof)shared+="\n"+proof.GetRawText();
         return new(Guard.Uuid(T("batch_id")),Guard.Int(d,"sequence",1),Guard.Uuid(T("snapshot_id")),
-            index,count,snapshotRows,rows,observed,shared,Guard.Hash(raw),coverage,ids.ToArray()) { QueryHash=T("query_sha256"), From=d["date_from"].ValueKind==JsonValueKind.Null?null:Guard.Date(T("date_from")), End=d["date_to_exclusive"].ValueKind==JsonValueKind.Null?null:Guard.Date(T("date_to_exclusive")) };
+            index,count,snapshotRows,rows,observed,shared,Guard.Hash(raw),coverage,ids.ToArray()) { QueryHash=T("query_sha256"), CashObservationComplete=cashProofValue, From=d["date_from"].ValueKind==JsonValueKind.Null?null:Guard.Date(T("date_from")), End=d["date_to_exclusive"].ValueKind==JsonValueKind.Null?null:Guard.Date(T("date_to_exclusive")) };
     }
     internal static AzV2Packet[] ReadSnapshot(IReadOnlyList<byte[]> parts,AzV2Binding b,DateTimeOffset now,
         Action<JsonElement> validateProfile,Action<IReadOnlyList<byte[]>> validateSnapshot)

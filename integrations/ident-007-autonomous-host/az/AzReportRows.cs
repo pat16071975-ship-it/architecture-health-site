@@ -71,6 +71,9 @@ internal sealed record AzReportData(string Dataset,AzWindow Window,DateTimeOffse
     internal bool ServiceControlsR2{get;init;}
     internal bool VisitKindsR2{get;init;}
     internal bool CashCoreR2{get;init;}
+    // For R2 cash only: whether the existing receipt and source controls
+    // cover the exact observation. An open day is still partial_window.
+    internal bool? CashObservationComplete{get;init;}
 }
 // Local aggregate evidence only; never included in the v2 envelope. Amounts
 // are the existing emitted/control totals, NOT inferred payments or amounts
@@ -219,7 +222,7 @@ internal static class AzNormalize
         // stable allocation ID. The existing query already reads this FK.
         return Row("company:"+line,data,new[]{"payment_id","payment_date","service_date"});
     }
-    internal static Dictionary<string,object?> Payment(IReadOnlyList<AzRaw> candidates,AzPatientKeys keys,AzWindow w,TimeZoneInfo z)
+    internal static Dictionary<string,object?> Payment(IReadOnlyList<AzRaw> candidates,AzPatientKeys keys,AzWindow w,TimeZoneInfo z,bool cashCoreR2=false)
     {
         var r=candidates[0];var date=DateOnly.FromDateTime(r.NeedDate("DatePayment"));var happened=r.NeedDate("DateTimePayment");
         Guard.Require(w.Contains(date)&&DateOnly.FromDateTime(happened)==date,"AZ_CASH_WINDOW");
@@ -246,6 +249,15 @@ internal static class AzNormalize
             ("provider_id",provider),("department_id","branch:"+Id(r.NeedInt("ID_OwnCompanies"))),
             ("original_operation_id",null),("status",fiscal?"posted":"unknown"));
         if(r.Int("CheckType") is int state)data["source_status"]=Id(state);
+        // An explicitly absent linked fiscal check is not an unknown
+        // register assignment. The established cash report excludes
+        // movements with empty KKM. Ambiguous or malformed existing checks
+        // remain unresolved, not non-fiscal.
+        if(cashCoreR2&&candidates.Count==1&&r.Int("check_id") is null&&r.Int("CheckType") is null&&
+            r.Int("reverse_check_id") is null&&r.Str("serial_number") is null&&
+            r.Str("registration_number") is null&&r.Int("register_id") is null&&
+            r.Long("payment_rows")==0&&r.Money("check_amount") is null)
+            data["source_status"]="no_fiscal_check";
         // No authoritative payment->invoice FK exists in the retrieved schema.
         // Same-patient/same-timestamp matches are not invented allocations.
         return Row("pi:"+Id(r.NeedInt("ID")),data,missing);
@@ -432,7 +444,10 @@ internal static class AzNormalize
                 var d=(Dictionary<string,object?>)row["data"]!;
                 string day=(string)d["operation_date"]!;
                 var amount=Guard.Money((string)d["amount"]!,10);
-                if(amount>0&&(d["operation_kind"] as string!="receipt"||d["status"] as string!="posted"||
+                bool nonFiscal=d.GetValueOrDefault("source_status") as string=="no_fiscal_check"&&
+                    d["operation_kind"] as string=="unknown"&&d["status"] as string=="unknown"&&
+                    d["kkm_id"] is null&&d["kkm_number"] is null;
+                if(amount>0&&!nonFiscal&&(d["operation_kind"] as string!="receipt"||d["status"] as string!="posted"||
                     d["kkm_id"] is null||d["kkm_number"] is null))return false;
                 actual.TryGetValue(day,out var a);
                 actual[day]=(checked(a.Count+1),a.Net+amount,a.Positive+BigInteger.Max(amount,BigInteger.Zero));
@@ -467,7 +482,11 @@ internal static class AzNormalize
         // R2 can prove the completed-count cohort only for closed local days
         // and only if every selected row is classified. Current day remains
         // provisional; an unknown category cannot promote the entire window.
-        if(visitKindsR2||cashCoreR2)complete=window.End.HasValue&&window.End.Value<=DateOnly.FromDateTime(asOf);
+        if(visitKindsR2)complete=window.End.HasValue&&window.End.Value<=DateOnly.FromDateTime(asOf);
+        bool cashClosed=window.End.HasValue&&window.End.Value<=DateOnly.FromDateTime(asOf);
+        // The same SQL snapshot and control are meaningful during the day.
+        // Keep their observation completeness separate from final day coverage.
+        if(cashCoreR2)complete=true;
         // For those three streams the observed facts are usable, but the
         // complete old report semantics are not yet established.
         var groups=dataset is "service_lines_v1" or "service_payment_allocations_v1"?new AzGroups(sets[1]):null;
@@ -492,7 +511,7 @@ internal static class AzNormalize
         }
         if(dataset=="cash_operations_v1")
         {
-            foreach(var group in sets[0].GroupBy(x=>x.NeedInt("ID")))Add(()=>Payment(group.ToArray(),keys,window,z));
+            foreach(var group in sets[0].GroupBy(x=>x.NeedInt("ID")))Add(()=>Payment(group.ToArray(),keys,window,z,cashCoreR2));
         }
         else foreach(var r in sets[0])
             Add(()=>dataset switch{
@@ -516,7 +535,8 @@ internal static class AzNormalize
             rows.All(row=>((Dictionary<string,object?>)row["data"]!)["visit_kind"] is string kind&&kind!="unknown");
         string[] fields=rows.SelectMany(x=>(string[])x["unavailable_fields"]!).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         // An empty partial result cannot be reinterpreted as a complete zero.
-        return new(dataset,window,started,observed,complete?"full_window":"partial_window",
-            rows.OrderBy(x=>(string)x["external_id"]!,StringComparer.Ordinal).ToList(),fields){ServiceDiagnostics=diagnosis,ServiceControlsR2=correctedServiceControls,VisitKindsR2=visitKindsR2,CashCoreR2=cashCoreR2};
+        return new(dataset,window,started,observed,complete&&(!cashCoreR2||cashClosed)?"full_window":"partial_window",
+            rows.OrderBy(x=>(string)x["external_id"]!,StringComparer.Ordinal).ToList(),fields){ServiceDiagnostics=diagnosis,ServiceControlsR2=correctedServiceControls,VisitKindsR2=visitKindsR2,CashCoreR2=cashCoreR2,
+            CashObservationComplete=cashCoreR2?complete:null};
     }
 }

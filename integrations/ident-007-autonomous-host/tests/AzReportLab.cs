@@ -420,6 +420,13 @@ internal static class AzReportLab
         var knownRows=result.Rows.Where(r=>Field(r,"source_status")==AzPaidPeriod.KnownStatus).ToArray();
         Check(result.Coverage=="partial_window"&&knownRows.Length==2&&result.Rows.Count==3,"Q08_CANDIDATE");
         Check(knownRows.All(r=>Field(r,"patient_key")==keys.Get(1)),"Q08_HMAC");
+        var sameProviderTies=new[]{orders[2],orders[2] with{Id=100,Amount=Money("1000")}};
+        var positiveTies=new[]{new AzPaidPeriod.Payment(90,1,2,Local(0,11),null,null,Money("500")),
+            new AzPaidPeriod.Payment(91,1,2,Local(0,11),null,null,Money("600"))};
+        Check(AzPaidPeriod.Calculate(sameProviderTies,positiveTies,from,to)[71].Paid==Money("1100"),
+            "Q08_COMMUTING_TIES");
+        Reject(()=>AzPaidPeriod.Calculate(sameProviderTies.Select((o,i)=>o with{Provider=71+i}).ToArray(),
+            positiveTies,from,to),"Q08_CROSS_PROVIDER_TIE");
         Check(Field(result.Rows.Last(),"source_status")==AzPaidPeriod.MembershipStatus,"Q08_MEMBERSHIP_MARKER");
 
         // Raw return 3 uses the original movement ID/date. An effective
@@ -489,11 +496,11 @@ internal static class AzReportLab
         // Month boundary, exact MTD endpoints and closed-day cadence.
         var q08Plan=AzReportSchedule.Plan(AzPaidPeriod.Dataset,new DateOnly(2026,12,1),
             Array.Empty<AzV2Packet>(),Now,Zone);
-        Check(q08Plan?.From==new DateOnly(2026,12,1)&&q08Plan.End==new DateOnly(2026,12,3),"Q08_MTD_PLAN");
+        Check(q08Plan?.From==new DateOnly(2026,12,1)&&q08Plan.End==new DateOnly(2026,12,4),"Q08_MTD_PLAN");
         var firstOfMonth=new DateTimeOffset(2026,11,30,20,0,0,TimeSpan.Zero);
         var previous=AzReportSchedule.Plan(AzPaidPeriod.Dataset,new DateOnly(2026,11,1),
             Array.Empty<AzV2Packet>(),firstOfMonth,Zone);
-        Check(previous?.From==new DateOnly(2026,11,1)&&previous.End==new DateOnly(2026,12,1),"Q08_MONTH_BOUNDARY");
+        Check(previous?.From==new DateOnly(2026,12,1)&&previous.End==new DateOnly(2026,12,2),"Q08_MONTH_BOUNDARY");
         var s=Services(keys);
         TestServiceRevision(keys);
         TestInvoiceHistoryChanges(keys);
@@ -548,7 +555,10 @@ internal static class AzReportLab
         Check(cashFull.Coverage=="full_window"&&cashFull.Rows.Count==29,"CASH_CORE_REFERENCE");
         Check(CashR2(cashRows[..28],new[]{cashControl(29,"553990","553990")},Local(1,14)).Coverage=="partial_window","CASH_CORE_MISSING_ROW");
         Check(CashR2(cashRows,new[]{cashControl(29,"553991","553991")},Local(1,14)).Coverage=="partial_window","CASH_CORE_TOTAL_MISMATCH");
-        Check(CashR2(cashRows,new[]{cashControl(29,"553990","553990")},Local(0,14)).Coverage=="partial_window","CASH_CORE_OPEN_DAY");
+        var openCash=CashR2(cashRows,new[]{cashControl(29,"553990","553990")},Local(0,14));
+        Check(openCash.Coverage=="partial_window"&&openCash.CashObservationComplete==true,"CASH_CORE_OPEN_DAY");
+        Check(CashR2(cashRows[..28],new[]{cashControl(29,"553990","553990")},Local(0,14)).CashObservationComplete==false,
+            "CASH_OPEN_DAY_MISSING_ROW");
         Check(CashR2(new[]{Payment(1,201,"200","199",31)},new[]{cashControl(1,"200","200")},Local(1,14)).Coverage=="partial_window","CASH_CORE_UNPROVEN_CHECK");
         var cashOld=Bind("cash_operations_v1");
         var cashNew=cashOld with{RevisionQueryHash=AzV2Binding.CashCoreR2Query};

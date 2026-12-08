@@ -78,8 +78,15 @@ internal static class AzReportWire
                 var status=Text(statusValue);var level=Text(data["level"]);
                 var missing=row.GetProperty("unavailable_fields").EnumerateArray().Select(TextField).ToHashSet(StringComparer.Ordinal);
                 string TextField(JsonElement v)=>Text(v);
-                if(status==AzPaidPeriod.MembershipStatus)
-                    Guard.Require(id==AzPaidPeriod.MembershipMarker&&level=="residual"&&Null(data["provider_id"])&&Null(data["patient_key"]),"Q08_MEMBERSHIP_MARKER");
+                if(AzPaidPeriod.InventoryStatus(status))
+                    Guard.Require(id==(status==AzPaidPeriod.MembershipStatus?AzPaidPeriod.MembershipMarker:AzPaidPeriod.LegacyMembershipMarker)&&
+                        level=="residual"&&Null(data["provider_id"])&&Null(data["patient_key"]),"Q08_MEMBERSHIP_MARKER");
+                else if(status==AzPaidPeriod.PositiveMembershipStatus)
+                {
+                    Guard.Require(level=="patient_provider","Q08_POSITIVE_MEMBERSHIP");
+                    Required("provider_id",v=>Prefixed(v,""));Required("patient_key",Patient);
+                    Guard.Require(id=="q08:member:"+Text(data["provider_id"])+":"+Text(data["patient_key"]),"Q08_MEMBER_ID");
+                }
                 else if(status==AzPaidPeriod.UnknownStatus)
                 {
                     Required("patient_key",Patient);
@@ -253,20 +260,34 @@ internal static class AzReportWire
         if(dataset=="service_payment_allocations_v1"||(dataset=="cash_operations_v1"&&!cashCoreR2)||
            (dataset=="completed_visits_v1"&&!visitKindsR2))
             Guard.Require(coverage!="full_window","AZ_UNPROVEN_FULL_REPORT");
+        var localDay=Guard.LocalDay(AzV2Packet.Time(Text(root.GetProperty("observed_at"),40)),Guard.Zone(binding.Zone));
+        bool cashEvidence=false;
+        if(root.GetProperty("control").TryGetProperty("cash_observed_complete",out var cashProof))
+        {
+            Bool(cashProof);cashEvidence=cashProof.GetBoolean();
+            Guard.Require(cashCoreR2&&coverage!="unavailable"&&
+                (coverage!="full_window"||cashEvidence),"AZ_CASH_OBSERVATION");
+            if(cashEvidence&&coverage!="full_window")
+                Guard.Require(window.From==localDay&&window.End==localDay.AddDays(1),"AZ_CASH_OBSERVATION_WINDOW");
+        }
         if(cashCoreR2&&coverage=="full_window")
-            Guard.Require(window.End.HasValue&&window.End.Value<=Guard.LocalDay(AzV2Packet.Time(Text(root.GetProperty("observed_at"),40)),Guard.Zone(binding.Zone)),"AZ_CASH_CLOSED_WINDOW");
+            Guard.Require(window.End.HasValue&&window.End.Value<=localDay,"AZ_CASH_CLOSED_WINDOW");
         if(visitKindsR2&&coverage=="full_window")
             Guard.Require(window.End.HasValue&&window.End.Value<=Guard.LocalDay(AzV2Packet.Time(Text(root.GetProperty("observed_at"),40)),Guard.Zone(binding.Zone)),"AZ_VISIT_CLOSED_WINDOW");
         var rows=root.GetProperty("rows").EnumerateArray().ToArray();
         foreach(var r in rows)
         {
             Row(r,dataset,window,visitKindsR2,coverage=="full_window");
-            if(cashCoreR2&&coverage=="full_window")
+            if(cashCoreR2&&(coverage=="full_window"||cashEvidence))
             {
                 var d=r.GetProperty("data");
+                bool excluded=cashEvidence&&d.TryGetProperty("source_status",out var st)&&Text(st)=="no_fiscal_check"&&
+                    Text(d.GetProperty("operation_kind"))=="unknown"&&Text(d.GetProperty("status"))=="unknown"&&
+                    Null(d.GetProperty("kkm_id"))&&Null(d.GetProperty("kkm_number"));
                 if(Money(d.GetProperty("amount"))>0)
-                    Guard.Require(Text(d.GetProperty("operation_kind"))=="receipt"&&Text(d.GetProperty("status"))=="posted"&&
-                        !Null(d.GetProperty("kkm_id"))&&!Null(d.GetProperty("kkm_number"))&&!Null(d.GetProperty("occurred_at")),"AZ_FULL_CASH_CORE");
+                    Guard.Require(!Null(d.GetProperty("occurred_at"))&&(excluded||
+                        (Text(d.GetProperty("operation_kind"))=="receipt"&&Text(d.GetProperty("status"))=="posted"&&
+                        !Null(d.GetProperty("kkm_id"))&&!Null(d.GetProperty("kkm_number")))),"AZ_FULL_CASH_CORE");
             }
         }
         CompareTotals(root.GetProperty("control").GetProperty("totals"),Totals(dataset,rows,coverage));
@@ -289,8 +310,10 @@ internal static class AzReportWire
         if(binding.Dataset==AzPaidPeriod.Dataset&&rows.Any(r=>r.GetProperty("data").TryGetProperty("source_status",out _)))
         {
             Guard.Require(rows.All(r=>r.GetProperty("data").TryGetProperty("source_status",out _))&&
-                rows.Count(r=>Text(r.GetProperty("data").GetProperty("source_status"))==AzPaidPeriod.MembershipStatus)==1&&
-                Text(rows[^1].GetProperty("external_id"))==AzPaidPeriod.MembershipMarker,"Q08_MEMBERSHIP_INVENTORY");
+                rows.Count(r=>AzPaidPeriod.InventoryStatus(Text(r.GetProperty("data").GetProperty("source_status"))))==1&&
+                (Text(rows[^1].GetProperty("external_id")) is AzPaidPeriod.MembershipMarker or AzPaidPeriod.LegacyMembershipMarker)&&
+                (!rows.Any(r=>Text(r.GetProperty("data").GetProperty("source_status"))==AzPaidPeriod.PositiveMembershipStatus)||
+                    Text(rows[^1].GetProperty("external_id"))==AzPaidPeriod.MembershipMarker),"Q08_MEMBERSHIP_INVENTORY");
         }
         CompareTotals(expected!.Value,Totals(binding.Dataset,rows,coverage!));
     }
@@ -304,6 +327,13 @@ internal static class AzReportWire
         string snapshot=Guid.NewGuid().ToString("D");
         var total=Totals(result.Dataset,rows,result.Coverage);
         string? from=result.Window.From is DateOnly a?Guard.Day(a):null,end=result.Window.End is DateOnly b?Guard.Day(b):null;
+        Dictionary<string,object?> Control(JsonElement[] part)
+        {
+            var c=AzNormalize.Obj(("row_count",part.Length),("totals",Totals(binding.Dataset,part,result.Coverage)),
+                ("snapshot_row_count",rows.Length),("snapshot_totals",total),("unavailable_fields",result.Unavailable));
+            if(result.CashObservationComplete is bool proof)c["cash_observed_complete"]=proof;
+            return c;
+        }
         byte[] Serialize(JsonElement[] part,int index,int count,long sequence)=>JsonSerializer.SerializeToUtf8Bytes(AzNormalize.Obj(
             ("contract_version",2),("dataset",binding.Dataset),("source_id",binding.Source),("stream_id",binding.Stream),
             ("batch_id",Guid.NewGuid().ToString("D")),("sequence",sequence),("source_timezone",binding.Zone),
@@ -311,8 +341,7 @@ internal static class AzReportWire
             ("query_started_at",AzNormalize.Utc(result.Started)),("observed_at",AzNormalize.Utc(result.Observed)),("query_sha256",binding.ActiveQueryHash),
             ("scope",binding.Scope),("coverage",result.Coverage),("snapshot_id",snapshot),("part_index",index),("part_count",count),
             ("schema",new{version=1,money_scale=IsMoney(binding.Dataset)?(int?)10:null,qty_scale=QtyScale(binding.Dataset)}),("rows",part),
-            ("control",new{row_count=part.Length,totals=Totals(binding.Dataset,part,result.Coverage),snapshot_row_count=rows.Length,
-                snapshot_totals=total,unavailable_fields=result.Unavailable})));
+            ("control",Control(part))));
         var groups=new List<JsonElement[]>();
         void Split(JsonElement[] items)
         {
@@ -359,37 +388,40 @@ internal static class AzReportSchedule
     {
         var today=Guard.LocalDay(now,zone);
         Guard.Require(start.Day==1,"Q08_HISTORY_START");
-        if(today<=start)return null;
+        if(today<start)return null;
         static DateOnly MonthStart(DateOnly end)
         {var last=end.AddDays(-1);return new(last.Year,last.Month,1);}
-        // Acknowledge legacy bytes exactly as before. They cannot establish
-        // the new membership inventory; refresh their exact endpoints once.
-        var known=history.Where(p=>p.From.HasValue&&p.End.HasValue&&p.RowIds.Contains(AzPaidPeriod.MembershipMarker,StringComparer.Ordinal))
-            .GroupBy(p=>(p.From!.Value,p.End!.Value))
-            .ToDictionary(g=>g.Key,g=>g.Last().Observed);
-        var current=(MonthStart(today),today);
-        DateTimeOffset? seen=known.TryGetValue(current,out var at)?at:null;
+        var inventory=history.Where(p=>p.From.HasValue&&p.End.HasValue&&
+            p.RowIds.Contains(AzPaidPeriod.MembershipMarker,StringComparer.Ordinal)).ToArray();
+        // Today is a point-in-time read, not a closed day. Preserve the
+        // existing AZ slots; once a day ends it requires a closed refresh.
+        var current=(MonthStart(today.AddDays(1)),today.AddDays(1));
+        var seen=inventory.LastOrDefault(p=>p.From==current.Item1&&p.End==current.Item2)?.Observed;
         if(IndependentStreams.DueAtAzSlot(now,seen,zone))return new(current.Item1,current.Item2);
-        // Fill the four exact dates identified in the existing report
-        // defect first. This is a one-time catch-up priority, not a new
-        // recurring cadence, report formula, or restriction on history.
-        foreach(var end in new[]{new DateOnly(2026,1,7),new DateOnly(2026,2,7),
-            new DateOnly(2026,3,7),new DateOnly(2026,12,7)})
+        var known=inventory.Where(p=>p.End!.Value<=Guard.LocalDay(p.Observed,zone))
+            .GroupBy(p=>(p.From!.Value,p.End!.Value)).ToDictionary(g=>g.Key,g=>g.Last().Observed);
+        if(today>start)
         {
-            if(end<=start||end>=today)continue;
+            var yesterday=(MonthStart(today),today);
+            if(!known.ContainsKey(yesterday))return new(yesterday.Item1,yesterday.Item2);
+        }
+        // The existing date comparison uses the selected day number in
+        // every month (or each month end). Fill those precise historical
+        // endpoints before the rest of the chronological backfill.
+        bool monthEnd=today.AddDays(1).Day==1;
+        for(var month=start;month<current.Item1;month=month.AddMonths(1))
+        {
+            var length=DateTime.DaysInMonth(month.Year,month.Month);
+            var end=month.AddDays(monthEnd?length:Math.Min(today.Day,length));
+            var key=(month,end);
+            if(end<=today&&!known.ContainsKey(key))return new(key.Item1,key.Item2);
+        }
+        for(var end=start.AddDays(1);end<=today;end=end.AddDays(1))
+        {
             var key=(MonthStart(end),end);
             if(!known.ContainsKey(key))return new(key.Item1,key.Item2);
         }
-        // Initial catch-up includes partial observations as attempts, not
-        // as proof of full coverage. Each endpoint has its own identity.
-        for(var end=start.AddDays(1);end<today;end=end.AddDays(1))
-        {
-            var key=(MonthStart(end),end);
-            if(!known.ContainsKey(key))return new(key.Item1,key.Item2);
-        }
-        // Historical corrections use the same protected queue, without
-        // delaying the regular slot or recomputing a just-observed period.
-        for(var end=start.AddDays(1);end<today;end=end.AddDays(1))
+        for(var end=start.AddDays(1);end<=today;end=end.AddDays(1))
         {
             var key=(MonthStart(end),end);
             if(now-known[key]>=TimeSpan.FromDays(30))return new(key.Item1,key.Item2);
@@ -399,6 +431,9 @@ internal static class AzReportSchedule
     internal static AzWindow? Plan(string dataset,DateOnly start,AzV2Packet[] history,DateTimeOffset now,TimeZoneInfo zone)
     {
         if(dataset==AzPaidPeriod.Dataset)return PlanPaidPeriod(start,history,now,zone);
+        // Refresh prior cash snapshots with the explicit observation proof.
+        // Queued legacy packets remain deliverable; this only changes planning.
+        if(dataset=="cash_operations_v1")history=history.Where(p=>p.CashObservationComplete.HasValue).ToArray();
         if(AzReportQueries.Dictionary(dataset))
             return IndependentStreams.DueAtAzSlot(now,history.LastOrDefault()?.Observed,zone)?AzWindow.Dictionary():null;
         // The classified visit profile covers only closed local calendar days.

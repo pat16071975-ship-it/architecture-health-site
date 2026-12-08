@@ -12,8 +12,12 @@ using System.Data.SqlTypes;
 internal static class AzPaidPeriod
 {
     internal const string Dataset="paid_services_period_v1";
-    internal const string MembershipMarker="q08:zz-membership:v2";
-    internal const string MembershipStatus="Q08_MEMBERSHIP_V2";
+    internal const string LegacyMembershipMarker="q08:zz-membership:v2";
+    internal const string LegacyMembershipStatus="Q08_MEMBERSHIP_V2";
+    internal const string MembershipMarker="q08:zz-membership:v3";
+    internal const string MembershipStatus="Q08_MEMBERSHIP_V3";
+    internal const string PositiveMembershipStatus="Q08_POSITIVE_MEMBERSHIP";
+    internal static bool InventoryStatus(string status)=>status is MembershipStatus or LegacyMembershipStatus;
     internal const string KnownStatus="Q08_KNOWN";
     internal const string UnknownStatus="Q08_UNKNOWN";
     internal static readonly string[] UnknownMoney={"opening","billed","paid","closing","evidence_complete"};
@@ -162,6 +166,15 @@ internal static class AzPaidPeriod
 
     internal static Dictionary<int,Amounts> Calculate(Order[] orders,Payment[] payments,DateTime from,DateTime to,BigInteger initial=default)
     {
+        var (global,scoped)=CalculateScenarios(orders,payments,from,to,initial);
+        Guard.Require(scoped is null||(global.Count==scoped.Count&&global.All(x=>scoped.GetValueOrDefault(x.Key)==x.Value)),
+            "Q08_BRANCH_UNRESOLVED");
+        return global;
+    }
+
+    private static (Dictionary<int,Amounts> Global,Dictionary<int,Amounts>? Scoped) CalculateScenarios(
+        Order[] orders,Payment[] payments,DateTime from,DateTime to,BigInteger initial)
+    {
         Guard.Require(from<to&&orders.All(o=>o.Bill<to&&o.At.Date==o.Bill.Date&&o.At<=o.Bill&&
             o.Provider>0&&o.Branch>0&&o.Amount>=0)&&payments.All(p=>p.At<to&&
             (p.Kind==0?p.Branch>0:
@@ -177,9 +190,17 @@ internal static class AzPaidPeriod
             payments.Select(p=>(p.Kind,p.Id)).Distinct().Count()==payments.Length&&
             orders.Select(o=>o.Patient).Concat(payments.Select(p=>p.Patient)).Distinct().Count()<=1,
             "Q08_IDENTITY");
-        // The extra native PAYMENTS_ORDER tie-break is not reconstructed.
-        Guard.Require(orders.Where(o=>o.Amount>0).GroupBy(o=>o.At).All(g=>g.Count()==1)&&
-            payments.GroupBy(p=>p.At).All(g=>g.Count()==1),"Q08_TIME_TIE");
+        // A tie among orders of one provider has the same provider total
+        // and leaves the same staff/general funds when there are no direction
+        // buckets. Positive simultaneous payments in one undirected bucket
+        // likewise commute. Do not select an arbitrary cross-provider or
+        // signed movement tie-break.
+        bool undirected=payments.All(p=>!p.Direction.HasValue);
+        Guard.Require(orders.Where(o=>o.Amount>0).GroupBy(o=>o.At).All(g=>g.Count()==1||
+                (undirected&&g.Select(o=>o.Provider).Distinct().Count()==1))&&
+            payments.GroupBy(p=>p.At).All(g=>g.Count()==1||
+                (undirected&&g.All(p=>p.Amount>=0)&&g.Select(p=>p.Staff??0).Distinct().Count()==1)),
+            "Q08_TIME_TIE");
         foreach(var o in orders)CentExact(o.Amount);
         foreach(var p in payments)CentExact(p.Amount);
         var branches=orders.Select(o=>o.Branch).Concat(payments.Where(p=>p.Branch>0).Select(p=>p.Branch)).Distinct().ToArray();
@@ -200,10 +221,9 @@ internal static class AzPaidPeriod
                     var q=scoped.GetValueOrDefault(id)??new Amounts(0,0,0,0);
                     scoped[id]=new(q.Opening+v.Opening,q.Billed+v.Billed,q.Paid+v.Paid,q.Closing+v.Closing);
                 }
-            Guard.Require(global.Count==scoped.Count&&global.All(x=>scoped.GetValueOrDefault(x.Key)==x.Value),
-                "Q08_BRANCH_UNRESOLVED");
+            return (global,scoped);
         }
-        return global;
+        return (global,null);
     }
 
     // ReturnEntity.Amount is copied verbatim to RevenuePaymentDTO by
@@ -417,13 +437,27 @@ internal static class AzPaidPeriod
                     p.NeedInt("branch_id"),p.NeedDate("payment_time"),p.Int("target_staff"),
                     p.Int("target_direction"),p.NeedMoney("amount"))).Concat(transfers[patient])
                     .Concat(Corrections(patient,to,invoiceRows,returnedLines,deferredLines,returns[patient],deferred[patient])).ToArray();
-                var calculated=Calculate(invoiceRows.ToArray(),movements,from,to,initialBalance);
+                var (calculated,scoped)=CalculateScenarios(invoiceRows.ToArray(),movements,from,to,initialBalance);
                 var token=keys.Get(patient);
                 var local=new List<Dictionary<string,object?>>();
                 foreach(var (provider,v) in calculated.OrderBy(x=>x.Key))
                 {
-                    if(v.Opening==0&&v.Billed==0&&v.Paid==0&&v.Closing==0)continue;
                     string providerId=AzNormalize.Id(provider);
+                    // The existing global/branch alternatives can disagree on
+                    // money but agree exactly on membership. Preserve that
+                    // positive-paid fact without assigning any invented amount.
+                    if(scoped is not null&&scoped.GetValueOrDefault(provider)!=v)
+                    {
+                        if(scoped.TryGetValue(provider,out var alternative)&&(alternative.Paid>0)==(v.Paid>0))
+                        {
+                            if(v.Paid>0)local.Add(UnknownRow("q08:member:"+providerId+":"+token,
+                                "patient_provider",providerId,token,PositiveMembershipStatus));
+                        }
+                        else local.Add(UnknownRow("q08:unknown:"+providerId+":"+token,
+                            "patient_provider",providerId,token,UnknownStatus));
+                        continue;
+                    }
+                    if(v.Opening==0&&v.Billed==0&&v.Paid==0&&v.Closing==0)continue;
                     string Money(BigInteger n){string s=AzMoney.Format(n);_=Guard.Money(s,10);return s;}
                     local.Add(AzNormalize.Row("q08:"+providerId+":"+token,
                         AzNormalize.Obj(("period_from",Guard.Day(first)),("period_to_exclusive",Guard.Day(end)),
