@@ -1103,6 +1103,7 @@ class ReceiverTests(unittest.TestCase):
         class PeriodStore:
             class Reg:
                 streams={"period":{"dataset":"paid_services_period_v1"}}
+                zone=v2.ZoneInfo("Asia/Novosibirsk")
             reg=Reg()
         db=sqlite3.connect(":memory:")
         self.addCleanup(db.close)
