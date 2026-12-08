@@ -1108,16 +1108,17 @@ class ReceiverTests(unittest.TestCase):
         db=sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.executescript(v2.SCHEMA)
+        closed_observed=end+"T01:00:00.0000000Z"
         db.execute("INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            ("period","full","paid_services_period_v1",1,1,first,end,OBSERVED,OBSERVED,
-             v2.FULL,len(rows),"{}",OBSERVED))
+            ("period","full","paid_services_period_v1",1,1,first,end,closed_observed,closed_observed,
+             v2.FULL,len(rows),"{}",closed_observed))
         db.executemany("INSERT INTO snapshot_rows VALUES(?,?,?,?,?)",
             [("period","full",r["external_id"],first,json.dumps(r)) for r in rows])
         policy={"activate_from":first,"provider_links":links}
         self.assertEqual(projection.confirmed_paid_periods(db,PeriodStore(),policy,maps,set()),[result])
         self.assertEqual(projection.confirmed_paid_periods(db,self.store,policy,maps,set()),[])
         db.execute("INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            ("period","partial","paid_services_period_v1",2,2,first,end,OBSERVED,OBSERVED,
+            ("period","partial","paid_services_period_v1",2,2,first,end,closed_observed,closed_observed,
              "partial_window",0,"{}",None))
         self.assertEqual(projection.confirmed_paid_periods(db,PeriodStore(),policy,maps,set()),[])
 
