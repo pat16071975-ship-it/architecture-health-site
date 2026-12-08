@@ -42,6 +42,12 @@ PAID_PERIOD_ADVANCE_TRANSFER_QUERY = "14599d4da9592ca5af073e2515e94ffb92b54efce7
 PAID_PERIOD_CORRECTIONS_QUERY = "e15a82e7357494e3968bc9513a675ffe153c0d014f5faa48cd15fe6737e0907a"
 PAID_PERIOD_CANDIDATE_QUERIES = frozenset({PAID_PERIOD_CANDIDATE_QUERY, PAID_PERIOD_DIRECTION_QUERY, PAID_PERIOD_ADVANCE_TRANSFER_QUERY, PAID_PERIOD_CORRECTIONS_QUERY})
 PAID_PERIOD_QUERY_HASHES = PAID_PERIOD_CANDIDATE_QUERIES
+Q08_MEMBERSHIP_MARKER = "q08:zz-membership:v2"
+Q08_MEMBERSHIP_STATUS = "Q08_MEMBERSHIP_V2"
+Q08_KNOWN_STATUS = "Q08_KNOWN"
+Q08_UNKNOWN_STATUS = "Q08_UNKNOWN"
+Q08_MONEY_FIELDS = ("opening","billed","paid","closing")
+Q08_UNKNOWN_FIELDS = set(Q08_MONEY_FIELDS) | {"evidence_complete"}
 # Only the explicitly approved query revisions below are additional;
 # do not change the existing DATASET_HASHES or store binding.
 SERVICE_QUERY_R2 = "320a56f29b917ab60b491a4c1cead6e0c77ff245c128157f7b24fce00d228ef0"
@@ -298,7 +304,25 @@ def validate_row(r, ds, start, end, observed, zone, visit_kinds_r2=False, full=F
         if level == "group_provider":
             need(d["provider_id"] is not None and token is None and d["group_id"] is not None,
                  "PAID_PERIOD_GROUP")
-        opening,billed,paid,closing = (money(d[k],10) for k in ("opening","billed","paid","closing"))
+        status=d.get("source_status")
+        if status in (Q08_MEMBERSHIP_STATUS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS):
+            need(not full and d["group_id"] is None,"Q08_SCOPE_EVIDENCE")
+            if status==Q08_KNOWN_STATUS:
+                need(level=="patient_provider" and d["evidence_complete"] is True and not unknown
+                     and key=="q08:"+d["provider_id"]+":"+token,"Q08_KNOWN_EVIDENCE")
+            else:
+                need(d["evidence_complete"] is False and Q08_UNKNOWN_FIELDS<=unknown
+                     and all(d[k] is None for k in Q08_MONEY_FIELDS),"Q08_UNKNOWN_MONEY")
+                if status==Q08_MEMBERSHIP_STATUS:
+                    need(key==Q08_MEMBERSHIP_MARKER and level=="residual"
+                         and d["provider_id"] is None and token is None,"Q08_MEMBERSHIP_MARKER")
+                else:
+                    need(token is not None and
+                         ((level=="patient_provider" and key=="q08:unknown:"+d["provider_id"]+":"+token)
+                          or (level=="residual" and d["provider_id"] is None
+                              and key=="q08:unknown:all:"+token)),"Q08_UNKNOWN_IDENTITY")
+                return key,start.isoformat(),unknown
+        opening,billed,paid,closing = (money(d[k],10) for k in Q08_MONEY_FIELDS)
         need(opening+billed-paid==closing,"PAID_PERIOD_BALANCE")
         return key,start.isoformat(),unknown
     if ds == "providers_v1":
@@ -764,6 +788,7 @@ class Store:
             identities=set()
             has_total=False
             has_membership=False
+            scoped_statuses=[]
             for raw, in c.execute(
                     "SELECT row_json FROM snapshot_rows WHERE stream_id=? AND snapshot_id=?",(sid,snap)):
                 d=json.loads(raw)["data"]
@@ -772,6 +797,11 @@ class Store:
                 identities.add(identity)
                 has_total=has_total or d["level"]=="total"
                 has_membership=has_membership or d["level"]=="patient_provider"
+                scoped_statuses.append(d.get("source_status"))
+            if any(s in (Q08_MEMBERSHIP_STATUS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS) for s in scoped_statuses):
+                need(coverage=="partial_window" and scoped_statuses.count(Q08_MEMBERSHIP_STATUS)==1
+                     and all(s in (Q08_MEMBERSHIP_STATUS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS)
+                             for s in scoped_statuses),"Q08_MEMBERSHIP_INVENTORY")
             if coverage==FULL:
                 need(has_total and has_membership,"PAID_PERIOD_MEMBERSHIP_UNAVAILABLE")
         seq=p["sequence"]

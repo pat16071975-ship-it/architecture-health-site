@@ -570,6 +570,60 @@ def normalize_paid_period_membership(rows, start, end_exclusive, links, mappings
                         "paid_patients": {name: sorted(tokens) for name, tokens in patients.items()}}}
 
 
+def normalize_scoped_paid_membership(rows, start, end_exclusive, links, mappings, ignored):
+    """Enumerated payer membership, independent of global monetary coverage.
+
+    Known positive paid rows use the existing provider mapping. Unknown
+    patient/provider pairs carry only a possibility, never an amount or a
+    zero. An unlinked provider affects all medical scopes conservatively.
+    The private sets are consumed by the existing interval/union calculator.
+    """
+    first,end=v2.day(start),v2.day(end_exclusive)
+    last=end-timedelta(days=1)
+    v2.need(first.day==1 and end>first and (first.year,first.month)==(last.year,last.month),
+            "PAYER_PERIOD")
+    known=approved_names(mappings,ignored)
+    present=defaultdict(set);uncertain=defaultdict(set);unmapped=set()
+    pairs=set();markers=0
+    for row in rows:
+        d=row["data"];status=d.get("source_status")
+        v2.need(row["operation"]=="upsert" and d["period_from"]==start
+                and d["period_to_exclusive"]==end_exclusive,"PAYER_PERIOD_EVIDENCE")
+        if status==v2.Q08_MEMBERSHIP_STATUS:
+            v2.need(row["external_id"]==v2.Q08_MEMBERSHIP_MARKER,"Q08_MEMBERSHIP_MARKER")
+            markers+=1;continue
+        v2.need(status in (v2.Q08_KNOWN_STATUS,v2.Q08_UNKNOWN_STATUS),"Q08_MEMBERSHIP_INVENTORY")
+        token,provider=d["patient_key"],d["provider_id"]
+        v2.need(isinstance(token,str) and re.fullmatch(r"p-[0-9a-f]{64}",token),"PAYER_PERIOD_IDENTITY")
+        pair=(provider,token)
+        v2.need(pair not in pairs,"PAYER_PERIOD_DUPLICATE");pairs.add(pair)
+        if status==v2.Q08_KNOWN_STATUS:
+            v2.need(d["evidence_complete"] is True and d["level"]=="patient_provider",
+                    "Q08_KNOWN_EVIDENCE")
+            if v2.money(d["paid"],10)<=0:
+                continue
+        else:
+            v2.need(d["evidence_complete"] is False and all(d[k] is None for k in v2.Q08_MONEY_FIELDS),
+                    "Q08_UNKNOWN_MONEY")
+        try:
+            name=provider_name(links,known,provider)
+            direction,display=next(iter(known[name]))
+        except (v2.Rejected,KeyError,StopIteration):
+            unmapped.add(token);continue
+        if direction=="ignore":
+            continue
+        alias=next((source for source,target in mappings[direction].items() if target==display),None)
+        if alias is None:
+            unmapped.add(token);continue
+        (present if status==v2.Q08_KNOWN_STATUS else uncertain)[alias].add(token)
+    v2.need(markers==1,"Q08_MEMBERSHIP_INVENTORY")
+    def payload(members):
+        return {"paid_patient_evidence_complete":False,
+                "paid_patients":{name:sorted(tokens) for name,tokens in members.items()}}
+    return {"from":start,"to":last.isoformat(),"payload":payload(present),
+            "scope_inventory":True,"uncertain":payload(uncertain),"unmapped":sorted(unmapped)}
+
+
 def confirmed_paid_periods(c, store, policy, mappings, ignored):
     """Read accepted Q08 exact periods without changing the existing receiver.
 
@@ -579,7 +633,9 @@ def confirmed_paid_periods(c, store, policy, mappings, ignored):
     sid = registered_stream(store, "paid_services_period_v1")
     if sid is None:
         return []
-    start = policy.get("comparison_from", policy["activate_from"])
+    # Q08 has its own approved historical window from 01.01.2026;
+    # activation of the unrelated service projection is not a payer gate.
+    start = "2026-01-01"
     windows = c.execute(
         "SELECT snapshot_id,start,end,coverage,applied_at,row_count FROM snapshots "
         "WHERE stream_id=? AND dataset='paid_services_period_v1' AND start>=? "
@@ -593,11 +649,13 @@ def confirmed_paid_periods(c, store, policy, mappings, ignored):
         seen.add(key)
         # A newer partial observation of the exact period blocks an older
         # complete result for that period; other exact windows stay separate.
-        if coverage != v2.FULL or applied is None:
+        if coverage not in (v2.FULL,"partial_window"):
+            continue
+        if coverage==v2.FULL and applied is None:
             continue
         try:
             last = (v2.day(end) - timedelta(days=1)).isoformat()
-            if last < policy["activate_from"]:
+            if coverage==v2.FULL and last < policy["activate_from"]:
                 continue
             if c.execute("SELECT 1 FROM day_heads WHERE stream_id=? AND day>=? AND day<? "
                          "AND invalidated=1 LIMIT 1", (sid, first, end)).fetchone():
@@ -606,8 +664,12 @@ def confirmed_paid_periods(c, store, policy, mappings, ignored):
                 "SELECT row_json FROM snapshot_rows WHERE stream_id=? AND snapshot_id=? "
                 "ORDER BY external_id", (sid, snapshot))]
             v2.need(len(rows) == count, "PAYER_PERIOD_ROW_COUNT")
-            periods.append(normalize_paid_period_membership(
-                rows, first, end, policy["provider_links"], mappings, ignored))
+            if coverage==v2.FULL:
+                periods.append(normalize_paid_period_membership(
+                    rows, first, end, policy["provider_links"], mappings, ignored))
+            elif any(r["data"].get("source_status")==v2.Q08_MEMBERSHIP_STATUS for r in rows):
+                periods.append(normalize_scoped_paid_membership(
+                    rows, first, end, policy["provider_links"], mappings, ignored))
         except (ValueError, TypeError, KeyError, ArithmeticError):
             continue
     return sorted(periods, key=lambda source: source["to"])

@@ -1270,6 +1270,63 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(status.status_code,200)
             self.assertEqual(status.json["max_sequence"],3)
 
+    def test_q08_scoped_membership_does_not_block_known_scope(self):
+        import ident_az_reports as projection
+        import report_storage as reports
+        start,end="2026-01-01","2026-01-07"
+        a,b,c=("p-"+x*64 for x in ("a","b","c"))
+        mappings={"dent":{"D":"D"},"structure":{"C":"C"},"lab":{"L":"L"}}
+        links={"1":"D","2":"C","3":"L"}
+        def row(status,provider,patient,paid=None):
+            level="residual" if provider is None else "patient_provider"
+            marker=status==v2.Q08_MEMBERSHIP_STATUS
+            key=v2.Q08_MEMBERSHIP_MARKER if marker else (
+                "q08:"+provider+":"+patient if status==v2.Q08_KNOWN_STATUS else
+                "q08:unknown:"+(provider or "all")+":"+patient)
+            known=status==v2.Q08_KNOWN_STATUS
+            data={"period_from":start,"period_to_exclusive":end,"level":level,
+                  "provider_id":provider,"patient_key":patient,"group_id":None,
+                  "opening":"0.0000000000" if known else None,
+                  "billed":"10.0000000000" if known else None,
+                  "paid":paid if known else None,
+                  "closing":"0.0000000000" if known else None,
+                  "evidence_complete":known,"source_status":status}
+            return {"external_id":key,"operation":"upsert","source_updated_at":None,
+                    "source_version":None,"tombstone":None,"data":data,
+                    "unavailable_fields":[] if known else sorted(v2.Q08_UNKNOWN_FIELDS)}
+        rows=[row(v2.Q08_KNOWN_STATUS,"1",a,"10.0000000000"),
+              row(v2.Q08_KNOWN_STATUS,"2",b,"10.0000000000"),
+              row(v2.Q08_UNKNOWN_STATUS,"1",c),
+              row(v2.Q08_MEMBERSHIP_STATUS,None,None)]
+        source=projection.normalize_scoped_paid_membership(rows,start,end,links,mappings,set())
+        counts=reports._scoped_automatic_paid_counts(source,mappings,set())
+        self.assertEqual(counts["structure"],1)
+        self.assertIsNone(counts["dent"])
+        self.assertEqual(counts["payerBounds"]["dent"],{"minimum":1,"maximum":2})
+        self.assertEqual(counts["payerBounds"]["medicine"],{"minimum":2,"maximum":3})
+        # The unresolved patient is already a confirmed member of medicine:
+        # exact union survives an unresolved dental membership.
+        rows[2]=row(v2.Q08_UNKNOWN_STATUS,"1",b)
+        source=projection.normalize_scoped_paid_membership(rows,start,end,links,mappings,set())
+        counts=reports._scoped_automatic_paid_counts(source,mappings,set())
+        self.assertEqual(counts["medicine"],2)
+        self.assertEqual(counts["structure"],1)
+        self.assertIsNone(counts["dent"])
+        dates={};data={}
+        self.assertEqual(reports._apply_automatic_paid_periods(data,dates,[source],mappings,set()),["2026-01-06"])
+        self.assertEqual(dates["2026-01-06"]["medicine"],2)
+        self.assertNotIn(a,str(dates))
+        self.assertEqual(data,{})
+        with self.assertRaises(v2.Rejected):
+            projection.normalize_scoped_paid_membership(rows[:-1],start,end,links,mappings,set())
+        # An existing exact archive is preserved only for the unresolved
+        # scope; the automatic exact medicine and clinic values replace it.
+        dates={"2026-01-06":{"medicine":8,"dent":5,"structure":4}}
+        reports._apply_automatic_paid_periods({},dates,[source],mappings,set())
+        self.assertEqual(dates["2026-01-06"]["medicine"],2)
+        self.assertEqual(dates["2026-01-06"]["dent"],5)
+        self.assertEqual(dates["2026-01-06"]["structure"],1)
+
     def test_q08_actual_source_pin_is_partial_only(self):
         ds=v2.PAID_PERIOD_DATASET
         for query in sorted(v2.PAID_PERIOD_CANDIDATE_QUERIES):
