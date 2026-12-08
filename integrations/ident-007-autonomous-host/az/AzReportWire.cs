@@ -89,7 +89,7 @@ internal static class AzReportWire
                 else
                 {
                     Guard.Require(status==AzPaidPeriod.KnownStatus&&level=="patient_provider"&&
-                        data["evidence_complete"].GetBoolean()&&missing.Count==0,"Q08_KNOWN_EVIDENCE");
+                        data["evidence_complete"].GetBoolean()&&missing.All(k=>k is "source_updated_at" or "source_version"),"Q08_KNOWN_EVIDENCE");
                     Required("provider_id",v=>Prefixed(v,""));Required("patient_key",Patient);
                     Guard.Require(id=="q08:"+Text(data["provider_id"])+":"+Text(data["patient_key"]),"Q08_KNOWN_ID");
                     Guard.Require(Money(data["opening"])+Money(data["billed"])-Money(data["paid"])==Money(data["closing"]),"Q08_WIRE_BALANCE");
