@@ -404,6 +404,24 @@ internal static class AzReportLab
         var outgoing=AzPaidPeriod.Calculate(new[]{new AzPaidPeriod.Order(53,1,71,2,Local(0,9),Local(0,10),Money("500"))},
             new[]{new AzPaidPeriod.Payment(52,1,0,Local(0,8),null,null,Money("-200"),1)},from,to,Money("500"));
         Check(outgoing[71].Paid==Money("300")&&outgoing[71].Closing==Money("200"),"Q08_TRANSFER_OUT");
+        // Whole-source balances are not duplicated by clinic branch.
+        // These are synthetic patients/amounts, not exported patient records.
+        var crossBranch=new[]{
+            new AzPaidPeriod.Order(81,1,71,1,Local(-3,9),Local(-3,10),Money("80")),
+            new AzPaidPeriod.Order(82,1,72,2,Local(0,9),Local(0,10),Money("90"))};
+        var crossPayments=new[]{
+            new AzPaidPeriod.Payment(83,1,1,Local(-3,11),null,null,Money("100")),
+            new AzPaidPeriod.Payment(84,1,0,Local(-1,11),null,null,Money("20"),2),
+            new AzPaidPeriod.Payment(85,1,0,Local(-1,12),null,null,Money("-10"),1),
+            new AzPaidPeriod.Payment(86,1,2,Local(0,12),null,null,Money("60"))};
+        var cross=AzPaidPeriod.Calculate(crossBranch,crossPayments,from,to);
+        Check(cross[71].Paid==Money("0")&&cross[72].Paid==Money("90")&&
+            cross[72].Closing==Money("0"),"Q08_WHOLE_SOURCE_TRANSFERS");
+        var oldZero=new AzPaidPeriod.Order(87,1,71,1,Local(-6,9),Local(-5,10),Money("0"));
+        var withZero=AzPaidPeriod.Calculate(crossBranch.Append(oldZero).ToArray(),crossPayments,from,to);
+        Check(cross.All(kv=>withZero[kv.Key]==kv.Value),"Q08_ZERO_HISTORICAL_ORDER_NO_EFFECT");
+        Reject(()=>AzPaidPeriod.Calculate(crossBranch.Append(oldZero with{Amount=Money("1")}).ToArray(),
+            crossPayments,from,to),"Q08_NONZERO_CROSS_DAY_UNSUPPORTED");
         var window=new AzWindow(new DateOnly(Day.Year,Day.Month,1),Day.AddDays(1));
         var fact=Raw(("patient_id",1),("initial_balance",Money("0")));
         AzRaw LineQ(int id,int staff,DateTime at,DateTime bill,string amount,int? returnId=null,

@@ -79,7 +79,7 @@ internal static class AzReportWire
                 var missing=row.GetProperty("unavailable_fields").EnumerateArray().Select(TextField).ToHashSet(StringComparer.Ordinal);
                 string TextField(JsonElement v)=>Text(v);
                 if(AzPaidPeriod.InventoryStatus(status))
-                    Guard.Require(id==(status==AzPaidPeriod.MembershipStatus?AzPaidPeriod.MembershipMarker:AzPaidPeriod.LegacyMembershipMarker)&&
+                    Guard.Require(id==AzPaidPeriod.InventoryMarker(status)&&
                         level=="residual"&&Null(data["provider_id"])&&Null(data["patient_key"]),"Q08_MEMBERSHIP_MARKER");
                 else if(status==AzPaidPeriod.PositiveMembershipStatus)
                 {
@@ -311,9 +311,9 @@ internal static class AzReportWire
         {
             Guard.Require(rows.All(r=>r.GetProperty("data").TryGetProperty("source_status",out _))&&
                 rows.Count(r=>AzPaidPeriod.InventoryStatus(Text(r.GetProperty("data").GetProperty("source_status"))))==1&&
-                (Text(rows[^1].GetProperty("external_id")) is AzPaidPeriod.MembershipMarker or AzPaidPeriod.LegacyMembershipMarker)&&
+                AzPaidPeriod.InventoryStatus(Text(rows[^1].GetProperty("data").GetProperty("source_status")))&&
                 (!rows.Any(r=>Text(r.GetProperty("data").GetProperty("source_status"))==AzPaidPeriod.PositiveMembershipStatus)||
-                    Text(rows[^1].GetProperty("external_id"))==AzPaidPeriod.MembershipMarker),"Q08_MEMBERSHIP_INVENTORY");
+                    (Text(rows[^1].GetProperty("external_id")) is AzPaidPeriod.MembershipMarker or AzPaidPeriod.V3MembershipMarker)),"Q08_MEMBERSHIP_INVENTORY");
         }
         CompareTotals(expected!.Value,Totals(binding.Dataset,rows,coverage!));
     }

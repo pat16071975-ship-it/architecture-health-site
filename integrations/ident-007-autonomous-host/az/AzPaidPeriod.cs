@@ -14,10 +14,19 @@ internal static class AzPaidPeriod
     internal const string Dataset="paid_services_period_v1";
     internal const string LegacyMembershipMarker="q08:zz-membership:v2";
     internal const string LegacyMembershipStatus="Q08_MEMBERSHIP_V2";
-    internal const string MembershipMarker="q08:zz-membership:v3";
-    internal const string MembershipStatus="Q08_MEMBERSHIP_V3";
+    internal const string V3MembershipMarker="q08:zz-membership:v3";
+    internal const string V3MembershipStatus="Q08_MEMBERSHIP_V3";
+    internal const string MembershipMarker="q08:zz-membership:v4";
+    internal const string MembershipStatus="Q08_MEMBERSHIP_V4";
     internal const string PositiveMembershipStatus="Q08_POSITIVE_MEMBERSHIP";
-    internal static bool InventoryStatus(string status)=>status is MembershipStatus or LegacyMembershipStatus;
+    internal static bool InventoryStatus(string status)=>status is MembershipStatus or V3MembershipStatus or LegacyMembershipStatus;
+    internal static string InventoryMarker(string status)=>status switch
+    {
+        MembershipStatus=>MembershipMarker,
+        V3MembershipStatus=>V3MembershipMarker,
+        LegacyMembershipStatus=>LegacyMembershipMarker,
+        _=>throw new Blocked("Q08_MEMBERSHIP_MARKER")
+    };
     internal const string KnownStatus="Q08_KNOWN";
     internal const string UnknownStatus="Q08_UNKNOWN";
     internal static readonly string[] UnknownMoney={"opening","billed","paid","closing","evidence_complete"};
@@ -166,16 +175,11 @@ internal static class AzPaidPeriod
 
     internal static Dictionary<int,Amounts> Calculate(Order[] orders,Payment[] payments,DateTime from,DateTime to,BigInteger initial=default)
     {
-        var (global,scoped)=CalculateScenarios(orders,payments,from,to,initial);
-        Guard.Require(scoped is null||(global.Count==scoped.Count&&global.All(x=>scoped.GetValueOrDefault(x.Key)==x.Value)),
-            "Q08_BRANCH_UNRESOLVED");
-        return global;
-    }
-
-    private static (Dictionary<int,Amounts> Global,Dictionary<int,Amounts>? Scoped) CalculateScenarios(
-        Order[] orders,Payment[] payments,DateTime from,DateTime to,BigInteger initial)
-    {
-        Guard.Require(from<to&&orders.All(o=>o.Bill<to&&o.At.Date==o.Bill.Date&&o.At<=o.Bill&&
+        // Q08 is registered as whole_source_database. Native AdvanceInfo
+        // has patient/staff/direction buckets, not a branch bucket.
+        // A zero-value order has no debt to spend money on and its old
+        // order/bill dates cannot change the payment allocation.
+        Guard.Require(from<to&&orders.All(o=>o.Bill<to&&(o.Amount==0||(o.At.Date==o.Bill.Date&&o.At<=o.Bill))&&
             o.Provider>0&&o.Branch>0&&o.Amount>=0)&&payments.All(p=>p.At<to&&
             (p.Kind==0?p.Branch>0:
                 (p.Kind is 1 or 2?p.Branch==0:p.Kind is 3 or 4&&p.Branch>0)&&
@@ -203,27 +207,14 @@ internal static class AzPaidPeriod
             "Q08_TIME_TIE");
         foreach(var o in orders)CentExact(o.Amount);
         foreach(var p in payments)CentExact(p.Amount);
-        var branches=orders.Select(o=>o.Branch).Concat(payments.Where(p=>p.Branch>0).Select(p=>p.Branch)).Distinct().ToArray();
-        // Initial advances and transfers have no source branch. Do not copy
-        // them into several branches or invent a branch allocation.
-        Guard.Require(branches.Length<=1||(initial.IsZero&&payments.All(p=>p.Branch>0)),"Q08_BRANCH_UNRESOLVED");
-        var global=CalculateCore(orders,payments,from,to,initial);
-        if(branches.Length>1)
-        {
-            // The preserved branch/global probes are alternative scenarios.
-            // Admit only the histories where provider results agree; never
-            // choose an allocation scope because it happens to match a total.
-            var scoped=new Dictionary<int,Amounts>();
-            foreach(int branch in branches)
-                foreach(var (id,v) in CalculateCore(orders.Where(o=>o.Branch==branch).ToArray(),
-                    payments.Where(p=>p.Branch==branch).ToArray(),from,to,BigInteger.Zero))
-                {
-                    var q=scoped.GetValueOrDefault(id)??new Amounts(0,0,0,0);
-                    scoped[id]=new(q.Opening+v.Opening,q.Billed+v.Billed,q.Paid+v.Paid,q.Closing+v.Closing);
-                }
-            return (global,scoped);
-        }
-        return (global,null);
+        // Preserve the actual source branch on every input, but do not
+        // reallocate the patient balance to a fictitious branch ledger.
+        // The global replay includes each signed transfer exactly once
+        // on each of its two patients. The earlier branch comparison was
+        // an alternative hypothesis, not a whole-source native rule.
+        // Actual 06–08 December 2026 Excel/SQL evidence confirmed this
+        // scope and the existing replay at each positive provider.
+        return CalculateCore(orders,payments,from,to,initial);
     }
 
     // ReturnEntity.Amount is copied verbatim to RevenuePaymentDTO by
@@ -437,26 +428,12 @@ internal static class AzPaidPeriod
                     p.NeedInt("branch_id"),p.NeedDate("payment_time"),p.Int("target_staff"),
                     p.Int("target_direction"),p.NeedMoney("amount"))).Concat(transfers[patient])
                     .Concat(Corrections(patient,to,invoiceRows,returnedLines,deferredLines,returns[patient],deferred[patient])).ToArray();
-                var (calculated,scoped)=CalculateScenarios(invoiceRows.ToArray(),movements,from,to,initialBalance);
+                var calculated=Calculate(invoiceRows.ToArray(),movements,from,to,initialBalance);
                 var token=keys.Get(patient);
                 var local=new List<Dictionary<string,object?>>();
                 foreach(var (provider,v) in calculated.OrderBy(x=>x.Key))
                 {
                     string providerId=AzNormalize.Id(provider);
-                    // The existing global/branch alternatives can disagree on
-                    // money but agree exactly on membership. Preserve that
-                    // positive-paid fact without assigning any invented amount.
-                    if(scoped is not null&&scoped.GetValueOrDefault(provider)!=v)
-                    {
-                        if(scoped.TryGetValue(provider,out var alternative)&&(alternative.Paid>0)==(v.Paid>0))
-                        {
-                            if(v.Paid>0)local.Add(UnknownRow("q08:member:"+providerId+":"+token,
-                                "patient_provider",providerId,token,PositiveMembershipStatus));
-                        }
-                        else local.Add(UnknownRow("q08:unknown:"+providerId+":"+token,
-                            "patient_provider",providerId,token,UnknownStatus));
-                        continue;
-                    }
                     if(v.Opening==0&&v.Billed==0&&v.Paid==0&&v.Closing==0)continue;
                     string Money(BigInteger n){string s=AzMoney.Format(n);_=Guard.Money(s,10);return s;}
                     local.Add(AzNormalize.Row("q08:"+providerId+":"+token,
