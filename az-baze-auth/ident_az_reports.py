@@ -625,7 +625,7 @@ def normalize_scoped_paid_membership(rows, start, end_exclusive, links, mappings
         (present if status in (v2.Q08_KNOWN_STATUS,v2.Q08_POSITIVE_MEMBERSHIP) else uncertain)[alias].add(token)
     v2.need(markers==1 and
             (not any(r["data"].get("source_status")==v2.Q08_POSITIVE_MEMBERSHIP for r in rows)
-             or any(r["data"].get("source_status")==v2.Q08_MEMBERSHIP_STATUS for r in rows)),
+             or any(r["data"].get("source_status") in v2.Q08_POSITIVE_INVENTORIES for r in rows)),
             "Q08_MEMBERSHIP_INVENTORY")
     def payload(members):
         return {"paid_patient_evidence_complete":False,

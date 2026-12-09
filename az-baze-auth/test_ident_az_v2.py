@@ -1422,6 +1422,14 @@ class ReceiverTests(unittest.TestCase):
         self.assertEqual(counts["structure"],1)
         self.assertNotIn("payerBounds",counts)
         self.assertNotIn("payerUnknownScopes",counts)
+        # v3 packets are immutable across the sender's revision 4 refresh.
+        legacy_v3=copy.deepcopy(revised)
+        legacy_v3[-1]["external_id"]=v2.Q08_V3_MEMBERSHIP_MARKER
+        legacy_v3[-1]["data"]["source_status"]=v2.Q08_V3_MEMBERSHIP_STATUS
+        self.assertEqual(projection.normalize_scoped_paid_membership(
+            legacy_v3,start,end,links,mappings,set()),source)
+        self.assertEqual(v2.Q08_INVENTORY_MARKERS[v2.Q08_LEGACY_MEMBERSHIP_STATUS],
+                         v2.Q08_LEGACY_MEMBERSHIP_MARKER)
 
     def test_q08_actual_source_pin_is_partial_only(self):
         ds=v2.PAID_PERIOD_DATASET
