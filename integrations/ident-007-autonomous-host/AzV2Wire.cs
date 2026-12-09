@@ -15,13 +15,16 @@ internal sealed record AzV2Binding(string Source,string Stream,string Dataset,st
     internal const string VisitKindsR3Query="f4761a94f515571b294c8ef5e8e570332186e78955769e4995ab79610d0352e2";
     internal const string CashLegacyQuery="33d852e53f6cca79396fb0ea89c1137e4449df9f18a4a2a14fafc77426b44b2f";
     internal const string CashCoreR2Query="f4dadb3bcf57e2a6f99906767373c67bff6a40b1ee7852d39ad6b33cc08f38e4";
+    internal const string CashLinksR3Query="a93a3a7a5a35eae7f022585e8ce00ad74513c72e4b7df624e21e01fff311ecb9";
+    internal static bool IsCashCoreQuery(string? query)=>query is CashCoreR2Query or CashLinksR3Query;
     // QueryHash stays the immutable registered anchor used by old encrypted
     // files. The explicit revision is the only additional permitted hash.
     internal string? RevisionQueryHash{get;init;}
     internal string ActiveQueryHash=>RevisionQueryHash??QueryHash;
     internal static bool IsVisitKindsQuery(string? query)=>query is VisitKindsR2Query or VisitKindsR3Query;
     internal bool AcceptsQuery(string query)=>query==QueryHash||query==ActiveQueryHash||
-        (Dataset=="completed_visits_v1"&&RevisionQueryHash==VisitKindsR3Query&&query==VisitKindsR2Query);
+        (Dataset=="completed_visits_v1"&&RevisionQueryHash==VisitKindsR3Query&&query==VisitKindsR2Query)||
+        (Dataset=="cash_operations_v1"&&RevisionQueryHash==CashLinksR3Query&&query==CashCoreR2Query);
     internal static readonly HashSet<string> Datasets=new(StringComparer.Ordinal){
         "providers_v1","departments_v1","service_catalog_v1","cash_registers_v1","patient_analytics_v1",
         "cash_operations_v1","service_payment_allocations_v1","paid_services_period_v1","service_lines_v1",
@@ -35,7 +38,7 @@ internal sealed record AzV2Binding(string Source,string Stream,string Dataset,st
         Guard.Require(RevisionQueryHash is null||(Dataset=="service_lines_v1"&&QueryHash==ServiceLegacyQuery&&
             RevisionQueryHash==ServiceControlsR2Query)||(Dataset=="completed_visits_v1"&&QueryHash==VisitLegacyQuery&&
             IsVisitKindsQuery(RevisionQueryHash))||(Dataset=="cash_operations_v1"&&QueryHash==CashLegacyQuery&&
-            RevisionQueryHash==CashCoreR2Query),"V2_QUERY_REVISION");
+            IsCashCoreQuery(RevisionQueryHash)),"V2_QUERY_REVISION");
         Guard.Require(Scope is "whole_source_database" or "registered_branches","V2_SCOPE");
         Guard.Require(Origin.IsAbsoluteUri&&Origin.Scheme=="https"&&Origin.Port==443&&
             Origin.HostNameType==UriHostNameType.Dns&&Origin.IdnHost.Contains('.')&&
@@ -48,6 +51,7 @@ internal sealed record AzV2Packet(string BatchId,long Sequence,string SnapshotId
     string Coverage,string[] RowIds)
 {
     internal string QueryHash{get;init;}="";
+    internal bool? CashObservationComplete{get;init;}
     internal DateOnly? From{get;init;}
     internal DateOnly? End{get;init;}
     internal static DateTimeOffset Time(string s)
@@ -116,7 +120,17 @@ internal sealed record AzV2Packet(string BatchId,long Sequence,string SnapshotId
         Guard.Int(schema,"version",1,1);
         foreach(var key in new[]{"money_scale","qty_scale"})
             if(schema[key].ValueKind!=JsonValueKind.Null)Guard.Int(schema,key,0,key=="money_scale"?18:38);
-        var c=Guard.Object(d["control"],"row_count","totals","snapshot_row_count","snapshot_totals","unavailable_fields");
+        var controlKeys=new[]{"row_count","totals","snapshot_row_count","snapshot_totals","unavailable_fields"};
+        bool hasCashProof=d["control"].TryGetProperty("cash_observed_complete",out var proof);
+        if(hasCashProof)controlKeys=controlKeys.Append("cash_observed_complete").ToArray();
+        var c=Guard.Object(d["control"],controlKeys);
+        bool? cashProofValue=null;
+        if(hasCashProof)
+        {
+            Guard.Require(b.Dataset=="cash_operations_v1"&&proof.ValueKind is JsonValueKind.True or JsonValueKind.False,
+                "V2_CASH_OBSERVATION");
+            cashProofValue=proof.GetBoolean();
+        }
         Guard.Require(c["totals"].ValueKind==JsonValueKind.Object&&c["snapshot_totals"].ValueKind==JsonValueKind.Object,
             "V2_TOTALS");
         FieldList(c["unavailable_fields"]);
@@ -147,8 +161,10 @@ internal sealed record AzV2Packet(string BatchId,long Sequence,string SnapshotId
             "date_from","date_to_exclusive","query_started_at","observed_at","query_sha256","scope","coverage",
             "snapshot_id","part_count","schema"}.Select(k=>d[k].GetRawText())
             .Concat(new[]{c["snapshot_row_count"].GetRawText(),c["snapshot_totals"].GetRawText(),c["unavailable_fields"].GetRawText()}));
+        // Preserve the exact old shared metadata for immutable pending bytes.
+        if(hasCashProof)shared+="\n"+proof.GetRawText();
         return new(Guard.Uuid(T("batch_id")),Guard.Int(d,"sequence",1),Guard.Uuid(T("snapshot_id")),
-            index,count,snapshotRows,rows,observed,shared,Guard.Hash(raw),coverage,ids.ToArray()) { QueryHash=T("query_sha256"), From=d["date_from"].ValueKind==JsonValueKind.Null?null:Guard.Date(T("date_from")), End=d["date_to_exclusive"].ValueKind==JsonValueKind.Null?null:Guard.Date(T("date_to_exclusive")) };
+            index,count,snapshotRows,rows,observed,shared,Guard.Hash(raw),coverage,ids.ToArray()) { QueryHash=T("query_sha256"), CashObservationComplete=cashProofValue, From=d["date_from"].ValueKind==JsonValueKind.Null?null:Guard.Date(T("date_from")), End=d["date_to_exclusive"].ValueKind==JsonValueKind.Null?null:Guard.Date(T("date_to_exclusive")) };
     }
     internal static AzV2Packet[] ReadSnapshot(IReadOnlyList<byte[]> parts,AzV2Binding b,DateTimeOffset now,
         Action<JsonElement> validateProfile,Action<IReadOnlyList<byte[]>> validateSnapshot)

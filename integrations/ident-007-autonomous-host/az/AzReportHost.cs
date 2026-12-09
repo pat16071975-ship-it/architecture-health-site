@@ -9,19 +9,24 @@ internal sealed class AzReportCredentials:IDisposable
 {
     private const string Purpose="ident007-az-v2-registration-v1";
     internal static string PathName=>Path.Combine(PrivateStore.Root,"ident007.az-v2.registration.bin");
+    internal static string Q08PathName=>Path.Combine(PrivateStore.Root,"ident007.az-v2.q08.registration.bin");
+    private const string Q08Purpose="ident007-az-v2-q08-registration-v1";
+    private readonly string registrationPath;
+    private readonly byte[]? legacySeal;
     internal static string Marker(string dataset)
     {
-        Guard.Require(AzReportQueries.Datasets.Contains(dataset,StringComparer.Ordinal),"AZ_DATASET");
+        Guard.Require(AzReportQueries.Datasets.Contains(dataset,StringComparer.Ordinal)||dataset==AzPaidPeriod.Dataset,"AZ_DATASET");
         return Path.Combine(PrivateStore.Root,"ident007.az-v2."+dataset+".delivery");
     }
     internal static bool IsActive(string dataset)=>File.Exists(Marker(dataset))||Directory.Exists(Marker(dataset));
-    internal static bool AnyActive=>AzReportQueries.Datasets.Any(IsActive);
+    internal static bool AnyActive=>AzReportQueries.Datasets.Any(IsActive)||IsActive(AzPaidPeriod.Dataset);
     private readonly byte[] seal,secret;
     private readonly Dictionary<string,byte[]> tokens;
     internal Settings Finance{get;}
     internal IReadOnlyDictionary<string,AzV2Binding> Bindings{get;}
-    private AzReportCredentials(Settings f,byte[] sealedHash,byte[] key,Dictionary<string,AzV2Binding> bindings,Dictionary<string,byte[]> bearer)
-    {Finance=f;seal=sealedHash;secret=key;Bindings=bindings;tokens=bearer;}
+    private AzReportCredentials(Settings f,byte[] sealedHash,byte[] key,Dictionary<string,AzV2Binding> bindings,Dictionary<string,byte[]> bearer,
+        string? path=null,byte[]? originalSeal=null)
+    {Finance=f;seal=sealedHash;secret=key;Bindings=bindings;tokens=bearer;registrationPath=path??PathName;legacySeal=originalSeal;}
     internal AzPatientKeys PatientKeys()=>new(Finance.Organization,Finance.Source,secret);
     internal byte[] Token(string dataset)=>tokens[dataset].ToArray();
     internal byte[] StoreBinding(AzV2Binding b)=>SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new{
@@ -57,7 +62,7 @@ internal sealed class AzReportCredentials:IDisposable
                     Guard.Require(hashes.Add(hash)&&query==Guard.Text(s,"query_sha256"),"AZ_STREAM_HASH");
                     var b=new AzV2Binding(cfg.Source,stream,dataset,cfg.ZoneName,"whole_source_database",query,cfg.Origin,hash)
                     {RevisionQueryHash=dataset switch {"service_lines_v1"=>AzV2Binding.ServiceControlsR2Query,
-                        "completed_visits_v1"=>AzV2Binding.VisitKindsR3Query,"cash_operations_v1"=>AzV2Binding.CashCoreR2Query,_=>null}};
+                        "completed_visits_v1"=>AzV2Binding.VisitKindsR3Query,"cash_operations_v1"=>AzV2Binding.CashLinksR3Query,_=>null}};
                     b.Validate();bindings.Add(dataset,b);tokens.Add(dataset,bytes);bytes=Array.Empty<byte>();
                 }
                 finally{CryptographicOperations.ZeroMemory(bytes);}
@@ -68,14 +73,76 @@ internal sealed class AzReportCredentials:IDisposable
         catch{foreach(var bytes in tokens.Values)CryptographicOperations.ZeroMemory(bytes);throw;}
         finally{CryptographicOperations.ZeroMemory(cipher);CryptographicOperations.ZeroMemory(raw);CryptographicOperations.ZeroMemory(key);}
     }
+    // Q08 has a separately sealed registration. Never rewrite the legacy
+    // seven-stream registration or its markers/outbox/HMAC key to add Q08.
+    internal static AzReportCredentials OpenQ08(Settings cfg)
+    {
+        using var original=Open(cfg);
+        byte[] cipher=PrivateStore.Read(Q08PathName,Dpapi.PrivateStoreLimit,false),raw=Array.Empty<byte>(),token=Array.Empty<byte>();
+        try
+        {
+            raw=Dpapi.Transform(cipher,cfg.Binding,Q08Purpose,false);
+            using var doc=Guard.Parse(raw);
+            var d=Guard.Object(doc.RootElement,"organization_id","source_id","source_timezone","https_origin",
+                "legacy_registration_sha256","stream_id","token","query_sha256");
+            string T(string k)=>Guard.Text(d,k);
+            string query=AzReportQueries.Hash(AzPaidPeriod.Dataset),stream=Guard.Uuid(T("stream_id"));
+            Guard.Require(T("organization_id")==cfg.Organization&&T("source_id")==cfg.Source&&
+                T("source_timezone")==cfg.ZoneName&&T("https_origin")==cfg.Origin.GetLeftPart(UriPartial.Authority)&&
+                T("legacy_registration_sha256")==Convert.ToHexString(original.seal).ToLowerInvariant()&&
+                T("query_sha256")==query&&Guard.Hex(T("token"))&&stream!=cfg.Stream&&
+                original.Bindings.Values.All(b=>b.Stream!=stream),"Q08_REGISTRATION_BINDING");
+            token=Encoding.ASCII.GetBytes(T("token"));string verifier=Guard.Hash(token);
+            Guard.Require(verifier!=cfg.TokenHash&&original.Bindings.Values.All(b=>b.TokenHash!=verifier),"Q08_TOKEN_COLLISION");
+            var binding=new AzV2Binding(cfg.Source,stream,AzPaidPeriod.Dataset,cfg.ZoneName,
+                "whole_source_database",query,cfg.Origin,verifier);
+            binding.Validate();
+            var result=new AzReportCredentials(cfg,SHA256.HashData(cipher),original.secret.ToArray(),
+                new(StringComparer.Ordinal){{AzPaidPeriod.Dataset,binding}},
+                new(StringComparer.Ordinal){{AzPaidPeriod.Dataset,token}},Q08PathName,original.seal.ToArray());
+            token=Array.Empty<byte>();
+            return result;
+        }
+        finally{CryptographicOperations.ZeroMemory(cipher);CryptographicOperations.ZeroMemory(raw);CryptographicOperations.ZeroMemory(token);}
+    }
+    internal static void PrepareQ08(Settings cfg)
+    {
+        PrivateStore.AssertAdmin();PrivateStore.VerifyLayout();
+        if(File.Exists(Q08PathName)||Directory.Exists(Q08PathName))
+        {using var existing=OpenQ08(cfg);existing.Receipt();return;}
+        Guard.Require(!IsActive(AzPaidPeriod.Dataset),"Q08_REGISTRATION_MISSING");
+        using var original=Open(cfg);
+        byte[] token=RandomNumberGenerator.GetBytes(32),raw=Array.Empty<byte>(),cipher=Array.Empty<byte>();
+        try
+        {
+            raw=JsonSerializer.SerializeToUtf8Bytes(new{organization_id=cfg.Organization,source_id=cfg.Source,
+                source_timezone=cfg.ZoneName,https_origin=cfg.Origin.GetLeftPart(UriPartial.Authority),
+                legacy_registration_sha256=Convert.ToHexString(original.seal).ToLowerInvariant(),
+                stream_id=Guid.NewGuid().ToString("D"),token=Convert.ToHexString(token).ToLowerInvariant(),
+                query_sha256=AzReportQueries.Hash(AzPaidPeriod.Dataset)});
+            cipher=Dpapi.Transform(raw,cfg.Binding,Q08Purpose,true);
+            PrivateStore.Publish(Q08PathName,cipher,adminOwner:true);
+        }
+        finally{CryptographicOperations.ZeroMemory(token);CryptographicOperations.ZeroMemory(raw);CryptographicOperations.ZeroMemory(cipher);}
+        using var saved=OpenQ08(cfg);saved.Receipt();
+    }
     internal void VerifyActivation(string dataset)
     {
         byte[] marker=PrivateStore.Read(Marker(dataset),32,false);
-        byte[] current=PrivateStore.Read(PathName,Dpapi.PrivateStoreLimit,false);
+        byte[] current=PrivateStore.Read(registrationPath,Dpapi.PrivateStoreLimit,false);
         byte[] config=PrivateStore.Read(PrivateStore.ConfigPath,8192,false);
-        try{Guard.Require(marker.Length==32&&CryptographicOperations.FixedTimeEquals(marker,seal)&&
-            CryptographicOperations.FixedTimeEquals(SHA256.HashData(current),seal)&&
-            CryptographicOperations.FixedTimeEquals(SHA256.HashData(config),Finance.Binding),"AZ_ACTIVATION_MISMATCH");}
+        try
+        {
+            Guard.Require(Bindings.ContainsKey(dataset)&&marker.Length==32&&CryptographicOperations.FixedTimeEquals(marker,seal)&&
+                CryptographicOperations.FixedTimeEquals(SHA256.HashData(current),seal)&&
+                CryptographicOperations.FixedTimeEquals(SHA256.HashData(config),Finance.Binding),"AZ_ACTIVATION_MISMATCH");
+            if(legacySeal is not null)
+            {
+                byte[] original=PrivateStore.Read(PathName,Dpapi.PrivateStoreLimit,false);
+                try{Guard.Require(CryptographicOperations.FixedTimeEquals(SHA256.HashData(original),legacySeal),"Q08_LEGACY_REGISTRATION_CHANGED");}
+                finally{CryptographicOperations.ZeroMemory(original);}
+            }
+        }
         finally{CryptographicOperations.ZeroMemory(marker);CryptographicOperations.ZeroMemory(current);CryptographicOperations.ZeroMemory(config);}
     }
     private void Receipt()
@@ -83,7 +150,7 @@ internal sealed class AzReportCredentials:IDisposable
         // Verifiers only. No raw bearer, HMAC key or SQL password.
         Console.WriteLine(JsonSerializer.Serialize(new{organization_id=Finance.Organization,source_id=Finance.Source,
             source_timezone=Finance.ZoneName,scope="whole_source_database",
-            streams=AzReportQueries.Datasets.Select(name=>new{dataset=name,stream_id=Bindings[name].Stream,
+            streams=(registrationPath==Q08PathName?new[]{AzPaidPeriod.Dataset}:AzReportQueries.Datasets).Select(name=>new{dataset=name,stream_id=Bindings[name].Stream,
                 token_sha256=Bindings[name].TokenHash,query_sha256=Bindings[name].QueryHash}).ToArray()}));
         Console.WriteLine("AZ_V2_REGISTRATION=READY; TOKEN_PLAINTEXT=NONE; SQL=NONE; HTTP=NONE");
     }
@@ -115,14 +182,14 @@ internal sealed class AzReportCredentials:IDisposable
     }
     internal static void Authorize(Settings cfg,string dataset)
     {
-        PrivateStore.AssertAdmin();PrivateStore.VerifyLayout();using var c=Open(cfg);
+        PrivateStore.AssertAdmin();PrivateStore.VerifyLayout();using var c=dataset==AzPaidPeriod.Dataset?OpenQ08(cfg):Open(cfg);
         Guard.Require(c.Bindings.ContainsKey(dataset),"AZ_DATASET");
         if(!IsActive(dataset))PrivateStore.Publish(Marker(dataset),c.seal,adminOwner:true);
         c.VerifyActivation(dataset);
         Console.WriteLine("AZ_V2_DELIVERY=AUTHORIZED; DATASET="+dataset+"; SERVICE_CHANGE=NONE; SQL=NONE; HTTP=NONE");
     }
     public void Dispose()
-    {foreach(var t in tokens.Values)CryptographicOperations.ZeroMemory(t);CryptographicOperations.ZeroMemory(secret);CryptographicOperations.ZeroMemory(seal);}
+    {foreach(var t in tokens.Values)CryptographicOperations.ZeroMemory(t);CryptographicOperations.ZeroMemory(secret);CryptographicOperations.ZeroMemory(seal);if(legacySeal is not null)CryptographicOperations.ZeroMemory(legacySeal);}
 }
 
 internal sealed class AzInvoiceChangeTracker(Settings cfg,AzV2Binding binding,byte[] storeBinding)
@@ -264,11 +331,32 @@ internal static class AzReportHost
     {
         try
         {
-            using var creds=AzReportCredentials.Open(cfg);
+            using var original=AzReportCredentials.Open(cfg);
             var workers=new List<IndependentStreams.Worker>();var resources=new List<IDisposable>();
             try
             {
-                foreach(string dataset in AzReportQueries.Datasets.Where(AzReportCredentials.IsActive))
+                var registrations=new List<AzReportCredentials>{original};
+                if(AzReportCredentials.IsActive(AzPaidPeriod.Dataset))
+                {
+                    try
+                    {
+                        var q08=AzReportCredentials.OpenQ08(cfg);resources.Add(q08);registrations.Add(q08);
+                    }
+                    catch(Exception)
+                    {
+                        // An unavailable optional Q08 registration must not
+                        // interrupt any of the seven existing AZ streams.
+                        try
+                        {
+                            string path=Path.Combine(PrivateStore.State,"az-v2-q08-host-status.json");
+                            if(File.Exists(path))_=PrivateStore.Read(path,8192,true);
+                            PrivateStore.Publish(path,JsonSerializer.SerializeToUtf8Bytes(new{status="BLOCKED_Q08_REGISTRATION"}),replace:true);
+                        }
+                        catch{}
+                    }
+                }
+                foreach(var creds in registrations)
+                foreach(string dataset in creds.Bindings.Keys.Where(AzReportCredentials.IsActive))
                 {
                     var b=creds.Bindings[dataset];
                     try

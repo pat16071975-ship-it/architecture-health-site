@@ -5,7 +5,7 @@ internal static class AzReportQueries
     internal static bool Dictionary(string dataset)=>dataset is "providers_v1" or "departments_v1" or "cash_registers_v1";
     internal static string Read(string dataset)
     {
-        Guard.Require(Datasets.Contains(dataset,StringComparer.Ordinal),"AZ_DATASET");
+        Guard.Require(Datasets.Contains(dataset,StringComparer.Ordinal)||dataset==AzPaidPeriod.Dataset,"AZ_DATASET");
         using var s=typeof(AzReportQueries).Assembly.GetManifestResourceStream("ident.az."+dataset+".sql")
             ??throw new Blocked("AZ_SQL_RESOURCE");
         using var reader=new StreamReader(s,new UTF8Encoding(false,true));
@@ -24,6 +24,7 @@ internal static class AzReportQueries
         string resource=binding.Dataset switch{
             "completed_visits_v1" when binding.RevisionQueryHash==AzV2Binding.VisitKindsR3Query=>"ident.az.completed_visits_v1_kinds_r3.sql",
             "completed_visits_v1"=>"ident.az.completed_visits_v1_kinds_r2.sql",
+            "cash_operations_v1" when binding.RevisionQueryHash==AzV2Binding.CashLinksR3Query=>"ident.az.cash_operations_v1_links_r3.sql",
             "cash_operations_v1"=>"ident.az.cash_operations_v1_core_r2.sql",
             _=>"ident.az.service_lines_v1_controls_r2.sql"};
         using var s=typeof(AzReportQueries).Assembly.GetManifestResourceStream(resource)
