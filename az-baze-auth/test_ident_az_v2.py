@@ -705,6 +705,46 @@ class ReceiverTests(unittest.TestCase):
             self.assertEqual(out[current]["cashTotal"],554990)
             self.assertNotIn(current,later)
 
+    def test_cash_r3_bill_reference_is_not_service_allocation(self):
+        import cash_payments
+        import report_storage as reports
+        day,end="2026-12-01","2026-12-02"
+        r=sample("cash_registers_v1");r["external_id"]="kkm:1"
+        self.send(self.parts("cash_registers_v1",[[r]])[0])
+        def receipt(i,amount,count,staff=None):
+            r=sample("cash_operations_v1")
+            r["external_id"]="pi:"+str(i)
+            r["data"].update(operation_date=day,occurred_at=day+"T03:00:00.0000000Z",
+                kkm_id="kkm:1",kkm_number=cash_payments.OOO_KKM,
+                amount=v2.fmt(amount*10**10,10),invoice_id=None,
+                cash_bill_match_count=count,cash_bill_id="ord:"+str(i) if count==1 else None,
+                cash_bill_provider_id=staff)
+            return r
+        rows=[receipt(1,100,1,"1"),receipt(2,200,1,"2"),receipt(3,300,0)]
+        p=self.parts("cash_operations_v1",[rows],start=day,end=end,coverage=v2.FULL)[0]
+        p["query_sha256"]=v2.CASH_QUERY_R3
+        self.send(p)
+        mapping={"dent":{"D":"D"},"structure":{"C":"C"},"lab":{}}
+        policy={"activate_from":day,"provider_links":{"1":"D","2":"C"}}
+        with sqlite3.connect(":memory:") as manual,self.store.connect() as c:
+            out,_=projection.merge_cash_core(manual,c,self.store,policy,{},mappings=mapping,ignored=set())
+            self.assertEqual(out[day]["cashTotal"],600)
+            cash=out[day]["cash_report"]
+            self.assertEqual(cash["cashUnallocated"],300)
+            self.assertEqual(cash["factMedicine"],300)
+            self.assertEqual(cash["dentists"],{"D":100})
+            self.assertEqual(cash["clinicDocs"],{"C":200})
+            self.assertEqual(reports._historical_paid_cash_by_date(manual,{day:{}},
+                {"cash_core_days":list(out.values())},[])[day]["medicine"],300)
+        bad=copy.deepcopy(rows);bad[-1]["data"]["cash_bill_match_count"]=2
+        q=self.parts("cash_operations_v1",[bad],seq=2,start=day,end=end,coverage=v2.FULL)[0]
+        q["query_sha256"]=v2.CASH_QUERY_R3
+        self.send(q)
+        with sqlite3.connect(":memory:") as manual,self.store.connect() as c:
+            out,_=projection.merge_cash_core(manual,c,self.store,policy,{},mappings=mapping,ignored=set())
+            self.assertEqual(out[day]["cashTotal"],600)
+            self.assertNotIn("cash_report",out[day])
+
     def test_excel_journal_preserves_untruncated_candidates_and_literal_text(self):
         import io
         from decimal import Decimal

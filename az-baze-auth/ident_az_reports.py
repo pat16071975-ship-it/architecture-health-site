@@ -692,7 +692,75 @@ def confirmed_paid_periods(c, store, policy, mappings, ignored, now=None):
     return sorted(periods, key=lambda source: source["to"])
 
 
-def merge_cash_core(conn,c,store,policy,records,now=None):
+def _cash_direction_cents(rows,registers,links,known):
+    """Existing cash-report grouping by the independently validated source bill key.
+
+    Report reference only; never use the matched bill to allocate payments
+    to services or classify a free cash movement by PaymentsIn.ID_Staffs.
+    A non-matching timestamp is a standalone cash row in the observed
+    report grouping. Ambiguous bill or unmapped provider is unavailable.
+    """
+    totals=Counter()
+    for row in rows:
+        d=row["data"]
+        amount=v2.money(d["amount"],10)
+        if amount<=0:
+            continue
+        if d.get("source_status")=="no_fiscal_check" and d.get("kkm_id") is None:
+            continue
+        legal=cash_payments.LEGAL_BY_KKM.get(d.get("kkm_number"))
+        v2.need(d.get("status")=="posted" and d.get("operation_kind")=="receipt"
+                and d.get("source_kind")=="PaymentsIn" and d.get("kkm_id") in registers
+                and legal is not None,"CASH_RECEIPTS_UNRESOLVED")
+        count=d.get("cash_bill_match_count")
+        v2.need(type(count) is int and count in (0,1),"CASH_DIRECTION_LINK_UNAVAILABLE")
+        direction,name="ignore",""
+        if count==1:
+            v2.need(d.get("cash_bill_id") is not None,"CASH_DIRECTION_LINK_UNAVAILABLE")
+            alias=provider_name(links,known,d.get("cash_bill_provider_id"))
+            direction,name=next(iter(known[alias]))
+            v2.need(direction in ("dent","structure","lab","ignore"),"CASH_DIRECTION")
+        else:
+            v2.need(d.get("cash_bill_id") is None and d.get("cash_bill_provider_id") is None,
+                    "CASH_DIRECTION_LINK_UNAVAILABLE")
+        totals[direction,name,legal]+=amount
+    return Counter({k:_control_cents(v2.fmt(value,10)) for k,value in totals.items()})
+
+
+def _cash_direction_fields(totals,core):
+    """Existing report cash fields, constructed using integer cents."""
+    v2.need(sum(n for (_,_,legal),n in totals.items() if legal=="ooo")==core["cashOOO"]
+            and sum(n for (_,_,legal),n in totals.items() if legal=="ip")==core["cashIP"],
+            "CASH_DIRECTION_RECONCILIATION")
+    payload=cash_payments._blank_day()
+    for (direction,name,legal),n in totals.items():
+        v2.need(0<=n<=9007199254740991,"CASH_DIRECTION_RANGE")
+        if direction in ("dent","structure"):
+            staff,staff_legal,prefix=("dentists","dentistsLegal","dent") if direction=="dent" else (
+                "clinicDocs","clinicDocsLegal","clinic")
+            payload[staff][name]=payload[staff].get(name,0)+n
+            entry=payload[staff_legal].setdefault(name,{"ooo":0,"ip":0})
+            entry[legal]+=n
+            payload["factMedicine"]+=n
+            payload[prefix+("CashOOO" if legal=="ooo" else "CashIP")]+=n
+        elif direction=="lab":
+            payload["factLab"]+=n
+            payload["labRevenue"]+=n
+            payload["labLegal"][legal]+=n
+            payload["labCashOOO" if legal=="ooo" else "labCashIP"]+=n
+        else:
+            payload["cashUnallocated"]+=n
+    def rubles(value):
+        if isinstance(value,dict):
+            return {k:rubles(v) for k,v in value.items()}
+        return value/100
+    fields=("cashUnallocated","factMedicine","factLab","dentists","clinicDocs","labRevenue",
+            "dentistsLegal","clinicDocsLegal","labLegal","dentCashOOO","dentCashIP",
+            "clinicCashOOO","clinicCashIP","labCashOOO","labCashIP")
+    return {k:rubles(payload[k]) for k in fields}
+
+
+def merge_cash_core(conn,c,store,policy,records,now=None,mappings=None,ignored=None):
     """One automatic cash source per exact MTD period.
 
     Use a controlled current-day observation without claiming a closed day.
@@ -722,7 +790,7 @@ def merge_cash_core(conn,c,store,policy,records,now=None):
             if proof is not None:
                 packet=json.loads(proof[0])
                 observation=datetime.fromisoformat(observed.replace("Z","+00:00")).astimezone(store.reg.zone).date()
-                if (observation==today and packet["query_sha256"]==v2.CASH_QUERY_R2
+                if (observation==today and packet["query_sha256"] in v2.CASH_CORE_QUERIES
                         and packet["date_from"]==day
                         and packet["date_to_exclusive"]==(today+timedelta(days=1)).isoformat()
                         and packet["control"].get("cash_observed_complete") is True):
@@ -743,6 +811,8 @@ def merge_cash_core(conn,c,store,policy,records,now=None):
                 except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
                     manual[day]=None
         auto={}
+        direction_days={}
+        known=approved_names(mappings,ignored or set()) if mappings is not None else None
         for day,rows in sorted(fulls.items()):
             if day[:7]!=month:
                 continue
@@ -759,12 +829,21 @@ def merge_cash_core(conn,c,store,policy,records,now=None):
             # automatic day. An unresolved automatic fiscal receipt still can.
             if candidate is not None:
                 auto[day]=candidate
+                if known is not None:
+                    try:
+                        amounts=_cash_direction_cents(rows,registers,policy["provider_links"],known)
+                        _cash_direction_fields(amounts,candidate)
+                        direction_days[day]=amounts
+                    except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
+                        pass
             diagnostics.append({"date":day,"control":control,"used_in_report":False})
         if not auto:
             continue
         days=auto
         targets=sorted(set(auto)|{day for day in records if day.startswith(month+"-")})
         total=dict.fromkeys(CASH_CORE_FIELDS,0)
+        direction_total=Counter()
+        direction_ready=known is not None
         used=set()
         cursor=date.fromisoformat(month+"-01")
         end=date.fromisoformat(targets[-1])
@@ -774,6 +853,9 @@ def merge_cash_core(conn,c,store,policy,records,now=None):
                 break
             for field in CASH_CORE_FIELDS:
                 total[field]+=days[day][field]
+            direction_ready=direction_ready and day in direction_days
+            if direction_ready:
+                direction_total.update(direction_days[day])
             if day in auto:
                 used.add(day)
             if day in targets and day>=policy["activate_from"] and used:
@@ -789,6 +871,11 @@ def merge_cash_core(conn,c,store,policy,records,now=None):
                     mtd_control="comparison_impossible"
                 if all(n<=9007199254740991 for n in total.values()):
                     updates[day]={"date":day,**{field:total[field]/100 for field in CASH_CORE_FIELDS}}
+                    if direction_ready:
+                        try:
+                            updates[day]["cash_report"]=_cash_direction_fields(direction_total,total)
+                        except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
+                            direction_ready=False
                     for proof in diagnostics:
                         if proof["date"] in used:
                             proof["used_in_report"]=True
@@ -1319,7 +1406,24 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None, paid_p
                     metadata["invoice_amounts"]={"coverage":"unavailable","days":[],
                                                  "reason":"INVOICE_PROJECTION_UNAVAILABLE"}
                 try:
-                    cash, cash_control = merge_cash_core(conn,c,store,v2.private_config(path),records)
+                    cash, cash_control = merge_cash_core(conn,c,store,v2.private_config(path),records,
+                        mappings=mappings,ignored=ignored)
+                    for day,entry in cash.items():
+                        if day not in records or "cash_report" not in entry:
+                            continue
+                        # Preserve the old billed defaults before replacing
+                        # cash input fields; no invoice or service allocation.
+                        record=dict(records[day])
+                        record.setdefault("billedMedicine",record.get("factMedicine",0))
+                        record.setdefault("billedLab",record.get("factLab",record.get("labRevenue",0)))
+                        record.setdefault("billedDentists",dict(record.get("dentists") or {}))
+                        record.setdefault("billedClinicDocs",dict(record.get("clinicDocs") or {}))
+                        record.setdefault("billedLabRevenue",record.get("labRevenue",record.get("factLab",0)))
+                        record.update({field:entry[field] for field in CASH_CORE_FIELDS})
+                        record.update(entry["cash_report"])
+                        record["_cashAsOf"]=day
+                        record["_cash_source"]="IDENT-007"
+                        records[day]=record
                     metadata["cash_core_days"]=[cash[day] for day in sorted(cash)]
                     metadata["cash_core_control"]=cash_control
                     by_day={entry["date"]:entry for entry in cash_control}

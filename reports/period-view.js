@@ -262,6 +262,13 @@
     const archive=typeof PAID_CASH_BY_DATE==='undefined'?{}:PAID_CASH_BY_DATE;
     const source=archive?.[date];
     const exact=source&&source.from===date.slice(0,7)+'-01'&&source.to===date&&source.asOf===date;
+    // The automatic fiscal observation must not be divided using stale
+    // manual directional money. The server supplies a matching exact
+    // directional numerator (automatic first, matching archive fallback).
+    if(window.azManagementIdentDaily?.cash?.(date))
+      return {medicine:exact?paidAmount(source.medicine):null,
+              dent:exact?paidAmount(source.dent):null,
+              structure:exact?paidAmount(source.structure):null};
     return {
       medicine:(same?paidAmount(record.factMedicine):null)??(exact?paidAmount(source.medicine):null),
       dent:(same?cashDirectionAmount(record,'dentists'):null)??(exact?paidAmount(source.dent):null),

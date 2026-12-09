@@ -762,7 +762,7 @@ def _historical_paid_cash_by_date(conn, payer_dates, integration=None, intervals
             "SELECT data_date,payload_json FROM cash_receipts_daily ORDER BY data_date"
         ).fetchall()
     except sqlite3.OperationalError:
-        return {}
+        rows=[]
 
     def cents(value):
         if value is None or isinstance(value, bool) or value == "":
@@ -825,6 +825,23 @@ def _historical_paid_cash_by_date(conn, payer_dates, integration=None, intervals
             target = calendar_date.fromisoformat(day)
         except (ValueError, TypeError):
             continue
+        # Complete automatic cash directions are independent of any XLSX
+        # and take precedence over archive money for this exact endpoint.
+        auto=automatic.get(day,{})
+        if isinstance(auto.get("cash_report"),dict):
+            try:
+                payload=auto["cash_report"]
+                med=cents(payload["factMedicine"])
+                dent=direction(payload,"dentists")
+                structure=direction(payload,"clinicDocs")
+                total=cents(auto["cashTotal"])
+                if med!=dent+structure or med>total:
+                    raise ValueError("Invalid automatic cash direction")
+                result[day]={"from":month+"-01","to":day,"asOf":day,
+                             "medicine":med/100,"dent":dent/100,"structure":structure/100}
+                continue
+            except (ValueError,TypeError,KeyError,InvalidOperation,OverflowError):
+                continue
         selected = [(observed, entry) for observed, entry in by_month.get(month, []) if observed <= day]
         entries = [entry for _, entry in selected]
         if not entries or any(entry is None for entry in entries):
