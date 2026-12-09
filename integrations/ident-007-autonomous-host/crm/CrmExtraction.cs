@@ -14,6 +14,7 @@ internal interface ICrmReadSession:IDisposable
     DateTimeOffset AsOf{get;}
     DateTime AsOfLocal{get;}
     DateOnly Day{get;}
+    string? QueryRevision(string entity)=>null;
     IReadOnlyList<CrmRaw> Read(CrmQuery query,CancellationToken ct);
     DateTimeOffset Complete();
 }
@@ -27,6 +28,7 @@ internal sealed class CrmSqlSession:ICrmReadSession
     public DateTimeOffset AsOf{get;}
     public DateTime AsOfLocal{get;}
     public DateOnly Day=>DateOnly.FromDateTime(AsOfLocal);
+    public string? QueryRevision(string entity)=>entity=="appointment"?CrmProfiles.VisitEvidenceR2Hash:null;
     internal CrmSqlSession(Settings finance,CrmRegistration reg,CancellationToken ct)
     {
         PrivateStore.AssertService();registration=reg;Started=DateTimeOffset.UtcNow;
@@ -82,7 +84,7 @@ internal sealed class CrmSqlSession:ICrmReadSession
             Guard.Require(ids is null||ids.Length<=500,"CRM_SQL_GROUP");
         Guard.Require(query.Mode==0||query.Mode==1&&query.Profile==5||query.Mode==2&&query.Profile is 4 or 5,"CRM_SQL_MODE");
         if(query.Mode==2)Guard.Require(query.Known is {Length:>0},"CRM_KNOWN_GROUP");
-        using var cmd=conn.CreateCommand();cmd.Transaction=tx;cmd.CommandTimeout=60;cmd.CommandText=CrmProfiles.Read(Crm.Entities[query.Profile]);
+        using var cmd=conn.CreateCommand();cmd.Transaction=tx;cmd.CommandTimeout=60;cmd.CommandText=CrmProfiles.ReadExtraction(Crm.Entities[query.Profile]);
         void Xml(string n,string[]? v)=>cmd.Parameters.Add(n,SqlDbType.Xml).Value=XmlIds(v);
         void Date(string n,DateOnly d)=>cmd.Parameters.Add(n,SqlDbType.Date).Value=d.ToDateTime(TimeOnly.MinValue);
         void Local(string n,DateTime t)=>cmd.Parameters.Add(n,SqlDbType.DateTime).Value=t;
@@ -103,7 +105,7 @@ internal sealed class CrmSqlSession:ICrmReadSession
             cmd.Parameters.Add("@mode",SqlDbType.TinyInt).Value=(byte)query.Mode;
             Local("@from",Day.AddDays(query.Profile==4?-7:-30).ToDateTime(TimeOnly.MinValue));
             Local("@to",Day.AddDays(181).ToDateTime(TimeOnly.MinValue));
-            if(query.Profile==5){Xml("@patient_ids",query.Patients);Local("@history_from",Day.AddDays(-365).ToDateTime(TimeOnly.MinValue));}
+            if(query.Profile==5){Xml("@patient_ids",query.Patients);Local("@history_from",Day.AddDays(-365).ToDateTime(TimeOnly.MinValue));Local("@as_of_local",AsOfLocal);}
         }
         ct.ThrowIfCancellationRequested();using var cancellation=ct.Register(()=>{try{cmd.Cancel();}catch{}});
         try
@@ -206,7 +208,7 @@ internal static class CrmExtract
         var observed=session.Complete();var start=Crm.Utc(session.Started);var asOf=Crm.Utc(session.AsOf);var end=Crm.Utc(observed);
         var data=new Dictionary<string,IReadOnlyList<CrmSnapshot>>(StringComparer.Ordinal);
         foreach(var group in drafts.OfType<CrmDraft>().GroupBy(x=>x.Profile))
-            data.Add(Crm.Entities[group.Key],group.Select(x=>new CrmSnapshot(Crm.Entities[x.Profile],x.Selection,start,asOf,end,x.Complete,x.Rows)).ToArray());
+            data.Add(Crm.Entities[group.Key],group.Select(x=>new CrmSnapshot(Crm.Entities[x.Profile],x.Selection,start,asOf,end,x.Complete,x.Rows,session.QueryRevision(Crm.Entities[x.Profile]))).ToArray());
         return new(observed,data);
     }
     internal static CrmRound Index(ICrmReadSession s,CrmBinding b,CancellationToken ct)
