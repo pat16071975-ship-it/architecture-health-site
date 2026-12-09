@@ -188,7 +188,7 @@ internal sealed record CrmSelection(JsonElement Value)
 }
 
 internal sealed record CrmSnapshot(string Entity,CrmSelection Selection,string Started,string AsOf,string Observed,
-    bool Complete,IReadOnlyList<Dictionary<string,object?>> Records);
+    bool Complete,IReadOnlyList<Dictionary<string,object?>> Records,string? QueryRevision=null);
 internal sealed record CrmKnown(string Id,string Branch,string? Patient,DateTimeOffset Start,DateTimeOffset End);
 internal sealed record CrmPage(string Batch,long Sequence,string Snapshot,int Index,bool Last,long? Total,
     string Shared,DateTimeOffset Observed,string Digest,string[] Ids,CrmKnown[] Known)
@@ -199,7 +199,7 @@ internal sealed record CrmPage(string Batch,long Sequence,string Snapshot,int In
         var d=Crm.Fields(doc.RootElement,"contract_version dataset entity_type source_id stream_id batch_id sequence source_timezone query_started_at as_of_at observed_at query_sha256 scope extraction snapshot records");
         string T(string k)=>Crm.T(d[k]);
         Guard.Require(Guard.Int(d,"contract_version",1,1)==1&&T("dataset")==Crm.Dataset&&T("entity_type")==b.Entity&&
-            T("source_id")==b.Source&&T("stream_id")==b.Stream&&T("source_timezone")==b.Zone&&T("query_sha256")==b.QueryHash,"CRM_PACKET_BINDING");
+            T("source_id")==b.Source&&T("stream_id")==b.Stream&&T("source_timezone")==b.Zone&&CrmProfiles.Accepts(b,T("query_sha256")),"CRM_PACKET_BINDING");
         var start=Crm.Time(d["query_started_at"]);var asOf=Crm.Time(d["as_of_at"]);var observed=Crm.Time(d["observed_at"]);
         Guard.Require(start<=asOf&&asOf<=observed&&observed<=now.AddMinutes(5),"CRM_OBSERVATION");
         var scope=Crm.Fields(d["scope"],"source_unit_id branch_external_ids selection");
@@ -221,6 +221,7 @@ internal sealed record CrmPage(string Batch,long Sequence,string Snapshot,int In
         foreach(var row in records.EnumerateArray())
         {
             string id=CrmRows.Validate(b,row,selection,asOf);
+            if(b.Entity=="appointment")CrmRows.ValidateVisitEvidence(row,id,asOf,T("query_sha256")==CrmProfiles.VisitEvidenceR2Hash);
             Guard.Require(ids.Add(id),"CRM_DUPLICATE_RECORD");
             if(b.Entity is "schedule_block" or "appointment")
             {
@@ -317,7 +318,7 @@ internal static class CrmPacketizer
                         var packet=Crm.Obj(("contract_version",1),("dataset",Crm.Dataset),("entity_type",b.Entity),
                             ("source_id",b.Source),("stream_id",b.Stream),("batch_id",batch),("sequence",sequence),
                             ("source_timezone",b.Zone),("query_started_at",s.Started),("as_of_at",s.AsOf),("observed_at",s.Observed),
-                            ("query_sha256",b.QueryHash),("scope",Crm.Obj(("source_unit_id",b.Registration.Unit),
+                            ("query_sha256",s.QueryRevision??b.QueryHash),("scope",Crm.Obj(("source_unit_id",b.Registration.Unit),
                                 ("branch_external_ids",b.Registration.Branches),("selection",s.Selection.Value))),
                             ("extraction",Crm.Obj(("mode","snapshot"),("cursor_from",null),("cursor_to",null))),
                             ("snapshot",Crm.Obj(("id",id),("page_index",page),("is_last",last),
