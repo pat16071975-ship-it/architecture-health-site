@@ -32,14 +32,42 @@ DATASET_HASHES = {
     "departments_v1": "94d0eb069dec99bdb41016bc7ba20c73c7f377184ef273b90a3a0f3a9b4b1d14",
     "cash_registers_v1": "5add9dd8935e59f300b476c47d9476e16e580903e2385fff5c6aa88ea2b53ade",
 }
-# The registration anchor is immutable. Only this explicitly approved query
-# revision is additional; do not change DATASET_HASHES or the store binding.
+# Existing registration anchors stay immutable. This exact Q08 candidate
+# comes from the source-only IDENT007 PR330 SQL resource. Its historical
+# rules are not yet proven complete: accept partial evidence only.
+PAID_PERIOD_DATASET = "paid_services_period_v1"
+PAID_PERIOD_CANDIDATE_QUERY = "eef360287aec3ff3d25a63cfe8e1197a83f18f9f36a521a871e225d3c890b1f9"
+PAID_PERIOD_DIRECTION_QUERY = "312fe50533607bd10bfcfae5ce4fa5a3cff652c7da647233f9ee0efd293d977c"
+PAID_PERIOD_ADVANCE_TRANSFER_QUERY = "14599d4da9592ca5af073e2515e94ffb92b54efce7e04eef914d6a8290a02345"
+PAID_PERIOD_CORRECTIONS_QUERY = "e15a82e7357494e3968bc9513a675ffe153c0d014f5faa48cd15fe6737e0907a"
+PAID_PERIOD_CANDIDATE_QUERIES = frozenset({PAID_PERIOD_CANDIDATE_QUERY, PAID_PERIOD_DIRECTION_QUERY, PAID_PERIOD_ADVANCE_TRANSFER_QUERY, PAID_PERIOD_CORRECTIONS_QUERY})
+PAID_PERIOD_QUERY_HASHES = PAID_PERIOD_CANDIDATE_QUERIES
+Q08_LEGACY_MEMBERSHIP_MARKER = "q08:zz-membership:v2"
+Q08_LEGACY_MEMBERSHIP_STATUS = "Q08_MEMBERSHIP_V2"
+Q08_V3_MEMBERSHIP_MARKER = "q08:zz-membership:v3"
+Q08_V3_MEMBERSHIP_STATUS = "Q08_MEMBERSHIP_V3"
+Q08_MEMBERSHIP_MARKER = "q08:zz-membership:v4"
+Q08_MEMBERSHIP_STATUS = "Q08_MEMBERSHIP_V4"
+Q08_INVENTORY_MARKERS = {Q08_MEMBERSHIP_STATUS: Q08_MEMBERSHIP_MARKER,
+                         Q08_V3_MEMBERSHIP_STATUS: Q08_V3_MEMBERSHIP_MARKER,
+                         Q08_LEGACY_MEMBERSHIP_STATUS: Q08_LEGACY_MEMBERSHIP_MARKER}
+Q08_POSITIVE_INVENTORIES = (Q08_V3_MEMBERSHIP_STATUS,Q08_MEMBERSHIP_STATUS)
+Q08_POSITIVE_MEMBERSHIP = "Q08_POSITIVE_MEMBERSHIP"
+Q08_KNOWN_STATUS = "Q08_KNOWN"
+Q08_UNKNOWN_STATUS = "Q08_UNKNOWN"
+Q08_MONEY_FIELDS = ("opening","billed","paid","closing")
+Q08_UNKNOWN_FIELDS = set(Q08_MONEY_FIELDS) | {"evidence_complete"}
+# Only the explicitly approved query revisions below are additional;
+# do not change the existing DATASET_HASHES or store binding.
 SERVICE_QUERY_R2 = "320a56f29b917ab60b491a4c1cead6e0c77ff245c128157f7b24fce00d228ef0"
 VISIT_QUERY_R2 = "f550c26bb269d12e91701d234134c2efcffb8388c3ef5c036f2eb8ce3028182a"
 VISIT_QUERY_R3 = "f4761a94f515571b294c8ef5e8e570332186e78955769e4995ab79610d0352e2"
 CASH_QUERY_R2 = "f4dadb3bcf57e2a6f99906767373c67bff6a40b1ee7852d39ad6b33cc08f38e4"
+CASH_QUERY_R3 = "a93a3a7a5a35eae7f022585e8ce00ad74513c72e4b7df624e21e01fff311ecb9"
+CASH_CORE_QUERIES = (CASH_QUERY_R2,CASH_QUERY_R3)
+CASH_REPORT_LINK_FIELDS = {"cash_bill_match_count","cash_bill_id","cash_bill_provider_id"}
 QUERY_REVISIONS = {"service_lines_v1": SERVICE_QUERY_R2, "completed_visits_v1": VISIT_QUERY_R3,
-                   "cash_operations_v1": CASH_QUERY_R2}
+                   "cash_operations_v1": CASH_QUERY_R3}
 DATA = {
     "providers_v1": "display_name active specialty department_ids source_role",
     "departments_v1": "name parent_id branch_id active",
@@ -48,10 +76,11 @@ DATA = {
     "service_lines_v1": "invoice_id report_date service_date patient_key visit_id provider_id department_id service_id service_name group_path quantity unit gross_amount discount_amount billed_amount line_kind status service_item_id group_id group_placement_id",
     "service_payment_allocations_v1": "payment_id invoice_id service_line_id patient_key provider_id group_id group_path payment_date recognition_date service_date allocation_kind amount source_kind status",
     "completed_visits_v1": "visit_date patient_key provider_id department_id visit_kind source_kind status starts_at ends_at actual_seconds appointment_id plan_starts_at plan_ends_at",
+    PAID_PERIOD_DATASET: "period_from period_to_exclusive level provider_id patient_key group_id opening billed paid closing evidence_complete",
 }
 DICTIONARIES = frozenset(("providers_v1", "departments_v1", "cash_registers_v1"))
 PARTIAL_ONLY = frozenset(("cash_operations_v1", "service_payment_allocations_v1", "completed_visits_v1"))
-MONEY = frozenset(("service_lines_v1", "cash_operations_v1", "service_payment_allocations_v1"))
+MONEY = frozenset(("service_lines_v1", "cash_operations_v1", "service_payment_allocations_v1", PAID_PERIOD_DATASET))
 DATE_FIELDS = {"service_lines_v1": "report_date", "cash_operations_v1": "operation_date",
                "service_payment_allocations_v1": "recognition_date", "completed_visits_v1": "visit_date"}
 PREFIX = {"providers_v1": "", "departments_v1": "branch:", "cash_registers_v1": "kkm:",
@@ -78,6 +107,8 @@ ROUTE = "/api/ident-bridge/v2"
 DEFAULT_CONFIG = Path("/etc/az-ident007-az-v2/config.json")
 DEFAULT_STORE = Path("/var/lib/az-ident007-az-v2/state/az-v2.sqlite3")
 DEFAULT_POLICY = Path("/etc/az-ident007-az-v2/service-policy.json")
+DEFAULT_Q08_CONFIG = Path("/etc/az-ident007-az-v2/q08-config.json")
+DEFAULT_Q08_STORE = Path("/var/lib/az-ident007-az-v2/state/q08-v2.sqlite3")
 FULL = "full_window"
 
 
@@ -233,9 +264,9 @@ def missing(value, allowed=None):
     return result
 
 
-def validate_row(r, ds, start, end, observed, zone, visit_kinds_r2=False, full=False):
+def validate_row(r, ds, start, end, observed, zone, visit_kinds_r2=False, full=False, cash_links_r3=False):
     fields(r, ROW_KEYS)
-    key = pk(r["external_id"], PREFIX[ds])
+    key = text(r["external_id"]) if ds == PAID_PERIOD_DATASET else pk(r["external_id"], PREFIX[ds])
     need(r["operation"] == "upsert" and r["tombstone"] is None, "SNAPSHOT_OPERATION")
     if r["source_updated_at"] is not None:
         ticks(r["source_updated_at"])
@@ -244,6 +275,8 @@ def validate_row(r, ds, start, end, observed, zone, visit_kinds_r2=False, full=F
     optional_keys = {"source_status"}
     if ds == "service_payment_allocations_v1":
         optional_keys.add("company_id")
+    if ds=="cash_operations_v1" and cash_links_r3:
+        optional_keys.update(CASH_REPORT_LINK_FIELDS)
     allowed = set(DATA[ds].split()) | optional_keys | {"source_updated_at", "source_version"}
     unknown = missing(r["unavailable_fields"], allowed)
     d = fields(r["data"], DATA[ds].split(), optional_keys)
@@ -258,6 +291,58 @@ def validate_row(r, ds, start, end, observed, zone, visit_kinds_r2=False, full=F
         x = day(d[k])
         need(start <= x < end, "ROW_WINDOW")
         return x
+    if ds == PAID_PERIOD_DATASET:
+        # Q08 is a period summary, not an individual cash event or invoice
+        # allocation. Never spread its values over dates within the window.
+        need(day(d["period_from"]) == start and day(d["period_to_exclusive"]) == end,
+             "PAID_PERIOD_WINDOW")
+        level = d["level"]
+        code(level,"total","provider","patient_provider","group_provider","residual")
+        boolean(d["evidence_complete"])
+        if full:
+            need(d["evidence_complete"] and not (unknown & set(DATA[ds].split())),
+                 "PAID_PERIOD_EVIDENCE")
+        ref("provider_id")
+        ref("group_id","sf:")
+        token = d["patient_key"]
+        if token is not None:
+            need(type(token) is str and re.fullmatch(r"p-[0-9a-f]{64}",token),"PATIENT_KEY")
+        if level == "total":
+            need(all(d[k] is None for k in ("provider_id","patient_key","group_id")),"PAID_PERIOD_TOTAL")
+        if level == "provider":
+            need(d["provider_id"] is not None and token is None and d["group_id"] is None,
+                 "PAID_PERIOD_PROVIDER")
+        if level == "patient_provider":
+            need(d["provider_id"] is not None and token is not None and d["group_id"] is None,
+                 "PAID_PERIOD_IDENTITY")
+        if level == "group_provider":
+            need(d["provider_id"] is not None and token is None and d["group_id"] is not None,
+                 "PAID_PERIOD_GROUP")
+        status=d.get("source_status")
+        if status in (*Q08_INVENTORY_MARKERS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS,Q08_POSITIVE_MEMBERSHIP):
+            need(not full and d["group_id"] is None,"Q08_SCOPE_EVIDENCE")
+            if status==Q08_KNOWN_STATUS:
+                need(level=="patient_provider" and d["evidence_complete"] is True
+                     and unknown <= {"source_updated_at","source_version"}
+                     and key=="q08:"+d["provider_id"]+":"+token,"Q08_KNOWN_EVIDENCE")
+            else:
+                need(d["evidence_complete"] is False and Q08_UNKNOWN_FIELDS<=unknown
+                     and all(d[k] is None for k in Q08_MONEY_FIELDS),"Q08_UNKNOWN_MONEY")
+                if status in Q08_INVENTORY_MARKERS:
+                    need(key==Q08_INVENTORY_MARKERS[status] and level=="residual"
+                         and d["provider_id"] is None and token is None,"Q08_MEMBERSHIP_MARKER")
+                elif status==Q08_POSITIVE_MEMBERSHIP:
+                    need(level=="patient_provider" and token is not None
+                         and key=="q08:member:"+d["provider_id"]+":"+token,"Q08_MEMBER_ID")
+                else:
+                    need(token is not None and
+                         ((level=="patient_provider" and key=="q08:unknown:"+d["provider_id"]+":"+token)
+                          or (level=="residual" and d["provider_id"] is None
+                              and key=="q08:unknown:all:"+token)),"Q08_UNKNOWN_IDENTITY")
+                return key,start.isoformat(),unknown
+        opening,billed,paid,closing = (money(d[k],10) for k in Q08_MONEY_FIELDS)
+        need(opening+billed-paid==closing,"PAID_PERIOD_BALANCE")
+        return key,start.isoformat(),unknown
     if ds == "providers_v1":
         text(d["display_name"], 32768)
         optional("active",boolean)
@@ -318,6 +403,16 @@ def validate_row(r, ds, start, end, observed, zone, visit_kinds_r2=False, full=F
         need((d["kkm_id"] is None)==(d["kkm_number"] is None),"REGISTER_LINK")
         if d["kkm_number"] is not None:
             need(d["operation_kind"]=="receipt" and d["status"]=="posted" and amount>0,"FISCAL_RECEIPT")
+        if cash_links_r3:
+            need(CASH_REPORT_LINK_FIELDS<=set(d),"CASH_LINK_REVISION")
+            count=d["cash_bill_match_count"]
+            uint(count)
+            ref("cash_bill_id","ord:")
+            ref("cash_bill_provider_id")
+            need((count==1 and d["cash_bill_id"] is not None) or
+                 (count!=1 and d["cash_bill_id"] is None and d["cash_bill_provider_id"] is None),
+                 "CASH_BILL_MATCH")
+            need(d["invoice_id"] is None,"CASH_NOT_ALLOCATION")
     elif ds == "service_payment_allocations_v1":
         optional("payment_id",text)
         ref("invoice_id","ord:")
@@ -360,6 +455,17 @@ def totals(ds, coverage, rows):
     """Scaled integer control totals; never use SQLite REAL or binary floats."""
     if coverage=="unavailable":
         return {}
+    if ds == PAID_PERIOD_DATASET:
+        # A part can contain no total row. Sum neither patients nor groups
+        # into the authoritative total; that would count the same money twice.
+        keys=("opening","billed","paid","closing")
+        total=None
+        for row in rows:
+            d=row["data"]
+            if d["level"]=="total":
+                need(total is None,"PAID_PERIOD_TOTAL")
+                total={key:fmt(money(d[key],10),10) for key in keys}
+        return dict.fromkeys(keys) if total is None else total
     specs=TOTAL_SPECS.get(ds,{})
     sums={k:0 for k in specs}
     for r in rows:
@@ -402,7 +508,7 @@ def finished_fact_days(c, sid, start):
 
 
 class Registration:
-    """One already registered organization/source; seven independent streams."""
+    """One already registered organization/source; independent streams."""
     def __init__(self, obj):
         fields(obj, ("organization_id","source_id","source_timezone","scope","streams",
                      "max_store_bytes","min_free_bytes"))
@@ -423,7 +529,9 @@ class Registration:
             verifier=s["token_sha256"]
             need(ds in DATA and ds not in datasets and sid not in self.streams
                  and type(verifier) is str and HEX.fullmatch(verifier) and verifier not in verifiers
-                 and s["query_sha256"]==DATASET_HASHES[ds],"STREAM_BINDING")
+                 and (s["query_sha256"] in PAID_PERIOD_QUERY_HASHES
+                      if ds == PAID_PERIOD_DATASET else s["query_sha256"]==DATASET_HASHES[ds]),
+                 "STREAM_BINDING")
             self.streams[sid]=dict(s)
             datasets.add(ds)
             verifiers.add(verifier)
@@ -445,7 +553,8 @@ def query_allowed(dataset, registered, supplied):
         dataset in QUERY_REVISIONS
         and registered == DATASET_HASHES[dataset]
         and (supplied == QUERY_REVISIONS[dataset] or
-             (dataset == "completed_visits_v1" and supplied == VISIT_QUERY_R2))
+             (dataset == "completed_visits_v1" and supplied == VISIT_QUERY_R2) or
+             (dataset == "cash_operations_v1" and supplied == CASH_QUERY_R2))
     )
 
 
@@ -464,7 +573,8 @@ def validate(raw, reg, sid, now):
     code(p["coverage"],FULL,"partial_window","unavailable")
     coverage=p["coverage"]
     visit_kinds_r2 = ds=="completed_visits_v1" and p["query_sha256"] in (VISIT_QUERY_R2,VISIT_QUERY_R3)
-    cash_core_r2 = ds=="cash_operations_v1" and p["query_sha256"]==CASH_QUERY_R2
+    cash_core_r2 = ds=="cash_operations_v1" and p["query_sha256"] in CASH_CORE_QUERIES
+    cash_links_r3 = ds=="cash_operations_v1" and p["query_sha256"]==CASH_QUERY_R3
     need(ds not in PARTIAL_ONLY or coverage!=FULL or visit_kinds_r2 or cash_core_r2,"UNPROVEN_FULL_REPORT")
     need(p["currency"]==("RUB" if ds in MONEY else None),"CURRENCY")
     schema=fields(p["schema"],("version","money_scale","qty_scale"))
@@ -481,8 +591,23 @@ def validate(raw, reg, sid, now):
             need(end<=local,"VISIT_CLOSED_WINDOW")
         if cash_core_r2 and coverage==FULL:
             need(end<=local,"CASH_CLOSED_WINDOW")
+        if ds==PAID_PERIOD_DATASET:
+            need(start.day==1 and (end-timedelta(days=1)).replace(day=1)==start,
+                 "PAID_PERIOD_MONTH_WINDOW")
+            if p["query_sha256"] in PAID_PERIOD_CANDIDATE_QUERIES:
+                need(coverage!=FULL,"PAID_PERIOD_CANDIDATE_PARTIAL_ONLY")
+            if coverage==FULL:
+                need(end<=local,"PAID_PERIOD_CLOSED_WINDOW")
     count=uint(p["part_count"],1,2**31-1);idx=uint(p["part_index"],1,count)
-    c=fields(p["control"],CONTROL)
+    c=fields(p["control"],CONTROL,("cash_observed_complete",))
+    cash_evidence=False
+    if "cash_observed_complete" in c:
+        cash_evidence=c["cash_observed_complete"]
+        boolean(cash_evidence)
+        need(cash_core_r2 and coverage!="unavailable" and (coverage!=FULL or cash_evidence),
+             "CASH_OBSERVATION")
+        if cash_evidence and coverage!=FULL:
+            need(start==local and end==local+timedelta(days=1),"CASH_OBSERVATION_WINDOW")
     need(type(p["rows"]) is list and uint(c["row_count"])==len(p["rows"]),"ROW_COUNT")
     uint(c["snapshot_row_count"],len(p["rows"]))
     unavailable=missing(c["unavailable_fields"])
@@ -492,15 +617,19 @@ def validate(raw, reg, sid, now):
              and c["totals"]==c["snapshot_totals"]=={} and unavailable,"UNAVAILABLE_SHAPE")
     seen=set(); parsed=[]
     for r in p["rows"]:
-        key, d, unknown=validate_row(r,ds,start,end,observed,reg.zone,visit_kinds_r2,coverage==FULL)
+        key, d, unknown=validate_row(r,ds,start,end,observed,reg.zone,visit_kinds_r2,coverage==FULL,cash_links_r3)
         need(key not in seen and unknown<=unavailable,"ROW_CONTROL")
         seen.add(key)
         parsed.append((key,d,canonical(r)))
-        if cash_core_r2 and coverage==FULL:
+        if cash_core_r2 and (coverage==FULL or cash_evidence):
             data=r["data"]
+            excluded=(cash_evidence and data.get("source_status")=="no_fiscal_check"
+                      and data["operation_kind"]=="unknown" and data["status"]=="unknown"
+                      and data["kkm_id"] is None and data["kkm_number"] is None)
             if money(data["amount"],10)>0:
-                need(data["operation_kind"]=="receipt" and data["status"]=="posted"
-                     and all(data[k] is not None for k in ("kkm_id","kkm_number","occurred_at")),
+                need(data["occurred_at"] is not None and (excluded or
+                     (data["operation_kind"]=="receipt" and data["status"]=="posted"
+                      and all(data[k] is not None for k in ("kkm_id","kkm_number")))),
                      "FULL_CASH_CORE")
                 happened=datetime.fromisoformat(data["occurred_at"][:19]).replace(tzinfo=timezone.utc)
                 need(happened.astimezone(reg.zone).date().isoformat()==d,"CASH_LOCAL_DATE")
@@ -518,7 +647,8 @@ def validate(raw, reg, sid, now):
     same_totals(c["totals"],totals(ds,coverage,p["rows"]))
     shared=canonical({**{k:p[k] for k in ENVELOPE-{"batch_id","sequence","part_index","rows","control"}},
         "snapshot_row_count":c["snapshot_row_count"],"snapshot_totals":c["snapshot_totals"],
-        "unavailable_fields":c["unavailable_fields"]})
+        "unavailable_fields":c["unavailable_fields"],
+        **({"cash_observed_complete":cash_evidence} if "cash_observed_complete" in c else {})})
     return p,parsed,shared,observed
 
 
@@ -664,6 +794,8 @@ class Store:
                         if p["dataset"] == "completed_visits_v1" and previous_query == VISIT_QUERY_R2:
                             need(p["query_sha256"] in (VISIT_QUERY_R2,VISIT_QUERY_R3),
                                  "QUERY_REVISION_DOWNGRADE",409)
+                        if p["dataset"]=="cash_operations_v1" and previous_query==CASH_QUERY_R2:
+                            need(p["query_sha256"] in CASH_CORE_QUERIES,"QUERY_REVISION_DOWNGRADE",409)
                     need(c.execute("SELECT 1 FROM batches WHERE stream_id=? AND snapshot_id=?",(sid,snap)).fetchone() is None,
                          "SNAPSHOT_REUSE",409)
                 else:
@@ -697,6 +829,29 @@ class Store:
         need(total_rows==p["control"]["snapshot_row_count"],"SNAPSHOT_ROW_COUNT")
         it=(json.loads(r[0]) for r in c.execute("SELECT row_json FROM snapshot_rows WHERE stream_id=? AND snapshot_id=?",(sid,snap)))
         same_totals(p["control"]["snapshot_totals"],totals(ds,coverage,it))
+        if ds==PAID_PERIOD_DATASET and coverage!= "unavailable":
+            identities=set()
+            has_total=False
+            has_membership=False
+            scoped_statuses=[]
+            for raw, in c.execute(
+                    "SELECT row_json FROM snapshot_rows WHERE stream_id=? AND snapshot_id=?",(sid,snap)):
+                d=json.loads(raw)["data"]
+                identity=(d["level"],d["provider_id"],d["patient_key"],d["group_id"])
+                need(identity not in identities,"PAID_PERIOD_DUPLICATE")
+                identities.add(identity)
+                has_total=has_total or d["level"]=="total"
+                has_membership=has_membership or d["level"]=="patient_provider"
+                scoped_statuses.append(d.get("source_status"))
+            scoped_kinds=(*Q08_INVENTORY_MARKERS,Q08_KNOWN_STATUS,Q08_UNKNOWN_STATUS,Q08_POSITIVE_MEMBERSHIP)
+            if any(s in scoped_kinds for s in scoped_statuses):
+                need(coverage=="partial_window" and p["query_sha256"]==PAID_PERIOD_CORRECTIONS_QUERY
+                     and sum(s in Q08_INVENTORY_MARKERS for s in scoped_statuses)==1
+                     and all(s in scoped_kinds for s in scoped_statuses)
+                     and (Q08_POSITIVE_MEMBERSHIP not in scoped_statuses
+                          or any(s in Q08_POSITIVE_INVENTORIES for s in scoped_statuses)),"Q08_MEMBERSHIP_INVENTORY")
+            if coverage==FULL:
+                need(has_total and has_membership,"PAID_PERIOD_MEMBERSHIP_UNAVAILABLE")
         seq=p["sequence"]
         c.execute("INSERT INTO snapshots VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                   (sid,snap,ds,seq-p["part_count"]+1,seq,p["date_from"],p["date_to_exclusive"],
@@ -705,6 +860,11 @@ class Store:
         if ds in DICTIONARIES:
             if coverage==FULL:
                 c.execute("INSERT INTO dictionary_heads VALUES(?,?) ON CONFLICT(stream_id) DO UPDATE SET snapshot_id=excluded.snapshot_id",(sid,snap))
+            return
+        if ds==PAID_PERIOD_DATASET:
+            # Period aggregates use exact snapshot bounds; overlapping MTD
+            # periods are independent, not day-head replacements. The existing
+            # Q08 report adapter selects the latest exact period.
             return
         a,b=day(p["date_from"]),day(p["date_to_exclusive"])
         if coverage==FULL:
@@ -754,7 +914,44 @@ def configured_store():
     return Store(DEFAULT_STORE,Registration(private_config(DEFAULT_CONFIG)))
 
 
-def register(app, receiver=None, clock=None):
+def validate_paid_period_registration(base, q08):
+    """Only add a single independently bound Q08 stream for the same source.
+
+    Separate protected storage preserves the seven existing immutable query
+    anchors, registration digest, sequences, ACKs and all accepted history.
+    """
+    need(base is not None and q08 is not None, "Q08_NOT_CONFIGURED", 503)
+    old, new = base.reg, q08.reg
+    need((old.org, old.source, old.zone_name) == (new.org, new.source, new.zone_name)
+         and len(new.streams) == 1
+         and all(s["dataset"] == PAID_PERIOD_DATASET for s in new.streams.values())
+         and all(s["dataset"] != PAID_PERIOD_DATASET for s in old.streams.values())
+         and not (set(old.streams) & set(new.streams))
+         and not ({s["token_sha256"] for s in old.streams.values()}
+                  & {s["token_sha256"] for s in new.streams.values()})
+         and base.path.resolve() != q08.path.resolve(),
+         "Q08_REGISTRATION_BINDING", 503)
+    return q08
+
+
+def configured_paid_period_store(base):
+    config = os.environ.get("AZ_IDENT_Q08_CONFIG")
+    path = os.environ.get("AZ_IDENT_Q08_STORE")
+    if config or path:
+        need(bool(config and path), "Q08_NOT_CONFIGURED", 503)
+    else:
+        # A non-default receiver configuration never implicitly inherits a
+        # default production sidecar. Both explicit paths must be supplied.
+        if os.environ.get("AZ_IDENT_V2_CONFIG") or os.environ.get("AZ_IDENT_V2_STORE"):
+            return None
+        if not os.path.lexists(DEFAULT_Q08_CONFIG):
+            return None
+        config, path = DEFAULT_Q08_CONFIG, DEFAULT_Q08_STORE
+    return validate_paid_period_registration(
+        base, Store(Path(path), Registration(private_config(config))))
+
+
+def register(app, receiver=None, clock=None, paid_receiver=None):
     """Machine-only endpoints. The existing v1 routes are not registered here."""
     def respond(value,status=200):
         return Response(canonical(value),status=status,mimetype="application/json",
@@ -769,7 +966,19 @@ def register(app, receiver=None, clock=None):
             need(TOKEN.fullmatch(header or ""),"UNAUTHORIZED",401)
             store=receiver or configured_store()
             need(store is not None,"V2_NOT_CONFIGURED",503)
-            sid=store.reg.authenticate(header)
+            try:
+                sid=store.reg.authenticate(header)
+            except Rejected as exc:
+                if exc.status != 401:
+                    raise
+                # Legacy callers never depend on the optional Q08 sidecar.
+                # Only a bearer not belonging to the existing streams can
+                # select it; source/stream/token collision is rejected.
+                q08=(paid_receiver if receiver is not None
+                     else configured_paid_period_store(store))
+                need(q08 is not None,"UNAUTHORIZED",401)
+                store=validate_paid_period_registration(store,q08)
+                sid=store.reg.authenticate(header)
             need(not request.headers.get("Content-Encoding") and not request.headers.get("Transfer-Encoding"),"TRANSPORT",400)
             if is_status:
                 need(set(request.args)=={"stream_id"} and request.args.getlist("stream_id")==[sid],
@@ -799,12 +1008,24 @@ def register(app, receiver=None, clock=None):
 def main():
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--init",action="store_true",required=True)
-    parser.parse_args()
-    store=configured_store()
-    need(store is not None,"V2_NOT_CONFIGURED",503)
-    store.initialize()
-    print("AZ_IDENT_V2_STORE=READY; FINANCE_V1=UNCHANGED")
+    mode=parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--init",action="store_true")
+    mode.add_argument("--init-q08",action="store_true")
+    args=parser.parse_args()
+    base=configured_store()
+    need(base is not None,"V2_NOT_CONFIGURED",503)
+    if args.init_q08:
+        # Explicit operator operation. Check the original binding without
+        # changing the existing database; initialize only the new sidecar.
+        with base.connect():
+            pass
+        store=configured_paid_period_store(base)
+        need(store is not None,"Q08_NOT_CONFIGURED",503)
+        store.initialize()
+        print("AZ_IDENT_Q08_STORE=READY; EXISTING_STREAMS=UNCHANGED")
+    else:
+        base.initialize()
+        print("AZ_IDENT_V2_STORE=READY; FINANCE_V1=UNCHANGED")
 
 
 if __name__=="__main__":

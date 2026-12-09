@@ -6,7 +6,7 @@ gate. Never merge patient HMACs with legacy names, write report_data, or
 promote unsupported source coverage to full coverage.
 """
 from collections import Counter, defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import os
@@ -346,6 +346,12 @@ def _cash_fact_candidate(rows, registers):
         amount = v2.money(d["amount"], 10)
         if amount <= 0:
             continue
+        # The approved rule excludes an explicitly absent linked KKM.
+        # Ambiguous checks/unknown registers are still unresolved.
+        if (d.get("source_status")=="no_fiscal_check" and d["kkm_id"] is None
+                and d["kkm_number"] is None and d["operation_kind"]=="unknown"
+                and d["status"]=="unknown"):
+            continue
         legal = cash_payments.LEGAL_BY_KKM.get(d["kkm_number"])
         if (d["status"] != "posted" or d["operation_kind"] != "receipt"
                 or d["source_kind"] != "PaymentsIn"
@@ -388,12 +394,378 @@ def _cash_register_ids(c,store):
         "SELECT external_id FROM snapshot_rows WHERE stream_id=? AND snapshot_id=?",(sid,head[0]))}
 
 
-def merge_cash_core(conn,c,store,policy,records):
-    """Authoritative positive receipt totals ONLY, not all 'Счета и оплаты'.
+def paid_patient_day(token, direction, cash_dates, visit_dates):
+    """The existing payer placement rule; membership must be proven separately."""
+    def first(values):
+        return min(values) if values else None
+    direction_cash = first((cash_dates.get(direction) or {}).get(token))
+    unallocated_cash = first((cash_dates.get("unallocated") or {}).get(token))
+    any_cash = first((cash_dates.get("all") or {}).get(token))
+    cash_day = direction_cash or unallocated_cash or any_cash
+    visit_day = first((visit_dates.get(direction) or {}).get(token))
+    if cash_day and visit_day:
+        return max(cash_day, visit_day)
+    return cash_day or visit_day
 
-    Never infer invoice dues, paid services, payer identity matches or provider
-    allocation from these movements. An independent monthly read view leaves
-    the existing financial snapshot and raw manual data untouched.
+
+def automatic_paid_inputs(cash_rows, service_rows, visit_rows, links, known):
+    """Normalize accepted IDENT facts into the established date input shape.
+
+    This is not a new payer classifier. PaymentsIn.ID_Staffs is not the
+    explicit performing-provider text in the old cash report. Keep positive
+    cash timing in the all/unallocated bucket. A service/visit is a date
+    input, not proof of positive paid membership. Use only a recorded
+    service date or the exact linked visit, never a guessed invoice date.
+    HMAC patient keys stay inside this function's caller; no name crosswalk.
+    """
+    cash_dates={key:defaultdict(set) for key in ("all","dent","structure","unallocated")}
+    visit_dates={key:defaultdict(set) for key in ("dent","structure")}
+    candidates={key:set() for key in ("dent","structure")}
+    visits={}
+    for row in visit_rows:
+        d=row["data"]
+        if d["status"]!="completed":
+            continue
+        key=row["external_id"]
+        value=(d["patient_key"],d["provider_id"],d["visit_date"])
+        v2.need(key not in visits or visits[key]==value,"PAYER_VISIT_CONFLICT")
+        visits[key]=value
+    for row in cash_rows:
+        d=row["data"]
+        if d["source_kind"]!="PaymentsIn" or v2.money(d["amount"],10)<=0:
+            continue
+        token=d.get("patient_key")
+        if token:
+            for key in ("all","unallocated"):
+                cash_dates[key][token].add(d["operation_date"])
+    for row in service_rows:
+        d=row["data"]
+        token=d.get("patient_key")
+        if not token or d["status"]!="posted" or d["line_kind"]=="retail":
+            continue
+        options=known.get(links.get(d["provider_id"]),set())
+        if len(options)!=1:
+            continue
+        direction,_=next(iter(options))
+        if direction not in candidates:
+            continue
+        candidates[direction].add(token)
+        service_day=d.get("service_date")
+        visit=visits.get(d.get("visit_id"))
+        if visit and visit[:2]==(token,d["provider_id"]):
+            if service_day is None:
+                service_day=visit[2]
+            elif service_day!=visit[2]:
+                continue
+        if service_day:
+            visit_dates[direction][token].add(service_day)
+    return cash_dates,visit_dates,candidates
+
+
+def project_automatic_paid_inputs(c,store,policy,mappings,ignored):
+    """Connect automatic date evidence to the old placement function.
+
+    Preserve coverage and return aggregate input availability in the existing
+    owner technical controls. No payer membership is created from attendance,
+    cash receipts or company-only allocations. The current registered
+    profiles lack the old report's positive paid patient/provider summary.
+    Therefore no unsupported paidPatients or average check is emitted.
+    """
+    start=policy.get("comparison_from",policy["activate_from"])
+    windows={}
+    for ds in ("cash_operations_v1","service_lines_v1","completed_visits_v1"):
+        sid=registered_stream(store,ds)
+        windows[ds]={}
+        if sid is None:
+            continue
+        valid={r[0] for r in c.execute(
+            "SELECT day FROM day_heads WHERE stream_id=? AND invalidated=0 "
+            "AND full_snapshot_id=latest_snapshot_id",(sid,))}
+        for day,coverage,_,applied,rows in v2.finished_fact_days(c,sid,start):
+            if day in valid and coverage==v2.FULL and applied is not None:
+                windows[ds][day]=rows
+    known=approved_names(mappings,ignored)
+    by_month=[]
+    months=sorted({day[:7] for days in windows.values() for day in days})
+    for month in months:
+        days={ds:sorted(day for day in value if day.startswith(month+"-"))
+              for ds,value in windows.items()}
+        selected={ds:[row for day in days[ds] for row in value[day]]
+                  for ds,value in windows.items()}
+        cash_dates,visit_dates,candidates=automatic_paid_inputs(
+            selected["cash_operations_v1"],selected["service_lines_v1"],
+            selected["completed_visits_v1"],policy["provider_links"],known)
+        # Month-local service timing only, just as in the original algorithm.
+        for direction in visit_dates:
+            for token,dates in visit_dates[direction].items():
+                visit_dates[direction][token]={d for d in dates if d.startswith(month+"-")}
+        placed={direction:{token for token in candidates[direction]
+                    if token in cash_dates["all"] and
+                    paid_patient_day(token,direction,cash_dates,visit_dates)}
+                for direction in ("dent","structure")}
+        by_month.append({"month":month,
+                         "full_days":{ds:len(value) for ds,value in days.items()},
+                         "positive_cash_patients":len(cash_dates["all"]),
+                         "cash_and_service_candidates":len(placed["dent"]|placed["structure"]),
+                         "both_directions_candidates":len(placed["dent"]&placed["structure"]),
+                         "used_in_report":False})
+    return {"state":"inputs_connected","membership":"unavailable",
+            "reason":"PAID_PATIENT_PROVIDER_SUMMARY_UNAVAILABLE",
+            "months":by_month}
+
+
+def normalize_paid_period_membership(rows, start, end_exclusive, links, mappings, ignored):
+    """Adapt the agreed Q08 patient_provider level, not cash/visit candidates.
+
+    Only an independently confirmed exact MTD window can enter the existing
+    paid-patient interval calculator. The other Q08 levels are controls, not
+    extra patients. No new allocation, date placement or average-check rule.
+    Stable IDENT patient keys never enter the public response.
+    """
+    first, end = v2.day(start), v2.day(end_exclusive)
+    v2.need(first.day == 1 and end > first, "PAYER_PERIOD")
+    last = end - timedelta(days=1)
+    v2.need(first.month == last.month and first.year == last.year, "PAYER_PERIOD")
+    known = approved_names(mappings, ignored)
+    patients = defaultdict(set)
+    pairs = set()
+    totals = 0
+    for row in rows:
+        d = row["data"]
+        v2.need(row["operation"] == "upsert" and d["evidence_complete"] is True
+                and d["period_from"] == start and d["period_to_exclusive"] == end_exclusive,
+                "PAYER_PERIOD_EVIDENCE")
+        level = d["level"]
+        v2.need(level in ("total", "provider", "patient_provider", "group_provider", "residual"),
+                "PAYER_PERIOD_LEVEL")
+        opening, billed, paid, closing = (v2.money(d[key], 10)
+                                          for key in ("opening", "billed", "paid", "closing"))
+        v2.need(opening + billed - paid == closing, "PAYER_PERIOD_BALANCE")
+        if level == "total":
+            v2.need(d["provider_id"] is None and d["patient_key"] is None,
+                    "PAYER_PERIOD_TOTAL")
+            totals += 1
+        if level != "patient_provider":
+            continue
+        token, provider = d["patient_key"], d["provider_id"]
+        v2.need(isinstance(token, str) and re.fullmatch(r"p-[0-9a-f]{64}", token)
+                and isinstance(provider, str) and d["group_id"] is None,
+                "PAYER_PERIOD_IDENTITY")
+        v2.pk(provider)
+        pair = (provider, token)
+        v2.need(pair not in pairs, "PAYER_PERIOD_DUPLICATE")
+        pairs.add(pair)
+        # Exactly the existing positive paid patient-summary membership.
+        if paid <= 0:
+            continue
+        name = provider_name(links, known, provider)
+        direction, display = next(iter(known[name]))
+        if direction == "ignore":
+            continue
+        # The existing interval normalizer expects its approved source alias.
+        # Resolve only the already pinned provider link, never a patient name.
+        alias = next((source for source, target in mappings[direction].items()
+                      if target == display), None)
+        v2.need(alias is not None, "PAYER_PERIOD_PROVIDER")
+        patients[alias].add(token)
+    # A total-only packet does not establish a complete patient-provider
+    # level. A present, fully evidenced level with no positive rows is zero.
+    v2.need(totals == 1 and pairs, "PAYER_PERIOD_MEMBERSHIP_UNAVAILABLE")
+    return {"from": start, "to": last.isoformat(),
+            "payload": {"paid_patient_evidence_complete": True,
+                        "paid_patients": {name: sorted(tokens) for name, tokens in patients.items()}}}
+
+
+def normalize_scoped_paid_membership(rows, start, end_exclusive, links, mappings, ignored):
+    """Enumerated payer membership, independent of global monetary coverage.
+
+    Known positive paid rows use the existing provider mapping. Unknown
+    patient/provider pairs carry only a possibility, never an amount or a
+    zero. An unlinked provider affects all medical scopes conservatively.
+    The private sets are consumed by the existing interval/union calculator.
+    """
+    first,end=v2.day(start),v2.day(end_exclusive)
+    last=end-timedelta(days=1)
+    v2.need(first.day==1 and end>first and (first.year,first.month)==(last.year,last.month),
+            "PAYER_PERIOD")
+    known=approved_names(mappings,ignored)
+    present=defaultdict(set);uncertain=defaultdict(set);unmapped=set()
+    pairs=set();markers=0
+    for row in rows:
+        d=row["data"];status=d.get("source_status")
+        v2.need(row["operation"]=="upsert" and d["period_from"]==start
+                and d["period_to_exclusive"]==end_exclusive,"PAYER_PERIOD_EVIDENCE")
+        if status in v2.Q08_INVENTORY_MARKERS:
+            v2.need(row["external_id"]==v2.Q08_INVENTORY_MARKERS[status],"Q08_MEMBERSHIP_MARKER")
+            markers+=1;continue
+        v2.need(status in (v2.Q08_KNOWN_STATUS,v2.Q08_UNKNOWN_STATUS,v2.Q08_POSITIVE_MEMBERSHIP),
+                "Q08_MEMBERSHIP_INVENTORY")
+        token,provider=d["patient_key"],d["provider_id"]
+        v2.need(isinstance(token,str) and re.fullmatch(r"p-[0-9a-f]{64}",token),"PAYER_PERIOD_IDENTITY")
+        pair=(provider,token)
+        v2.need(pair not in pairs,"PAYER_PERIOD_DUPLICATE");pairs.add(pair)
+        if status==v2.Q08_KNOWN_STATUS:
+            v2.need(d["evidence_complete"] is True and d["level"]=="patient_provider",
+                    "Q08_KNOWN_EVIDENCE")
+            if v2.money(d["paid"],10)<=0:
+                continue
+        else:
+            v2.need(d["evidence_complete"] is False and all(d[k] is None for k in v2.Q08_MONEY_FIELDS),
+                    "Q08_UNKNOWN_MONEY")
+        try:
+            name=provider_name(links,known,provider)
+            direction,display=next(iter(known[name]))
+        except (v2.Rejected,KeyError,StopIteration):
+            unmapped.add(token);continue
+        if direction=="ignore":
+            continue
+        alias=next((source for source,target in mappings[direction].items() if target==display),None)
+        if alias is None:
+            unmapped.add(token);continue
+        (present if status in (v2.Q08_KNOWN_STATUS,v2.Q08_POSITIVE_MEMBERSHIP) else uncertain)[alias].add(token)
+    v2.need(markers==1 and
+            (not any(r["data"].get("source_status")==v2.Q08_POSITIVE_MEMBERSHIP for r in rows)
+             or any(r["data"].get("source_status") in v2.Q08_POSITIVE_INVENTORIES for r in rows)),
+            "Q08_MEMBERSHIP_INVENTORY")
+    def payload(members):
+        return {"paid_patient_evidence_complete":False,
+                "paid_patients":{name:sorted(tokens) for name,tokens in members.items()}}
+    return {"from":start,"to":last.isoformat(),"payload":payload(present),
+            "scope_inventory":True,"uncertain":payload(uncertain),"unmapped":sorted(unmapped)}
+
+
+def confirmed_paid_periods(c, store, policy, mappings, ignored, now=None):
+    """Read accepted Q08 exact periods without changing the existing receiver.
+
+    Q08 can use its independent protected store. Do not substitute
+    company-only allocations or treat partial source evidence as complete.
+    """
+    sid = registered_stream(store, "paid_services_period_v1")
+    if sid is None:
+        return []
+    # Q08 has its own approved historical window from 01.01.2026;
+    # activation of the unrelated service projection is not a payer gate.
+    start = "2026-01-01"
+    windows = c.execute(
+        "SELECT snapshot_id,start,end,coverage,applied_at,row_count,observed_at FROM snapshots "
+        "WHERE stream_id=? AND dataset='paid_services_period_v1' AND start>=? "
+        "ORDER BY last_seq DESC", (sid, start)).fetchall()
+    seen = set()
+    periods = []
+    today=(now or datetime.now(timezone.utc)).astimezone(store.reg.zone).date()
+    for snapshot, first, end, coverage, applied, count, observed in windows:
+        key = (first, end)
+        if key in seen:
+            continue
+        seen.add(key)
+        # A newer partial observation of the exact period blocks an older
+        # complete result for that period; other exact windows stay separate.
+        if coverage not in (v2.FULL,"partial_window"):
+            continue
+        if coverage==v2.FULL and applied is None:
+            continue
+        try:
+            last_day=v2.day(end)-timedelta(days=1)
+            last=last_day.isoformat()
+            observation=datetime.fromisoformat(observed.replace("Z","+00:00")).astimezone(store.reg.zone).date()
+            # A same-day observation is valid today, not a final historical
+            # day. Once midnight passes, require the closed-period refresh.
+            if v2.day(end)>observation and (last_day!=today or observation!=today):
+                continue
+            if coverage==v2.FULL and last < policy["activate_from"]:
+                continue
+            if c.execute("SELECT 1 FROM day_heads WHERE stream_id=? AND day>=? AND day<? "
+                         "AND invalidated=1 LIMIT 1", (sid, first, end)).fetchone():
+                continue
+            rows = [json.loads(r[0]) for r in c.execute(
+                "SELECT row_json FROM snapshot_rows WHERE stream_id=? AND snapshot_id=? "
+                "ORDER BY external_id", (sid, snapshot))]
+            v2.need(len(rows) == count, "PAYER_PERIOD_ROW_COUNT")
+            if coverage==v2.FULL:
+                periods.append(normalize_paid_period_membership(
+                    rows, first, end, policy["provider_links"], mappings, ignored))
+            elif any(r["data"].get("source_status") in v2.Q08_INVENTORY_MARKERS for r in rows):
+                periods.append(normalize_scoped_paid_membership(
+                    rows, first, end, policy["provider_links"], mappings, ignored))
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            continue
+    return sorted(periods, key=lambda source: source["to"])
+
+
+def _cash_direction_cents(rows,registers,links,known):
+    """Existing cash-report grouping by the independently validated source bill key.
+
+    Report reference only; never use the matched bill to allocate payments
+    to services or classify a free cash movement by PaymentsIn.ID_Staffs.
+    A non-matching timestamp is a standalone cash row in the observed
+    report grouping. Ambiguous bill or unmapped provider is unavailable.
+    """
+    totals=Counter()
+    for row in rows:
+        d=row["data"]
+        amount=v2.money(d["amount"],10)
+        if amount<=0:
+            continue
+        if d.get("source_status")=="no_fiscal_check" and d.get("kkm_id") is None:
+            continue
+        legal=cash_payments.LEGAL_BY_KKM.get(d.get("kkm_number"))
+        v2.need(d.get("status")=="posted" and d.get("operation_kind")=="receipt"
+                and d.get("source_kind")=="PaymentsIn" and d.get("kkm_id") in registers
+                and legal is not None,"CASH_RECEIPTS_UNRESOLVED")
+        count=d.get("cash_bill_match_count")
+        v2.need(type(count) is int and count in (0,1),"CASH_DIRECTION_LINK_UNAVAILABLE")
+        direction,name="ignore",""
+        if count==1:
+            v2.need(d.get("cash_bill_id") is not None,"CASH_DIRECTION_LINK_UNAVAILABLE")
+            alias=provider_name(links,known,d.get("cash_bill_provider_id"))
+            direction,name=next(iter(known[alias]))
+            v2.need(direction in ("dent","structure","lab","ignore"),"CASH_DIRECTION")
+        else:
+            v2.need(d.get("cash_bill_id") is None and d.get("cash_bill_provider_id") is None,
+                    "CASH_DIRECTION_LINK_UNAVAILABLE")
+        totals[direction,name,legal]+=amount
+    return Counter({k:_control_cents(v2.fmt(value,10)) for k,value in totals.items()})
+
+
+def _cash_direction_fields(totals,core):
+    """Existing report cash fields, constructed using integer cents."""
+    v2.need(sum(n for (_,_,legal),n in totals.items() if legal=="ooo")==core["cashOOO"]
+            and sum(n for (_,_,legal),n in totals.items() if legal=="ip")==core["cashIP"],
+            "CASH_DIRECTION_RECONCILIATION")
+    payload=cash_payments._blank_day()
+    for (direction,name,legal),n in totals.items():
+        v2.need(0<=n<=9007199254740991,"CASH_DIRECTION_RANGE")
+        if direction in ("dent","structure"):
+            staff,staff_legal,prefix=("dentists","dentistsLegal","dent") if direction=="dent" else (
+                "clinicDocs","clinicDocsLegal","clinic")
+            payload[staff][name]=payload[staff].get(name,0)+n
+            entry=payload[staff_legal].setdefault(name,{"ooo":0,"ip":0})
+            entry[legal]+=n
+            payload["factMedicine"]+=n
+            payload[prefix+("CashOOO" if legal=="ooo" else "CashIP")]+=n
+        elif direction=="lab":
+            payload["factLab"]+=n
+            payload["labRevenue"]+=n
+            payload["labLegal"][legal]+=n
+            payload["labCashOOO" if legal=="ooo" else "labCashIP"]+=n
+        else:
+            payload["cashUnallocated"]+=n
+    def rubles(value):
+        if isinstance(value,dict):
+            return {k:rubles(v) for k,v in value.items()}
+        return value/100
+    fields=("cashUnallocated","factMedicine","factLab","dentists","clinicDocs","labRevenue",
+            "dentistsLegal","clinicDocsLegal","labLegal","dentCashOOO","dentCashIP",
+            "clinicCashOOO","clinicCashIP","labCashOOO","labCashIP")
+    return {k:rubles(payload[k]) for k in fields}
+
+
+def merge_cash_core(conn,c,store,policy,records,now=None,mappings=None,ignored=None):
+    """One automatic cash source per exact MTD period.
+
+    Use a controlled current-day observation without claiming a closed day.
+    Manual archives are comparison-only: never complete a missing automatic
+    day by adding archived money, or relabel yesterday as today's total.
     """
     sid=registered_stream(store,"cash_operations_v1")
     if sid is None:
@@ -401,9 +773,28 @@ def merge_cash_core(conn,c,store,policy,records):
     eligible={r[0] for r in c.execute(
         "SELECT day FROM day_heads WHERE stream_id=? AND invalidated=0 "
         "AND full_snapshot_id=latest_snapshot_id",(sid,))}
-    fulls={day:rows for day,coverage,_,applied,rows in
-           v2.finished_fact_days(c,sid,policy["activate_from"])
-           if coverage==v2.FULL and applied is not None and day in eligible}
+    today=(now or datetime.now(timezone.utc)).astimezone(store.reg.zone).date()
+    fulls={}
+    # The source independently covers the full calendar month even when the
+    # service projection was activated part-way through that month.
+    start=policy["activate_from"][:7]+"-01"
+    for day,coverage,observed,applied,rows in v2.finished_fact_days(c,sid,start):
+        if coverage==v2.FULL and applied is not None and day in eligible:
+            fulls[day]=rows
+        elif coverage=="partial_window" and day==today.isoformat():
+            proof=c.execute(
+                "SELECT b.raw FROM day_heads h JOIN snapshots s ON s.stream_id=h.stream_id "
+                "AND s.snapshot_id=h.latest_snapshot_id JOIN batches b ON b.stream_id=s.stream_id "
+                "AND b.sequence=s.last_seq WHERE h.stream_id=? AND h.day=? AND h.invalidated=0",
+                (sid,day)).fetchone()
+            if proof is not None:
+                packet=json.loads(proof[0])
+                observation=datetime.fromisoformat(observed.replace("Z","+00:00")).astimezone(store.reg.zone).date()
+                if (observation==today and packet["query_sha256"] in v2.CASH_CORE_QUERIES
+                        and packet["date_from"]==day
+                        and packet["date_to_exclusive"]==(today+timedelta(days=1)).isoformat()
+                        and packet["control"].get("cash_observed_complete") is True):
+                    fulls[day]=rows
     if not fulls:
         return {},[]
     registers=_cash_register_ids(c,store)
@@ -420,6 +811,8 @@ def merge_cash_core(conn,c,store,policy,records):
                 except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
                     manual[day]=None
         auto={}
+        direction_days={}
+        known=approved_names(mappings,ignored or set()) if mappings is not None else None
         for day,rows in sorted(fulls.items()):
             if day[:7]!=month:
                 continue
@@ -436,13 +829,21 @@ def merge_cash_core(conn,c,store,policy,records):
             # automatic day. An unresolved automatic fiscal receipt still can.
             if candidate is not None:
                 auto[day]=candidate
+                if known is not None:
+                    try:
+                        amounts=_cash_direction_cents(rows,registers,policy["provider_links"],known)
+                        _cash_direction_fields(amounts,candidate)
+                        direction_days[day]=amounts
+                    except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
+                        pass
             diagnostics.append({"date":day,"control":control,"used_in_report":False})
         if not auto:
             continue
-        days={day:value for day,value in manual.items() if value is not None}
-        days.update(auto)
+        days=auto
         targets=sorted(set(auto)|{day for day in records if day.startswith(month+"-")})
         total=dict.fromkeys(CASH_CORE_FIELDS,0)
+        direction_total=Counter()
+        direction_ready=known is not None
         used=set()
         cursor=date.fromisoformat(month+"-01")
         end=date.fromisoformat(targets[-1])
@@ -452,9 +853,12 @@ def merge_cash_core(conn,c,store,policy,records):
                 break
             for field in CASH_CORE_FIELDS:
                 total[field]+=days[day][field]
+            direction_ready=direction_ready and day in direction_days
+            if direction_ready:
+                direction_total.update(direction_days[day])
             if day in auto:
                 used.add(day)
-            if day in targets and used:
+            if day in targets and day>=policy["activate_from"] and used:
                 # Compare the saved MTD value, but use the complete automatic
                 # day in the existing report cells without rewriting the XLSX.
                 record=records.get(day,{})
@@ -467,6 +871,11 @@ def merge_cash_core(conn,c,store,policy,records):
                     mtd_control="comparison_impossible"
                 if all(n<=9007199254740991 for n in total.values()):
                     updates[day]={"date":day,**{field:total[field]/100 for field in CASH_CORE_FIELDS}}
+                    if direction_ready:
+                        try:
+                            updates[day]["cash_report"]=_cash_direction_fields(direction_total,total)
+                        except (ValueError,TypeError,KeyError,ArithmeticError,v2.Rejected):
+                            direction_ready=False
                     for proof in diagnostics:
                         if proof["date"] in used:
                             proof["used_in_report"]=True
@@ -921,7 +1330,22 @@ def project_billed_core(c, store, policy):
     return output
 
 
-def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
+def stream_metadata(c, store):
+    streams=[]
+    for sid,reg in store.reg.streams.items():
+        n,last=c.execute("SELECT count(*),max(accepted_at) FROM batches WHERE stream_id=?",(sid,)).fetchone()
+        latest=c.execute("SELECT coverage,observed_at,start,end,row_count,totals FROM snapshots WHERE stream_id=? ORDER BY last_seq DESC LIMIT 1",(sid,)).fetchone()
+        full=c.execute("SELECT observed_at FROM snapshots WHERE stream_id=? AND coverage='full_window' ORDER BY last_seq DESC LIMIT 1",(sid,)).fetchone()
+        streams.append({"dataset":reg["dataset"],"accepted_batches":n,
+            "last_accepted_at":last,"latest_complete_snapshot":full[0] if full else None,
+            "latest":None if latest is None else {
+                "coverage":latest[0],"observed_at":latest[1],"from":latest[2],
+                "to_exclusive":latest[3],"row_count":latest[4],
+                "known_totals":json.loads(latest[5])}})
+    return streams
+
+
+def project(conn, doctor_days, lab_days, mappings, ignored, records=None, paid_periods=None):
     """Failure or unconfigured integration leaves the old API rows intact."""
     metadata={"service_state":"not_activated","automatic_days":[]}
     try:
@@ -930,29 +1354,41 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
             return doctor_days,lab_days,None
         with store.connect() as c:
             c.execute("BEGIN")
-            streams=[]
-            for sid,reg in store.reg.streams.items():
-                n,last=c.execute("SELECT count(*),max(accepted_at) FROM batches WHERE stream_id=?",(sid,)).fetchone()
-                latest=c.execute("SELECT coverage,observed_at,start,end,row_count,totals FROM snapshots WHERE stream_id=? ORDER BY last_seq DESC LIMIT 1",(sid,)).fetchone()
-                full=c.execute("SELECT observed_at FROM snapshots WHERE stream_id=? AND coverage='full_window' ORDER BY last_seq DESC LIMIT 1",(sid,)).fetchone()
-                streams.append({"dataset":reg["dataset"],"accepted_batches":n,
-                    "last_accepted_at":last,"latest_complete_snapshot":full[0] if full else None,
-                    "latest":None if latest is None else {
-                        "coverage":latest[0],"observed_at":latest[1],"from":latest[2],
-                        "to_exclusive":latest[3],"row_count":latest[4],
-                        "known_totals":json.loads(latest[5])}})
-            metadata["streams"]=streams
+            metadata["streams"]=stream_metadata(c,store)
             path=os.environ.get("AZ_IDENT_V2_SERVICE_POLICY")
             if not path:
                 if not os.path.lexists(v2.DEFAULT_POLICY):
                     return doctor_days,lab_days,metadata
                 path=v2.DEFAULT_POLICY
+            if paid_periods is not None:
+                try:
+                    # Private backend-only input; never add patient keys to metadata.
+                    policy=v2.private_config(path)
+                    if registered_stream(store,v2.PAID_PERIOD_DATASET) is not None:
+                        # Retain exact-period compatibility with a Q08-only
+                        # synthetic/explicit test store.
+                        paid_periods.extend(confirmed_paid_periods(c,store,policy,mappings,ignored))
+                    else:
+                        q08=v2.configured_paid_period_store(store)
+                        if q08 is not None:
+                            with q08.connect() as qc:
+                                qc.execute("BEGIN")
+                                metadata["streams"].extend(stream_metadata(qc,q08))
+                                paid_periods.extend(confirmed_paid_periods(qc,q08,policy,mappings,ignored))
+                except (OSError,sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+                    metadata["paid_period_reason"]="Q08_SOURCE_UNAVAILABLE"
             d,l,proof=merge_services(conn,c,store,v2.private_config(path),
                                      doctor_days,lab_days,mappings,ignored)
             metadata.update(proof)
             metadata["report_fact_controls"] = report_fact_controls(
                 conn, c, store, proof["comparison_from"])
             if records is not None:
+                try:
+                    metadata["paid_patient_inputs"]=project_automatic_paid_inputs(
+                        c,store,v2.private_config(path),mappings,ignored)
+                except (sqlite3.Error,v2.Rejected,ValueError,TypeError,KeyError,ArithmeticError):
+                    metadata["paid_patient_inputs"]={"state":"unavailable",
+                        "reason":"PAYER_INPUT_PROJECTION_UNAVAILABLE"}
                 try:
                     metadata["billed_core_days"]=project_billed_core(
                         c,store,v2.private_config(path))
@@ -970,7 +1406,24 @@ def project(conn, doctor_days, lab_days, mappings, ignored, records=None):
                     metadata["invoice_amounts"]={"coverage":"unavailable","days":[],
                                                  "reason":"INVOICE_PROJECTION_UNAVAILABLE"}
                 try:
-                    cash, cash_control = merge_cash_core(conn,c,store,v2.private_config(path),records)
+                    cash, cash_control = merge_cash_core(conn,c,store,v2.private_config(path),records,
+                        mappings=mappings,ignored=ignored)
+                    for day,entry in cash.items():
+                        if day not in records or "cash_report" not in entry:
+                            continue
+                        # Preserve the old billed defaults before replacing
+                        # cash input fields; no invoice or service allocation.
+                        record=dict(records[day])
+                        record.setdefault("billedMedicine",record.get("factMedicine",0))
+                        record.setdefault("billedLab",record.get("factLab",record.get("labRevenue",0)))
+                        record.setdefault("billedDentists",dict(record.get("dentists") or {}))
+                        record.setdefault("billedClinicDocs",dict(record.get("clinicDocs") or {}))
+                        record.setdefault("billedLabRevenue",record.get("labRevenue",record.get("factLab",0)))
+                        record.update({field:entry[field] for field in CASH_CORE_FIELDS})
+                        record.update(entry["cash_report"])
+                        record["_cashAsOf"]=day
+                        record["_cash_source"]="IDENT-007"
+                        records[day]=record
                     metadata["cash_core_days"]=[cash[day] for day in sorted(cash)]
                     metadata["cash_core_control"]=cash_control
                     by_day={entry["date"]:entry for entry in cash_control}

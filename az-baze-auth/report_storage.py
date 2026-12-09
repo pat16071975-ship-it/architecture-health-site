@@ -362,10 +362,11 @@ def _management_doctor_provider_mappings(conn):
     return mappings, ignored
 
 
-def _paid_patient_interval(snapshot, start, end, mappings, ignored):
+def _paid_patient_interval(snapshot, start, end, mappings, ignored, *, membership_subset=False):
     if (
         not isinstance(snapshot, dict)
-        or snapshot.get("paid_patient_evidence_complete") is not True
+        or (snapshot.get("paid_patient_evidence_complete") is not True
+            and not (membership_subset and snapshot.get("paid_patient_evidence_complete") is False))
         or not isinstance(snapshot.get("paid_patients"), dict)
     ):
         return None
@@ -582,19 +583,6 @@ def _cash_paid_patients_by_date(conn, intervals):
             return {}
         by_month.setdefault(month, []).append((day, payload))
 
-    def first(values):
-        return min(values) if values else None
-
-    def placed_day(token, direction, cash_dates, visit_dates):
-        direction_cash = first((cash_dates.get(direction) or {}).get(token))
-        unallocated_cash = first((cash_dates.get("unallocated") or {}).get(token))
-        any_cash = first((cash_dates.get("all") or {}).get(token))
-        cash_day = direction_cash or unallocated_cash or any_cash
-        visit_day = first((visit_dates.get(direction) or {}).get(token))
-        if cash_day and visit_day:
-            return max(cash_day, visit_day)
-        return cash_day or visit_day
-
     result = {}
     # Prefer the same latest endpoint as before. If its cash evidence is
     # incomplete, try earlier independently proven endpoints for that month.
@@ -687,7 +675,7 @@ def _cash_paid_patients_by_date(conn, intervals):
         placed = {"dent": {}, "structure": {}}
         for direction in ("dent", "structure"):
             for token in mis[direction]:
-                day = placed_day(token, direction, cash_dates, visit_dates)
+                day = ident_az_reports.paid_patient_day(token, direction, cash_dates, visit_dates)
                 # A confirmed MIS payer with no provable intra-month event must
                 # not erase the whole month. Delay only that token to the exact
                 # confirmed endpoint. This preserves a conservative MTD timeline
@@ -774,7 +762,7 @@ def _historical_paid_cash_by_date(conn, payer_dates, integration=None, intervals
             "SELECT data_date,payload_json FROM cash_receipts_daily ORDER BY data_date"
         ).fetchall()
     except sqlite3.OperationalError:
-        return {}
+        rows=[]
 
     def cents(value):
         if value is None or isinstance(value, bool) or value == "":
@@ -837,6 +825,23 @@ def _historical_paid_cash_by_date(conn, payer_dates, integration=None, intervals
             target = calendar_date.fromisoformat(day)
         except (ValueError, TypeError):
             continue
+        # Complete automatic cash directions are independent of any XLSX
+        # and take precedence over archive money for this exact endpoint.
+        auto=automatic.get(day,{})
+        if isinstance(auto.get("cash_report"),dict):
+            try:
+                payload=auto["cash_report"]
+                med=cents(payload["factMedicine"])
+                dent=direction(payload,"dentists")
+                structure=direction(payload,"clinicDocs")
+                total=cents(auto["cashTotal"])
+                if med!=dent+structure or med>total:
+                    raise ValueError("Invalid automatic cash direction")
+                result[day]={"from":month+"-01","to":day,"asOf":day,
+                             "medicine":med/100,"dent":dent/100,"structure":structure/100}
+                continue
+            except (ValueError,TypeError,KeyError,InvalidOperation,OverflowError):
+                continue
         selected = [(observed, entry) for observed, entry in by_month.get(month, []) if observed <= day]
         entries = [entry for _, entry in selected]
         if not entries or any(entry is None for entry in entries):
@@ -891,11 +896,111 @@ def _management_ident_projection(status, owner):
     }
 
 
-def _management_paid_patients_monthly(conn, intervals=None):
+def _overlay_paid_patient_counts(record, record_date, payer_counts):
+    # These are derived read-view fields, never a fallback stored count.
+    for key in ("paidPatientEvidenceComplete", "paidPatients", "paidDentPatients",
+                "paidClinicPatients", "paidDentPatientsByDoctor",
+                "paidClinicPatientsByDoctor", "paidPatientPeriodFrom", "paidPatientPeriodTo"):
+        record.pop(key, None)
+    if payer_counts is not None:
+        record["paidPatientPeriodFrom"] = record_date[:7] + "-01"
+        record["paidPatientPeriodTo"] = record_date
+        record["paidPatientEvidenceComplete"] = all(
+            type(payer_counts.get(key)) is int for key in ("medicine","dent","structure"))
+        record["paidPatients"] = payer_counts["medicine"]
+        record["paidDentPatients"] = payer_counts["dent"]
+        record["paidClinicPatients"] = payer_counts["structure"]
+        if "dentists" in payer_counts:
+            record["paidDentPatientsByDoctor"] = payer_counts["dentists"]
+        if "clinicDocs" in payer_counts:
+            record["paidClinicPatientsByDoctor"] = payer_counts["clinicDocs"]
+
+
+def _scoped_automatic_paid_counts(source, mappings, ignored):
+    """Publish an exact count only when all possible members are confirmed.
+
+    Keep the existing provider mapping and distinct-patient union rules.
+    Unknown membership is a non-numeric state, not a lower or upper bound.
+    Incomplete amounts in other scopes do not suppress independent exact
+    membership. Never expose private keys or numerical approximations.
+    """
+    first,end=source["from"],source["to"]
+    certain=_paid_patient_interval(source["payload"],first,end,mappings,ignored,membership_subset=True)
+    uncertain=_paid_patient_interval(source["uncertain"],first,end,mappings,ignored,membership_subset=True)
+    if certain is None or uncertain is None:
+        return None
+    known=_combine_paid_patient_sets([certain])
+    possible=_combine_paid_patient_sets([certain,uncertain])
+    wild=set(source["unmapped"])
+    counts={};unknown_scopes=[]
+    for key in ("medicine","dent","structure"):
+        counts[key]=len(known[key]) if known[key]==(possible[key]|wild) else None
+        if counts[key] is None:
+            unknown_scopes.append(key)
+    for key,direction in (("dentists","dent"),("clinicDocs","structure")):
+        counts[key]={}
+        for name in set(known[key])|set(possible[key])|set(mappings[direction].values()):
+            members=known[key].get(name,set())
+            candidates=possible[key].get(name,set())|wild
+            if members==candidates:
+                counts[key][name]=len(members)
+    if unknown_scopes:
+        counts["payerUnknownScopes"]=unknown_scopes
+    return counts
+
+
+def _apply_automatic_paid_periods(data, payer_by_date, periods, mappings, ignored):
+    """Use the original membership/direction/union calculator on exact Q08 input.
+
+    Do not combine old name-hash tokens with IDENT patient keys, expand a
+    period into daily guesses, or change any cash numerator. No stored record
+    is created for a date which exists only in the automatic paid read view.
+    """
+    applied = []
+    for source in periods:
+        first, end = source["from"], source["to"]
+        if first != end[:7] + "-01":
+            continue
+        if source.get("scope_inventory"):
+            counts=_scoped_automatic_paid_counts(source,mappings,ignored)
+            if counts is None:
+                continue
+            # A confirmed automatic count wins independently in each scope.
+            # An incomplete automatic subset must not erase a previously
+            # exact archived count. Never merge patient identities or
+            # substitute an approximate denominator for an exact one.
+            prior=payer_by_date.get(end,{})
+            unknown_scopes=counts.get("payerUnknownScopes",[])
+            for key in ("medicine","dent","structure"):
+                if counts[key] is None and type(prior.get(key)) is int:
+                    counts[key]=prior[key]
+                    if key in unknown_scopes:
+                        unknown_scopes.remove(key)
+            for key in ("dentists","clinicDocs"):
+                counts[key]={**(prior.get(key) or {}),**counts[key]}
+            if not unknown_scopes:
+                counts.pop("payerUnknownScopes",None)
+        else:
+            interval = _paid_patient_interval(source["payload"], first, end, mappings, ignored)
+            if interval is None:
+                continue
+            counts = _combine_paid_patient_intervals([interval])
+            if counts is None:
+                continue
+        payer_by_date[end] = {"from": first, "to": end, "asOf": end, **counts}
+        if end in data:
+            _overlay_paid_patient_counts(data[end], end, counts)
+        applied.append(end)
+    return applied
+
+
+def _management_paid_patients_monthly(conn, intervals=None, payer_by_date=None):
     # A late incremental slice can extend an earlier MTD source. It need not
     # itself begin on day 1; the complete covering is proven above.
     result = {}
-    for end, row in _management_paid_patients_by_date(conn, intervals).items():
+    rows = (_management_paid_patients_by_date(conn, intervals)
+            if payer_by_date is None else payer_by_date)
+    for end, row in sorted(rows.items()):
         result[end[:7]] = {key: value for key, value in row.items()
                           if key not in ("from", "to")}
     return result
@@ -1494,24 +1599,8 @@ def register_report_storage(app):
             if month in monthly_plans:
                 record["plan"] = monthly_plans[month]
             record_date = str(row["date"])
-            month_start = record_date[:7] + "-01"
             payer_counts = payer_by_date.get(record_date)
-            # These are derived read-view fields, never a fallback stored count.
-            for key in ("paidPatientEvidenceComplete", "paidPatients", "paidDentPatients",
-                        "paidClinicPatients", "paidDentPatientsByDoctor",
-                        "paidClinicPatientsByDoctor", "paidPatientPeriodFrom", "paidPatientPeriodTo"):
-                record.pop(key, None)
-            if payer_counts is not None:
-                record["paidPatientPeriodFrom"] = month_start
-                record["paidPatientPeriodTo"] = record_date
-                record["paidPatientEvidenceComplete"] = True
-                record["paidPatients"] = payer_counts["medicine"]
-                record["paidDentPatients"] = payer_counts["dent"]
-                record["paidClinicPatients"] = payer_counts["structure"]
-                if "dentists" in payer_counts:
-                    record["paidDentPatientsByDoctor"] = payer_counts["dentists"]
-                if "clinicDocs" in payer_counts:
-                    record["paidClinicPatientsByDoctor"] = payer_counts["clinicDocs"]
+            _overlay_paid_patient_counts(record, record_date, payer_counts)
             data[row["date"]] = record
         # The exact completed-source month-to-date counts always win over
         # stale daily snapshots from manual saves, legacy uploads or backups.
@@ -1530,9 +1619,24 @@ def register_report_storage(app):
         lab_paid, lab_days = management_lab_recovery.project(db(), _paid_report_sources(db()))
         mappings, ignored = _management_doctor_provider_mappings(db())
         doctor_days = doctor_service_totals.service_days(db(), mappings, ignored)
+        automatic_paid_periods = []
         doctor_days, lab_days, ident_status = ident_az_reports.project(
-            db(), doctor_days, lab_days, mappings, ignored, records=data
+            db(), doctor_days, lab_days, mappings, ignored, records=data,
+            paid_periods=automatic_paid_periods
         )
+        applied_paid_periods = _apply_automatic_paid_periods(
+            data, payer_by_date, automatic_paid_periods, mappings, ignored)
+        if applied_paid_periods and isinstance(ident_status, dict):
+            payer_status = ident_status.get("paid_patient_inputs")
+            if isinstance(payer_status, dict):
+                incomplete=any(payer_by_date[d].get("payerUnknownScopes") for d in applied_paid_periods)
+                payer_status["membership"]="scoped_membership" if incomplete else "confirmed_exact_periods"
+                if incomplete:
+                    payer_status["reason"]="PAID_PATIENT_PROVIDER_SUMMARY_INCOMPLETE"
+                elif payer_status.get("reason") in ("PAID_PATIENT_PROVIDER_SUMMARY_UNAVAILABLE",
+                                                    "PAID_PATIENT_PROVIDER_SUMMARY_INCOMPLETE"):
+                    payer_status.pop("reason")
+        payer_by_date = dict(sorted(payer_by_date.items()))
         paid_cash = _historical_paid_cash_by_date(db(), payer_by_date, ident_status, payer_intervals)
         owner = is_owner(getattr(g, "user", None))
         visible_ident = _management_ident_projection(ident_status, owner)
@@ -1543,7 +1647,7 @@ def register_report_storage(app):
             doctorServiceDays=doctor_days,
             laboratoryPaidPeriods=lab_paid,
             laboratoryServiceDays=lab_days,
-            paidPatientsMonthly=_management_paid_patients_monthly(db(), payer_intervals),
+            paidPatientsMonthly=_management_paid_patients_monthly(db(), payer_intervals, payer_by_date),
             paidPatientsByDate=payer_by_date,
             paidCashByDate=paid_cash,
             canViewIdentStatus=owner,

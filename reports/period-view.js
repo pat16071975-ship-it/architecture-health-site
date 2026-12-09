@@ -236,8 +236,15 @@
       if(candidate&&candidate.asOf===date)row=candidate;
     }
     if(!row)return null;
+    // Completeness belongs to the individual scope, not the whole date.
     const result={medicine:paidCount(row.medicine),dent:paidCount(row.dent),structure:paidCount(row.structure)};
-    return Object.values(result).some(value=>value===null)?null:result;
+    const unknown=Array.isArray(row.payerUnknownScopes)?row.payerUnknownScopes:[];
+    // Older archives had only all-or-nothing completeness. Do not
+    // promote an absent legacy field into a confirmed scoped count.
+    if(['medicine','dent','structure'].some(key=>result[key]===null&&!unknown.includes(key)))return null;
+    const unknownScopes=['medicine','dent','structure'].filter(key=>result[key]===null);
+    if(unknownScopes.length)result.payerUnknownScopes=unknownScopes;
+    return result;
   }
   function cashDirectionAmount(record,key){
     if(!record||typeof record!=='object'||!record[key]||typeof record[key]!=='object'||Array.isArray(record[key]))return null;
@@ -255,6 +262,13 @@
     const archive=typeof PAID_CASH_BY_DATE==='undefined'?{}:PAID_CASH_BY_DATE;
     const source=archive?.[date];
     const exact=source&&source.from===date.slice(0,7)+'-01'&&source.to===date&&source.asOf===date;
+    // The automatic fiscal observation must not be divided using stale
+    // manual directional money. The server supplies a matching exact
+    // directional numerator (automatic first, matching archive fallback).
+    if(window.azManagementIdentDaily?.cash?.(date))
+      return {medicine:exact?paidAmount(source.medicine):null,
+              dent:exact?paidAmount(source.dent):null,
+              structure:exact?paidAmount(source.structure):null};
     return {
       medicine:(same?paidAmount(record.factMedicine):null)??(exact?paidAmount(source.medicine):null),
       dent:(same?cashDirectionAmount(record,'dentists'):null)??(exact?paidAmount(source.dent):null),
@@ -266,6 +280,7 @@
     const result={paidPatients:payers?payers.medicine:null,paidDentPatients:payers?payers.dent:null,
       paidClinicPatients:payers?payers.structure:null,avgCheck:null,dentAvg:null,clinicAvg:null};
     if(!payers)return result;
+    if(payers.payerUnknownScopes)result.payerUnknownScopes=payers.payerUnknownScopes;
     const {medicine,dent,structure:clinic}=paidCashNumerators(date,record);
     if(payers.medicine>0&&medicine!==null)result.avgCheck=medicine/payers.medicine;
     if(payers.dent>0&&dent!==null)result.dentAvg=dent/payers.dent;
@@ -310,8 +325,13 @@
     }
     if(!dates.length)return empty;
     const result={...empty};
-    for(const [out,key] of [['paidPatients','medicine'],['paidDentPatients','dent'],['paidClinicPatients','structure']])
-      result[out]=dates.reduce((sum,x)=>sum+x.payers[key],0);
+    for(const [out,key] of [['paidPatients','medicine'],['paidDentPatients','dent'],['paidClinicPatients','structure']]){
+      if(dates.every(x=>x.payers[key]!==null)){
+        result[out]=dates.reduce((sum,x)=>sum+x.payers[key],0);
+      }else{
+        (result.payerUnknownScopes??=[]).push(key);
+      }
+    }
     // Preserve the existing period denominator: sum of monthly unique counts.
     // Never average already calculated monthly average checks.
     const cashRows=dates.map(({date})=>paidCashNumerators(date,store[date]));
@@ -376,6 +396,10 @@
     const tr=document.createElement('tr');tr.className=cls+(important?' important':'');
     tr.innerHTML='<td>'+label+'</td>'+values.map((v,i)=>{const out=v===null||v===undefined?'<span class="empty">—</span>':formatter(v);const st=styles[i]?` style="background:${styles[i]}"`:'';return `<td class="heat-cell"${st}>${out==='—'?'<span class="empty">—</span>':out}</td>`}).join('');
     pds.forEach((pd,i)=>{
+      const scope={paidPatients:'medicine',paidDentPatients:'dent',paidClinicPatients:'structure',
+        avgCheck:'medicine',dentAvg:'dent',clinicAvg:'structure'}[key];
+      if(values[i]==null&&scope&&(pd.economics?.payerUnknownScopes||pd.payers?.payerUnknownScopes||[]).includes(scope))
+        tr.cells[i+1].title='IDENT: точный состав оплативших пациентов не подтверждён.';
       if(pd.billedPeriod&&key==='billedTotal')tr.cells[i+1].title='Выставлено счетов: срезы по '+pd.billedPeriod.dates.join(', ');
       if(pd.cashPeriod&&Object.hasOwn(pd.cashPeriod.values,key))tr.cells[i+1].title='Касса: срезы по '+pd.cashPeriod.dates.join(', ');
       if(pd.visits&&Object.hasOwn(pd.visits.values,key))tr.cells[i+1].title='Приёмы: срезы по '+pd.visits.dates.join(', ');
@@ -628,23 +652,34 @@
     const candidate=source[key];
     const payers=candidate&&paidDate(candidate.asOf)&&candidate.asOf.slice(0,7)===key?candidate:null;
     const dates=Object.keys(store).filter(d=>paidDate(d)&&d.slice(0,7)===key).sort();
-    const target=payers?payers.asOf:dates[dates.length-1]||paidMonthEnd(key+'-01');
+    // Do not move an existing financial month to a date with only an
+    // incomplete payer observation and no matching financial record.
+    const target=payers&&(!payers.payerUnknownScopes?.length||store[payers.asOf]||!dates.length)?
+      payers.asOf:dates[dates.length-1]||paidMonthEnd(key+'-01');
+    const exactDate=typeof PAID_PATIENTS_BY_DATE==="undefined"?null:PAID_PATIENTS_BY_DATE?.[target];
+    const selectedPayers=target===payers?.asOf?payers:(payers&&exactDate&&exactDate.asOf===target&&
+      exactDate.from===target.slice(0,7)+"-01"&&exactDate.to===target?exactPayersForDate(target,null):null);
     const original=store[target]||null;
     // An amount from a different date must not be divided by this payer count.
-    const r=original?{...original,paidPatientEvidenceComplete:!!payers,
-      paidPatients:payers?payers.medicine:null,paidDentPatients:payers?payers.dent:null,
-      paidClinicPatients:payers?payers.structure:null}:null;
+    const r=original?{...original,paidPatientEvidenceComplete:!!selectedPayers&&
+      ['medicine','dent','structure'].every(k=>paidCount(selectedPayers[k])!==null),
+      paidPatients:selectedPayers?.medicine??null,paidDentPatients:selectedPayers?.dent??null,
+      paidClinicPatients:selectedPayers?.structure??null}:null;
     const exact=completeDoctorPaidParts(key+'-01',target,doctorPaidIntervals(key+'-01',target));
-    const paidParts=exact!==null?exact:(!payers&&r?[r]:[]);
+    const paidParts=exact!==null?exact:(!selectedPayers&&r?[r]:[]);
     const d=r?derive(r):null;
-    if(d&&rawOrNull(r.factMedicine)===null)d.avgCheck=null;
+    if(d){
+      // Use the unchanged exact numerator/denominator rule even if another
+      // scope is incomplete. Never use a minimum count in a full average.
+      d.avgCheck=selectedPayers?paidEconomicsForDate(target,r).avgCheck:null;
+    }
     const latestVisit=window.azManagementIdentDaily?.latestVisit?.(key);
     const visit=latestVisit&&(!r||latestVisit.date>=target)?latestVisit:window.azManagementIdentDaily?.visit?.(target);
     const latestCash=window.azManagementIdentDaily?.latestCash?.(key);
     const cash=latestCash&&(!r||latestCash.date>=target)?latestCash:window.azManagementIdentDaily?.cash?.(target);
     const latestBilled=window.azManagementIdentDaily?.latestBilled?.(key);
     const billed=latestBilled&&(!r||latestBilled.date>=target)?latestBilled:window.azManagementIdentDaily?.billed?.(target);
-    return {month,target,r,d,paidParts,monthly:true,payers,visit,cash,billed};
+    return {month,target,r,d,paidParts,monthly:true,payers:selectedPayers,visit,cash,billed};
   }
   function comparisonPayer(column,scope){
     if(column.monthly)return column.payers?rawOrNull(column.payers[scope]):null;
