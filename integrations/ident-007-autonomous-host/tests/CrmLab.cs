@@ -207,6 +207,54 @@ internal static class CrmLab
             CrmNormalize.AppointmentStatus(null,null,null,Day(-1,9),2,Day(0,15))=="cancelled"&&
             CrmNormalize.AppointmentStatus(null,null,null,null,2,Day(0,15))=="unknown"&&
             CrmNormalize.AppointmentStatus(Day(0,16),null,null,null,null,Day(0,15))=="unknown","STATUS_EVIDENCE");
+        // Q6 enrichment uses the same completed-visit classifier as AZ,
+        // and a distinct same-patient/same-branch chronological predecessor.
+        var q6b=bindings["appointment"];
+        Check(Guard.Hash(Encoding.UTF8.GetBytes(CrmProfiles.ReadExtraction("appointment")))==CrmProfiles.VisitEvidenceR2Hash,"Q6_R2_HASH");
+        Check(CrmProfiles.Hash("appointment")==q6b.QueryHash&&q6b.QueryHash!=CrmProfiles.VisitEvidenceR2Hash,"Q6_ORIGINAL_BINDING");
+        foreach(var b in bindings.Values.Where(x=>x.Entity!="appointment"))
+            Check(!CrmProfiles.Accepts(b,CrmProfiles.VisitEvidenceR2Hash),"Q6_REVISION_SCOPE");
+        Check(!CrmProfiles.Accepts(q6b,new string('0',64)),"Q6_UNKNOWN_HASH");
+        CrmRaw Evidence(int id,DateTime? actualStart,DateTime? actualEnd,DateTime? consult,DateTime? treat,
+            long count,int? previous,DateTime? previousEnd)
+            =>Row(("ID",id),("ID_Patients",1001),("ID_Staffs",42),("ID_Armchairs",(byte)5),("branch_id",3),
+                ("PlanStart",Day(-1,9)),("PlanEnd",Day(-1,10)),("ReceptionAdded",Day(-5,9)),
+                ("PatientAppeared",null),("ReceptionStarted",actualStart),("ReceptionEnded",actualEnd),
+                ("ReceptionCanceled",null),("ID_ReceptionCancelReasons",null),("transfer_from_in_scope",null),
+                ("has_transfer_from",0),("successor_count",0L),("successor_id",null),
+                ("DateTimeChanged",Day(0,9)),("RowVersion",Version),
+                ("FirstConsultation",consult),("FirstTreat",treat),("prior_count",count),
+                ("prior_id",previous),("prior_ended_at",previousEnd));
+        var st=Day(-1,9);var en=Day(-1,10);var before=Day(-2,10);
+        var primary=CrmNormalize.Appointment(Evidence(910,st,en,st,null,0,null,null),Reg.Zone,Crm.Local(At,Reg.Zone),true);
+        var repeat=CrmNormalize.Appointment(Evidence(911,st,en,Day(-5,9),Day(-4,9),1,909,before),Reg.Zone,Crm.Local(At,Reg.Zone),true);
+        var consulted=CrmNormalize.Appointment(Evidence(912,st,en,Day(-5,9),null,1,909,before),Reg.Zone,Crm.Local(At,Reg.Zone),true);
+        var pending=CrmNormalize.Appointment(Evidence(913,null,null,Day(-5,9),Day(-4,9),1,909,before),Reg.Zone,Crm.Local(At,Reg.Zone),true);
+        var tie=CrmNormalize.Appointment(Evidence(914,st,en,null,null,2,909,before),Reg.Zone,Crm.Local(At,Reg.Zone),true);
+        var bad=CrmNormalize.Appointment(Evidence(915,st,en,st.AddDays(1),null,1,915,before),Reg.Zone,Crm.Local(At,Reg.Zone),true);
+        Check(Data(primary).GetProperty("source_visit_type").GetString()=="primary","Q6_PRIMARY");
+        Check(Data(repeat).GetProperty("source_visit_type").GetString()=="repeat","Q6_REPEAT");
+        Check(Data(consulted).GetProperty("source_visit_type").GetString()=="consulted","Q6_CONSULTED");
+        Check(Data(repeat).GetProperty("previous_completed_appointment_external_id").GetString()=="909"&&
+            Data(repeat).GetProperty("rescheduled_from_external_id").ValueKind==JsonValueKind.Null,"Q6_PREVIOUS_NOT_TRANSFER");
+        Check(Missing(pending,"source_visit_type")&&Data(pending).GetProperty("previous_completed_appointment_external_id").GetString()=="909","Q6_PENDING_NOT_CLASSIFIED");
+        Check(Missing(tie,"source_visit_type")&&Missing(tie,"previous_completed_appointment_external_id")&&Missing(tie,"previous_completed_ended_at"),"Q6_TIE");
+        Check(Missing(bad,"source_visit_type")&&Missing(bad,"previous_completed_appointment_external_id"),"Q6_BAD_EVIDENCE");
+        Check(Data(primary).GetProperty("previous_completed_appointment_external_id").ValueKind==JsonValueKind.Null&&
+            !Missing(primary,"previous_completed_appointment_external_id"),"Q6_NO_PREVIOUS");
+        foreach(var row in new[]{primary,repeat,consulted,pending,tie,bad})
+            CrmRows.ValidateVisitEvidence(Crm.Json(row),(string)row["external_id"]!,At,true);
+        Reject(()=>CrmRows.ValidateVisitEvidence(Crm.Json(repeat),"911",At,false),"Q6_OLD_HASH_NEW_FIELDS");
+        var oldSnapshot=round.Snapshots["appointment"].First();
+        var revisedSnapshot=oldSnapshot with {Records=new[]{primary,repeat,consulted,pending,tie,bad},QueryRevision=CrmProfiles.VisitEvidenceR2Hash};
+        var oldPackets=CrmPacketizer.Build(q6b,new[]{oldSnapshot},1,Now);
+        var newPackets=CrmPacketizer.Build(q6b,new[]{revisedSnapshot},oldPackets.Count+1,Now);
+        var replay=CrmPage.ReadRound(oldPackets.Concat(newPackets).ToArray(),q6b,Now);
+        Check(replay.Length==oldPackets.Count+newPackets.Count,"Q6_OLD_NEW_SEQUENCE");
+        Check(JsonDocument.Parse(newPackets[0]).RootElement.GetProperty("query_sha256").GetString()==CrmProfiles.VisitEvidenceR2Hash,"Q6_WIRE_REVISION");
+        var damaged=JsonNode.Parse(newPackets[0])!.AsObject();damaged["query_sha256"]=q6b.QueryHash;
+        Reject(()=>CrmPage.Read(Encoding.UTF8.GetBytes(damaged.ToJsonString()),q6b,Now),"Q6_NO_RELABEL");
+        Console.WriteLine("CRM_Q6_VISIT_EVIDENCE_R2=PASS; PRIMARY_REPEAT_CONSULTED=PASS; UNKNOWN_PRESERVED=PASS; PRIOR_SCOPE_AND_PAIR=PASS; OLD_HASH_REPLAY=PASS; SAME_REGISTRATION=PASS");
         Console.WriteLine("CRM_Q1_Q6_NORMALIZATION=PASS; INTEREST_GROUPS=1200; Q3_CLOSURE=PASS; OCCUPANCY_PARTIAL=PASS");
         var detailB=bindings["patient_details"];var interestHttp=new SyntheticHttp(detailB){ExpireOnce=true};
         using(var rec=CrmReceiver.Synthetic(detailB,()=>Token(detailB.Entity),interestHttp))
