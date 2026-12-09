@@ -39,11 +39,13 @@ internal static class AzReportLab
             ("DeferredDiscountSum",deferred is null?null:Money(deferred)),("IsWarranty",false),("ID_Returns",returns),
             ("ID_Companies",company?61:null),("CompanyPaymentState",company?companyState:null),("DateTimeCompanyPaid",company?Local():null));
     private static AzRaw Control(int order,string gross,string billed)=>Raw(("ID_Orders",order),("Amount",Money(gross)),("AmountWithDiscount",Money(billed)));
-    private static AzRaw Payment(int id,int patient,string amount,string checkAmount,int checkId,int? device=9)
+    private static AzRaw Payment(int id,int patient,string amount,string checkAmount,int checkId,int? device=9,
+        long billMatches=0,int? billId=null,int? billStaff=null)
         =>Raw(("ID",id),("DatePayment",Local(0,0)),("DateTimePayment",Local()),("ID_Patients",patient),("ID_OwnCompanies",1),("ID_Staffs",null),
             ("Payment",Money(amount)),("DateTimeChanged",Local()),("ID_CashDescs",1),("payment_type","Наличная"),("check_id",checkId),
             ("CheckType",1),("reverse_check_id",null),("serial_number","SYNTHETIC-SERIAL"),("registration_number","SYNTHETIC-REGISTRATION"),
-            ("register_id",device),("payment_rows",1L),("check_amount",Money(checkAmount)));
+            ("register_id",device),("payment_rows",1L),("check_amount",Money(checkAmount)),
+            ("bill_match_count",billMatches),("bill_id",billId),("bill_provider_id",billStaff));
     private static AzRaw Visit(int id,int patient)=>Raw(("ID",id),("ID_Patients",patient),("ID_Staffs",71),("ID_OwnCompanies",1),
         ("PlanStart",Local(0,9)),("PlanEnd",Local(0,11)),("PatientAppeared",Local(0,9,55)),
         ("ReceptionStarted",Local().AddMilliseconds(123)),("ReceptionEnded",Local(0,10,30).AddMilliseconds(456)),
@@ -590,6 +592,26 @@ internal static class AzReportLab
         cashBox.Append(newCashBytes,Now);cashBox.Ack(Ack(cashNew,newCashBytes[0]),Now);
         Reject(()=>cashBox.Append(AzReportWire.Pack(cashOld,cash,3,Now),Now),"CASH_R2_DOWNGRADE");
         await Transfer(cashNew,cashFull);
+        var cashLinks=cashNew with{RevisionQueryHash=AzV2Binding.CashLinksR3Query};
+        Check(Guard.Hash(Encoding.UTF8.GetBytes(AzReportQueries.ReadActive(cashLinks)))==cashLinks.ActiveQueryHash,
+            "CASH_R3_HASH");
+        var linkedCash=AzNormalize.Build("cash_operations_v1",Window,At.AddSeconds(-1),At,
+            new IReadOnlyList<AzRaw>[] {
+                new[]{Payment(91,201,"200","200",31,billMatches:1,billId:80,billStaff:71),
+                      Payment(92,202,"300","300",32),
+                      Payment(93,203,"400","400",33,billMatches:2)},
+                new[]{cashControl(3,"900","900")}},keys,Zone,Local(1,14),cashCoreR2:true,cashReportLinksR3:true);
+        Check(linkedCash.Coverage=="full_window"&&linkedCash.Rows.Count==3&&
+            Field(linkedCash.Rows[0],"cash_bill_id")=="ord:80"&&Field(linkedCash.Rows[0],"cash_bill_provider_id")=="71"&&
+            Field(linkedCash.Rows[0],"provider_id") is null&&Field(linkedCash.Rows[0],"invoice_id") is null&&
+            Data(linkedCash.Rows[1]).GetProperty("cash_bill_match_count").GetInt64()==0&&
+            Data(linkedCash.Rows[2]).GetProperty("cash_bill_match_count").GetInt64()==2&&
+            Field(linkedCash.Rows[2],"cash_bill_id") is null,"CASH_R3_EXACT_BILL_REFERENCE");
+        cashBox=Open(cashLinks,cashFiles,Now);
+        var linkedBytes=AzReportWire.Pack(cashLinks,linkedCash,3,Now);
+        cashBox.Append(linkedBytes,Now);cashBox.Ack(Ack(cashLinks,linkedBytes[0]),Now);
+        Reject(()=>cashBox.Append(AzReportWire.Pack(cashNew,cashFull,4,Now),Now),"CASH_R3_DOWNGRADE");
+        await Transfer(cashLinks,linkedCash);
         Console.WriteLine("AZ_CASH_CORE_R2=PASS; RECEIPTS=29; TOTAL=553990; LEGACY_RETRY=PASS; MISSING_ROW=PARTIAL; UNKNOWN_CHECK=PARTIAL; PAID_ALLOCATIONS=UNCHANGED");
         var visits=Build("completed_visits_v1",keys,new[]{Visit(401,201)});
         Check(visits.Coverage=="partial_window"&&visits.Rows.Count==1&&Field(visits.Rows[0],"visit_kind")=="unknown"&&

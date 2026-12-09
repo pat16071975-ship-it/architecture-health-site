@@ -71,6 +71,7 @@ internal sealed record AzReportData(string Dataset,AzWindow Window,DateTimeOffse
     internal bool ServiceControlsR2{get;init;}
     internal bool VisitKindsR2{get;init;}
     internal bool CashCoreR2{get;init;}
+    internal bool CashReportLinksR3{get;init;}
     // For R2 cash only: whether the existing receipt and source controls
     // cover the exact observation. An open day is still partial_window.
     internal bool? CashObservationComplete{get;init;}
@@ -222,7 +223,7 @@ internal static class AzNormalize
         // stable allocation ID. The existing query already reads this FK.
         return Row("company:"+line,data,new[]{"payment_id","payment_date","service_date"});
     }
-    internal static Dictionary<string,object?> Payment(IReadOnlyList<AzRaw> candidates,AzPatientKeys keys,AzWindow w,TimeZoneInfo z,bool cashCoreR2=false)
+    internal static Dictionary<string,object?> Payment(IReadOnlyList<AzRaw> candidates,AzPatientKeys keys,AzWindow w,TimeZoneInfo z,bool cashCoreR2=false,bool cashReportLinksR3=false)
     {
         var r=candidates[0];var date=DateOnly.FromDateTime(r.NeedDate("DatePayment"));var happened=r.NeedDate("DateTimePayment");
         Guard.Require(w.Contains(date)&&DateOnly.FromDateTime(happened)==date,"AZ_CASH_WINDOW");
@@ -258,8 +259,22 @@ internal static class AzNormalize
             r.Str("registration_number") is null&&r.Int("register_id") is null&&
             r.Long("payment_rows")==0&&r.Money("check_amount") is null)
             data["source_status"]="no_fiscal_check";
-        // No authoritative payment->invoice FK exists in the retrieved schema.
-        // Same-patient/same-timestamp matches are not invented allocations.
+        // All 50 invoice-bearing receipts in the 06–08 December control
+        // matched patient, branch and exact source bill time. Three had no
+        // matching bill. Report-row reference only, never service allocation.
+        if(cashReportLinksR3)
+        {
+            long count=r.Long("bill_match_count");
+            int? bill=r.Int("bill_id"),staff=r.Int("bill_provider_id");
+            Guard.Require(count>=0&&
+                (count==1?bill is >0:bill is null&&staff is null),"AZ_CASH_BILL_MATCH");
+            string? billId=count==1?Id(bill,"ord:"):null;
+            string? staffId=count==1&&staff is >0?Id(staff):null;
+            data["cash_bill_match_count"]=count;
+            data["cash_bill_id"]=billId;data["cash_bill_provider_id"]=staffId;
+            if(billId is null)missing.Add("cash_bill_id");
+            if(staffId is null)missing.Add("cash_bill_provider_id");
+        }
         return Row("pi:"+Id(r.NeedInt("ID")),data,missing);
     }
     // The previously compared IDENT reference uses first consultation and
@@ -466,8 +481,9 @@ internal static class AzNormalize
         catch(OverflowException){return false;}
     }
     internal static AzReportData Build(string dataset,AzWindow window,DateTimeOffset started,DateTimeOffset observed,
-        IReadOnlyList<IReadOnlyList<AzRaw>> sets,AzPatientKeys keys,TimeZoneInfo z,DateTime asOf,bool correctedServiceControls=false,bool visitKindsR2=false,bool cashCoreR2=false)
+        IReadOnlyList<IReadOnlyList<AzRaw>> sets,AzPatientKeys keys,TimeZoneInfo z,DateTime asOf,bool correctedServiceControls=false,bool visitKindsR2=false,bool cashCoreR2=false,bool cashReportLinksR3=false)
     {
+        Guard.Require(!cashReportLinksR3||cashCoreR2,"AZ_CASH_LINK_REVISION");
         if(dataset==AzPaidPeriod.Dataset)
         {
             Guard.Require(!correctedServiceControls&&!visitKindsR2&&!cashCoreR2,"AZ_CONTROL_REVISION_DATASET");
@@ -511,7 +527,7 @@ internal static class AzNormalize
         }
         if(dataset=="cash_operations_v1")
         {
-            foreach(var group in sets[0].GroupBy(x=>x.NeedInt("ID")))Add(()=>Payment(group.ToArray(),keys,window,z,cashCoreR2));
+            foreach(var group in sets[0].GroupBy(x=>x.NeedInt("ID")))Add(()=>Payment(group.ToArray(),keys,window,z,cashCoreR2,cashReportLinksR3));
         }
         else foreach(var r in sets[0])
             Add(()=>dataset switch{
@@ -537,6 +553,6 @@ internal static class AzNormalize
         // An empty partial result cannot be reinterpreted as a complete zero.
         return new(dataset,window,started,observed,complete&&(!cashCoreR2||cashClosed)?"full_window":"partial_window",
             rows.OrderBy(x=>(string)x["external_id"]!,StringComparer.Ordinal).ToList(),fields){ServiceDiagnostics=diagnosis,ServiceControlsR2=correctedServiceControls,VisitKindsR2=visitKindsR2,CashCoreR2=cashCoreR2,
-            CashObservationComplete=cashCoreR2?complete:null};
+            CashObservationComplete=cashCoreR2?complete:null,CashReportLinksR3=cashReportLinksR3};
     }
 }

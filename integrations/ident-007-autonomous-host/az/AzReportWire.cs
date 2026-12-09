@@ -48,6 +48,7 @@ internal static class AzReportWire
     {
         var allowed=DataKeys[dataset].Split(' ').Append("source_updated_at").Append("source_version").Append("source_status").ToHashSet(StringComparer.Ordinal);
         if(dataset=="service_payment_allocations_v1")allowed.Add("company_id");
+        if(dataset=="cash_operations_v1")allowed.UnionWith(new[]{"cash_bill_match_count","cash_bill_id","cash_bill_provider_id"});
         foreach(var field in row.GetProperty("unavailable_fields").EnumerateArray())Guard.Require(allowed.Contains(Text(field)),"AZ_WIRE_UNAVAILABLE");
         if(row.GetProperty("source_version").ValueKind!=JsonValueKind.Null)
             Guard.Require(Regex.IsMatch(Text(row.GetProperty("source_version"),16),@"\A[0-9a-f]{16}\z"),"AZ_WIRE_VERSION");
@@ -56,7 +57,8 @@ internal static class AzReportWire
     private static void Row(JsonElement row,string dataset,AzWindow window,bool visitKindsR2=false,bool full=false)
     {
         var data=Crm.Fields(row.GetProperty("data"),DataKeys[dataset],
-            dataset=="service_payment_allocations_v1"?"source_status company_id":"source_status");
+            dataset=="service_payment_allocations_v1"?"source_status company_id":
+            dataset=="cash_operations_v1"?"source_status cash_bill_match_count cash_bill_id cash_bill_provider_id":"source_status");
         string id=Text(row.GetProperty("external_id"));
         Unknown(row,data,dataset);
         if(data.TryGetValue("source_status",out var sourceStatus))_ = Text(sourceStatus);
@@ -256,7 +258,9 @@ internal static class AzReportWire
         bool visitKindsR2=dataset=="completed_visits_v1"&&
             AzV2Binding.IsVisitKindsQuery(Text(root.GetProperty("query_sha256")));
         bool cashCoreR2=dataset=="cash_operations_v1"&&
-            Text(root.GetProperty("query_sha256"))==AzV2Binding.CashCoreR2Query;
+            AzV2Binding.IsCashCoreQuery(Text(root.GetProperty("query_sha256")));
+        bool cashLinksR3=dataset=="cash_operations_v1"&&
+            Text(root.GetProperty("query_sha256"))==AzV2Binding.CashLinksR3Query;
         if(dataset=="service_payment_allocations_v1"||(dataset=="cash_operations_v1"&&!cashCoreR2)||
            (dataset=="completed_visits_v1"&&!visitKindsR2))
             Guard.Require(coverage!="full_window","AZ_UNPROVEN_FULL_REPORT");
@@ -278,6 +282,22 @@ internal static class AzReportWire
         foreach(var r in rows)
         {
             Row(r,dataset,window,visitKindsR2,coverage=="full_window");
+            if(dataset=="cash_operations_v1")
+            {
+                var data=r.GetProperty("data");
+                string[] linkFields={"cash_bill_match_count","cash_bill_id","cash_bill_provider_id"};
+                Guard.Require(linkFields.All(k=>data.TryGetProperty(k,out _)==cashLinksR3),"AZ_CASH_LINK_REVISION");
+                if(cashLinksR3)
+                {
+                    var n=data.GetProperty("cash_bill_match_count");
+                    long count=0;
+                    Guard.Require(n.ValueKind==JsonValueKind.Number&&n.TryGetInt64(out count)&&count>=0,"AZ_CASH_BILL_MATCH");
+                    var bill=data.GetProperty("cash_bill_id");var staff=data.GetProperty("cash_bill_provider_id");
+                    Guard.Require(count==1?!Null(bill):Null(bill)&&Null(staff),"AZ_CASH_BILL_MATCH");
+                    Nullable(bill,x=>Prefixed(x,"ord:"));Nullable(staff,x=>Prefixed(x,""));
+                    Guard.Require(Null(data.GetProperty("invoice_id")),"AZ_CASH_NOT_ALLOCATION");
+                }
+            }
             if(cashCoreR2&&(coverage=="full_window"||cashEvidence))
             {
                 var d=r.GetProperty("data");
@@ -321,7 +341,8 @@ internal static class AzReportWire
     {
         Guard.Require(result.ServiceControlsR2==(binding.RevisionQueryHash==AzV2Binding.ServiceControlsR2Query)&&
             result.VisitKindsR2==AzV2Binding.IsVisitKindsQuery(binding.RevisionQueryHash)&&
-            result.CashCoreR2==(binding.RevisionQueryHash==AzV2Binding.CashCoreR2Query),"AZ_CONTROL_REVISION_WIRE");
+            result.CashCoreR2==AzV2Binding.IsCashCoreQuery(binding.RevisionQueryHash)&&
+            result.CashReportLinksR3==(binding.RevisionQueryHash==AzV2Binding.CashLinksR3Query),"AZ_CONTROL_REVISION_WIRE");
         Guard.Require(binding.Dataset==result.Dataset&&first>=1,"AZ_PACK_BINDING");
         var rows=result.Rows.Select(r=>JsonSerializer.SerializeToElement(r)).ToArray();
         string snapshot=Guid.NewGuid().ToString("D");
