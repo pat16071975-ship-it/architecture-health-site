@@ -288,6 +288,15 @@ internal static class AzReportSchedule
     // catches up older priority history. Coverage is never inferred from an
     // attempted (partial) snapshot.
     internal static readonly DateOnly PriorityStart=new(2026,1,1);
+    // Preserve the regular recent-window slot even if older corrections
+    // are pending. Historical correction work uses the same normal outbox.
+    internal static AzWindow? PreferInvoiceChange(AzWindow? normal,AzWindow? correction,DateOnly start,DateOnly todayEnd)
+    {
+        var recentStart=todayEnd.AddDays(-31);if(recentStart<start)recentStart=start;
+        if(normal is not null&&normal.From==recentStart&&normal.End==todayEnd)return normal;
+        return correction??normal;
+    }
+
     internal static AzWindow? Plan(string dataset,DateOnly start,AzV2Packet[] history,DateTimeOffset now,TimeZoneInfo zone)
     {
         if(AzReportQueries.Dictionary(dataset))
@@ -370,5 +379,124 @@ internal static class AzReportSchedule
             from=to;
         }
         return null;
+    }
+}
+
+/* Local invoice change index. No new wire fields or registered query revision.
+ * A digest is an observation of a whole source day, NOT an IDENT RowVersion.
+ * A changed/missing day is re-extracted using the existing report SQL.
+ */
+internal sealed class AzInvoiceDayIndex:IDisposable
+{
+    private readonly IncrementalHash hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+    private readonly SortedDictionary<DateOnly,string> days=new();
+    private DateOnly? current;
+    private bool finished;
+    private void Flush()
+    {
+        if(current is DateOnly day)
+            Guard.Require(days.TryAdd(day,Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant()),"AZ_INVOICE_DAY_DUPLICATE");
+    }
+    internal void Add(DateOnly day,object?[] values)
+    {
+        Guard.Require(!finished&&(!current.HasValue||day>=current.Value),"AZ_INVOICE_INDEX_ORDER");
+        if(current!=day){Flush();current=day;}
+        // JSON arrays delimit individual column values; a raw newline cannot
+        // appear in a serialized JSON string. Preserve the deterministic SQL order.
+        byte[] raw=JsonSerializer.SerializeToUtf8Bytes(values);
+        try{hash.AppendData(raw);hash.AppendData(new byte[]{10});}
+        finally{CryptographicOperations.ZeroMemory(raw);}
+    }
+    internal SortedDictionary<DateOnly,string> Complete()
+    {
+        Guard.Require(!finished,"AZ_INVOICE_INDEX_FINISHED");Flush();finished=true;return days;
+    }
+    public void Dispose()=>hash.Dispose();
+}
+
+internal sealed record AzInvoiceChangeState(DateTimeOffset Scanned,long Acked,
+    SortedDictionary<DateOnly,string> Days,SortedDictionary<DateOnly,long> Pending)
+{
+    internal byte[] Encode(DateOnly start)=>JsonSerializer.SerializeToUtf8Bytes(new{
+        version=1,range_start=Guard.Day(start),scanned_at=AzNormalize.Utc(Scanned),acked_sequence=Acked,
+        days=Days.ToDictionary(x=>Guard.Day(x.Key),x=>x.Value),
+        pending=Pending.ToDictionary(x=>Guard.Day(x.Key),x=>x.Value)});
+
+    internal static AzInvoiceChangeState Decode(byte[] raw,DateOnly start,DateOnly end,long acked,DateTimeOffset now)
+    {
+        using var doc=Guard.Parse(raw);var f=Guard.Object(doc.RootElement,"version","range_start","scanned_at","acked_sequence","days","pending");
+        Guard.Require(Guard.Int(f,"version",1,1)==1&&Guard.Text(f,"range_start")==Guard.Day(start),"AZ_INVOICE_STATE_VERSION");
+        var scanned=AzV2Packet.Time(Guard.Text(f,"scanned_at"));
+        long sequence=Guard.Int(f,"acked_sequence",0,acked);
+        Guard.Require(scanned<=now.AddMinutes(5),"AZ_INVOICE_STATE_CLOCK");
+        var days=new SortedDictionary<DateOnly,string>();var pending=new SortedDictionary<DateOnly,long>();
+        Guard.Require(f["days"].ValueKind==JsonValueKind.Object&&f["pending"].ValueKind==JsonValueKind.Object,"AZ_INVOICE_STATE_SHAPE");
+        DateOnly Day(string name)
+        {
+            var day=Guard.Date(name);
+            Guard.Require(day>=start&&day<end&&name==Guard.Day(day),"AZ_INVOICE_STATE_RANGE");return day;
+        }
+        foreach(var x in f["days"].EnumerateObject())
+        {
+            string digest=x.Value.ValueKind==JsonValueKind.String?x.Value.GetString()!:"";
+            Guard.Require(Guard.Hex(digest)&&days.TryAdd(Day(x.Name),digest),"AZ_INVOICE_STATE_DIGEST");
+        }
+        foreach(var x in f["pending"].EnumerateObject())
+            Guard.Require(pending.TryAdd(Day(x.Name),Guard.Int(x.Value,0,sequence)),"AZ_INVOICE_STATE_PENDING");
+        return new(scanned,sequence,days,pending);
+    }
+
+    private static bool Covers(AzV2Packet packet,DateOnly day)
+        =>packet.From.HasValue&&packet.End.HasValue&&packet.From.Value<=day&&packet.End.Value>day;
+
+    internal static AzInvoiceChangeState Refresh(AzInvoiceChangeState? previous,
+        SortedDictionary<DateOnly,string> fresh,AzV2Packet[] history,long acked,
+        DateOnly start,DateOnly end,DateTimeOffset now)
+    {
+        Guard.Require(start<end&&acked>=0&&history.All(p=>p.Sequence<=acked)&&
+            fresh.All(x=>x.Key>=start&&x.Key<end&&Guard.Hex(x.Value)),"AZ_INVOICE_INDEX_RANGE");
+        var pending=new SortedDictionary<DateOnly,long>();
+        if(previous is null)
+        {
+            // Bootstrap cannot know which delivered invoices changed before
+            // this index existed. Reconcile all previously acknowledged days once.
+            foreach(var p in history)
+            {
+                if(p.From is not DateOnly f||p.End is not DateOnly e)continue;
+                for(var day=f<start?start:f;day<e&&day<end;day=day.AddDays(1))
+                    pending[day]=acked;
+            }
+        }
+        else
+        {
+            Guard.Require(previous.Acked<=acked&&previous.Scanned<=now,"AZ_INVOICE_INDEX_REGRESSION");
+            // Full ACK resolves a dirty day. Partial ACK only defers it until
+            // the next successful scan, preventing tight retries/starvation.
+            foreach(var x in previous.Pending)
+            {
+                Guard.Require(x.Key>=start&&x.Key<end&&x.Value<=previous.Acked,"AZ_INVOICE_PENDING_RANGE");
+                if(!history.Any(p=>p.Sequence>x.Value&&p.Coverage=="full_window"&&Covers(p,x.Key)))
+                    pending[x.Key]=acked;
+            }
+            foreach(var day in previous.Days.Keys.Union(fresh.Keys))
+            {
+                Guard.Require(day>=start&&day<end,"AZ_INVOICE_PREVIOUS_RANGE");
+                if(!previous.Days.TryGetValue(day,out var old)||!fresh.TryGetValue(day,out var next)||old!=next)
+                    pending[day]=acked;
+            }
+        }
+        return new(now,acked,new(fresh),pending);
+    }
+
+    internal AzWindow? Next(AzV2Packet[] history)
+    {
+        // History() contains only final parts of completely ACKed snapshots.
+        // Uncommitted parts, a pending snapshot and lost ACKs cannot clear a day.
+        var candidates=Pending.Where(x=>!history.Any(p=>p.Sequence>x.Value&&Covers(p,x.Key)))
+            .Select(x=>x.Key).ToArray();
+        if(candidates.Length==0)return null;
+        var from=candidates[0];var to=from.AddDays(1);
+        for(int i=1;i<candidates.Length&&candidates[i]==to&&to.DayNumber-from.DayNumber<31;i++)to=to.AddDays(1);
+        return new(from,to);
     }
 }
