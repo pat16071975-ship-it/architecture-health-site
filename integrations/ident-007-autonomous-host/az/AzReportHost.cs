@@ -370,9 +370,13 @@ internal static class AzReportHost
                         var receiver=new AzV2Receiver(b,()=>creds.Token(dataset));resources.Add(receiver);
                         var keys=creds.PatientKeys();resources.Add(keys);
                         AzWindow? plan=null;
+                        AzManualRefresh? refresh=null;
+                        DateTimeOffset nextRefreshPoll=DateTimeOffset.MinValue;
                         var invoiceChanges=dataset=="service_lines_v1"?new AzInvoiceChangeTracker(cfg,b,creds.StoreBinding(b)):null;
                         var cycle=new AzV2Cycle(box,receiver,(_,now)=>{
                             var history=box.History().Where(p=>p.QueryHash==b.ActiveQueryHash).ToArray();
+                            plan=refresh?.Plan(dataset,history,now,cfg.Zone);
+                            if(plan is not null)return true;
                             plan=AzReportSchedule.Plan(dataset,AzReportSchedule.PriorityStart,history,now,cfg.Zone);
                             if(invoiceChanges is not null)plan=invoiceChanges.Plan(plan,history,box.Acked,now,ct);
                             return plan is not null;
@@ -383,8 +387,20 @@ internal static class AzReportHost
                                 ReportServiceDiagnostics(b,result);
                                 return AzReportWire.Pack(b,result,seq,DateTimeOffset.UtcNow);
                             },cancel),()=>DateTimeOffset.UtcNow);
-                        workers.Add(new IndependentStreams.Worker(b.Stream,cancel=>{
-                            creds.VerifyActivation(dataset);return cycle.Tick(cancel);
+                        workers.Add(new IndependentStreams.Worker(b.Stream,async cancel=>{
+                            creds.VerifyActivation(dataset);
+                            var now=DateTimeOffset.UtcNow;
+                            // The optional control read must not stop scheduled
+                            // collection when the server is old or unavailable.
+                            // The ordinary cycle still owns all SQL and ACKs.
+                            if(!box.HasPending&&now>=nextRefreshPoll)
+                            {
+                                nextRefreshPoll=now.AddSeconds(15);
+                                try{refresh=await receiver.Refresh(cancel).ConfigureAwait(false);}
+                                catch(Retry){}
+                                catch(Blocked){}
+                            }
+                            return await cycle.Tick(cancel).ConfigureAwait(false);
                         },code=>Report(b,code,box)));
                     }
                     catch(Exception){Report(b,"BLOCKED_AZ_STARTUP",null);}
