@@ -387,12 +387,12 @@ class ReceiverTests(unittest.TestCase):
             with self.store.connect() as c:
                 a,b,meta=projection.merge_services(manual,c,self.store,policy,doctors,lab,mappings,set())
             self.assertEqual(a,[doctors[0],{"date":"2026-12-03","complete":True,"dentists":{"Dent Doctor":120.0},"clinicDocs":{}},
-                                doctors[1]])
+                                {"date":"2026-12-04","complete":True,"dentists":{"Dent Doctor":500.0},"clinicDocs":{}}])
             self.assertEqual(b,[lab[0],{"date":"2026-12-03","services":120.0,"orders":1},
-                                lab[1]])
+                                {"date":"2026-12-04","services":500.0,"orders":1}])
             self.assertEqual(meta["service_state"],"automatic_ready")
-            self.assertEqual([x["date"] for x in meta["automatic_days"]],["2026-12-03"])
-            self.assertEqual(meta["blocked_days"],["2026-12-04"])
+            self.assertEqual([x["date"] for x in meta["automatic_days"]],["2026-12-03","2026-12-04"])
+            self.assertEqual(meta["blocked_days"],[])
             self.assertEqual(meta["comparison_days"][2]["status"],"different")
             self.assertEqual(meta["comparison_days"][2]["manual_control"],"manual_doctor_mismatch")
             self.assertEqual(meta["comparison_days"][2]["reason"],"MANUAL_CONTROL_MISMATCH")
@@ -402,17 +402,17 @@ class ReceiverTests(unittest.TestCase):
             self.assertFalse(meta["comparison_days"][0]["used_in_report"])
             self.assertEqual(meta["comparison_days"][2]["manual_laboratory"],lab[1])
             self.assertEqual(meta["comparison_days"][2]["automatic_doctors"]["dentists"],{"Dent Doctor":500.0})
-            self.assertFalse(meta["comparison_days"][2]["used_in_report"])
+            self.assertTrue(meta["comparison_days"][2]["used_in_report"])
             self.assertEqual(original,"\n".join(manual.iterdump()))
-            # Existing raw XLSX (Dec 4) without successful manual summary must
-            # block auto promotion, not pass as a day with no manual control.
+            # A damaged manual control remains visible but does not stop
+            # a valid complete IDENT source from supplying the existing cells.
             with self.store.connect() as c:
                 _without_manual, _lab_without_manual, incomplete=projection.merge_services(
                     manual,c,self.store,policy,[],[],mappings,set())
             self.assertEqual(incomplete["comparison_days"][2]["manual_control"],
                              "manual_control_incomplete")
-            self.assertIn("2026-12-04",incomplete["blocked_days"])
-            self.assertNotIn("2026-12-04",[d["date"] for d in incomplete["automatic_days"]])
+            self.assertNotIn("2026-12-04",incomplete["blocked_days"])
+            self.assertIn("2026-12-04",[d["date"] for d in incomplete["automatic_days"]])
             wrong=copy.deepcopy(policy);wrong["provider_links"]={"11":"Unknown"}
             with self.store.connect() as c, self.assertRaises(v2.Rejected):
                 projection.merge_services(manual,c,self.store,wrong,doctors,lab,mappings,set())
@@ -646,10 +646,11 @@ class ReceiverTests(unittest.TestCase):
             self.assertTrue(proof[0]["used_in_report"])
             self.assertEqual(records,{})
             self.assertEqual(list(manual.iterdump()),before)
-            # MTD mismatch must not silently overwrite an existing report.
+            # MTD mismatch is recorded; valid IDENT cash is primary.
             with self.store.connect() as c:
-                out,_=projection.merge_cash_core(manual,c,self.store,policy,{day:{"cashTotal":1}})
-            self.assertEqual(out,{})
+                out,proof=projection.merge_cash_core(manual,c,self.store,policy,{day:{"cashTotal":1}})
+            self.assertEqual(out,{day:expected})
+            self.assertEqual(proof[0]["mtd_control"],"different")
             manual.execute("INSERT INTO cash_receipts_daily VALUES(?,?)",(day,json.dumps(expected)))
             with self.store.connect() as c:
                 out,proof=projection.merge_cash_core(manual,c,self.store,policy,{day:dict(expected,paidServicesTotal=777)})
@@ -658,8 +659,9 @@ class ReceiverTests(unittest.TestCase):
             manual.execute("UPDATE cash_receipts_daily SET payload_json=?",(json.dumps(dict(expected,cashOOO=186641,cashTotal=553991)),))
             with self.store.connect() as c:
                 out,proof=projection.merge_cash_core(manual,c,self.store,policy,{})
-            self.assertEqual(out,{})
+            self.assertEqual(out,{day:expected})
             self.assertEqual(proof[0]["control"],"different")
+            self.assertTrue(proof[0]["used_in_report"])
         broken=copy.deepcopy(receipts[0])
         broken["data"].update(kkm_id=None,kkm_number=None,operation_kind="unknown",status="unknown")
         broken["unavailable_fields"]+=["kkm_id","kkm_number","operation_kind","status"]
@@ -791,9 +793,9 @@ class ReceiverTests(unittest.TestCase):
                 (day,json.dumps({"overall":{day:{"Первичные":3,"Повторные":31,"Отконсультированные":4}}}),"a"*64))
             with self.store.connect() as c:
                 out, proof=projection.merge_completed_visits(manual,c,self.store,policy,source,mappings,set())
-            self.assertEqual(out,{})
+            self.assertEqual((out[day]["primary"],out[day]["repeat"]),(2,35))
             self.assertEqual(proof[0]["control"],"different")
-            self.assertFalse(proof[0]["used_in_report"])
+            self.assertTrue(proof[0]["used_in_report"])
         unknown=copy.deepcopy(visits[0])
         unknown["data"]["visit_kind"]="unknown"
         unknown["unavailable_fields"].append("visit_kind")
@@ -828,6 +830,76 @@ class ReceiverTests(unittest.TestCase):
             with self.store.connect() as c:
                 out,_=projection.merge_completed_visits(manual,c,self.store,policy,{},mappings,set())
             self.assertNotIn("2026-12-03",out)
+
+
+    def test_invoice_amounts_existing_sources_no_payment_reclassification(self):
+        scale=10**10
+        a=service("osr:1",D,"ord:1",amount=100)
+        b=service("osr:2",D,"ord:1",amount=80)
+        c=service("osr:3",D,"ord:2",amount=30)
+        payment=sample("service_payment_allocations_v1")
+        payment["data"]["amount"]="100.0000000000"
+        receipt=sample("cash_operations_v1")
+        receipt["data"]["amount"]="90.0000000000"
+        invoices,unassigned,outside=projection.invoice_amounts([a,b,c],[payment],[receipt])
+        self.assertEqual((invoices["ord:1"]["billed"],invoices["ord:1"]["paid"],
+            invoices["ord:1"]["remaining_after_identified"]),(180*scale,100*scale,80*scale))
+        self.assertEqual(invoices["ord:2"]["remaining_after_identified"],30*scale)
+        self.assertEqual((unassigned,outside),(90*scale,0))
+        # A payment made after the original bill is still applied to that
+        # exact linked invoice, with no change of the original bill date.
+        later=copy.deepcopy(payment);later["data"]["recognition_date"]="2026-12-04"
+        bills,_,_=projection.invoice_amounts([a,b,c],[later],[])
+        self.assertEqual(bills["ord:1"]["paid"],100*scale)
+        # No payment is invented from the same amount, patient or provider.
+        receipt["data"]["amount"]="180.0000000000"
+        bills,unassigned,_=projection.invoice_amounts([a,b,c],[],[receipt])
+        self.assertEqual(bills["ord:1"]["paid"],0)
+        self.assertEqual(unassigned,180*scale)
+        # Explicit invoice evidence, if supplied by a future source, can use
+        # the same arithmetic for partial payments, corrections and advances.
+        direct=copy.deepcopy(receipt);direct["data"].update(invoice_id="ord:1",amount="50.0000000000")
+        bills,_,_=projection.invoice_amounts([a,b,c],[later],[direct])
+        self.assertEqual(bills["ord:1"]["remaining_after_identified"],30*scale)
+        correction=copy.deepcopy(direct);correction["external_id"]="pi:2"
+        correction["data"]["amount"]="-10.0000000000"
+        bills,_,_=projection.invoice_amounts([a,b,c],[later],[direct,correction])
+        self.assertEqual(bills["ord:1"]["remaining_after_identified"],40*scale)
+        direct["data"]["amount"]="100.0000000000"
+        bills,_,_=projection.invoice_amounts([a,b,c],[later],[direct])
+        self.assertEqual((bills["ord:1"]["remaining_after_identified"],bills["ord:1"]["overpaid"]),
+                         (-20*scale,20*scale))
+        with self.assertRaises(v2.Rejected):
+            projection.invoice_amounts([a,b,c],[later,later],[])
+        wrong=copy.deepcopy(later);wrong["data"]["invoice_id"]="ord:2"
+        with self.assertRaises(v2.Rejected):
+            projection.invoice_amounts([a,b,c],[wrong],[])
+
+    def test_invoice_amounts_project_uses_automatic_bills_without_manual_match(self):
+        start="2026-12-01"
+        end="2026-12-03"
+        a=service("osr:1",start,"ord:1",amount=100)
+        b=service("osr:2",D,"ord:2",amount=80)
+        self.send(self.parts("service_lines_v1",[[a,b]],start=start,end=end)[0])
+        allocation=sample("service_payment_allocations_v1")
+        allocation["data"]["amount"]="90.0000000000"
+        self.send(self.parts("service_payment_allocations_v1",[[allocation]],start=start,end=end)[0])
+        receipt=sample("cash_operations_v1")
+        self.send(self.parts("cash_operations_v1",[[receipt]],start=start,end=end)[0])
+        source={D:{"date":D,"serviceBilled":999,"serviceDebtClosing":123,"paidServicesTotal":456}}
+        with self.store.connect() as c:
+            meta=projection.project_invoice_amounts(c,self.store,{"activate_from":start},source)
+        self.assertEqual(meta["coverage"],"partial")
+        self.assertEqual(source[D]["serviceBilled"],180.0)
+        self.assertEqual((source[D]["serviceDebtClosing"],source[D]["paidServicesTotal"]),(123,456))
+        self.assertEqual(meta["days"][0]["identified_paid"],"90.0000000000")
+        self.assertEqual(meta["days"][0]["remaining_after_identified"],"10.0000000000")
+        self.assertEqual(meta["days"][1]["identified_paid"],"0.0000000000")
+        self.assertEqual(meta["days"][1]["manual_billed_control"],"different")
+        self.assertTrue(meta["days"][1]["used_in_report"])
+        self.assertEqual(meta["unassigned_cash_net"],"90.0000000000")
+        self.assertNotIn(PATIENT,json.dumps(meta))
+        self.assertNotIn("ord:1",json.dumps(meta))
 
     def test_unregistered_https_routes_are_closed(self):
         app=Flask(__name__)
