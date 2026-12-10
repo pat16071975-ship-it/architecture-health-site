@@ -951,7 +951,7 @@ def configured_paid_period_store(base):
         base, Store(Path(path), Registration(private_config(config))))
 
 
-def register(app, receiver=None, clock=None, paid_receiver=None):
+def register(app, receiver=None, clock=None, paid_receiver=None, refresh_lookup=None):
     """Machine-only endpoints. The existing v1 routes are not registered here."""
     def respond(value,status=200):
         return Response(canonical(value),status=status,mimetype="application/json",
@@ -980,6 +980,13 @@ def register(app, receiver=None, clock=None, paid_receiver=None):
                 store=validate_paid_period_registration(store,q08)
                 sid=store.reg.authenticate(header)
             need(not request.headers.get("Content-Encoding") and not request.headers.get("Transfer-Encoding"),"TRANSPORT",400)
+            if is_status and request.args.getlist("refresh")==["1"]:
+                need(set(request.args)=={"stream_id","refresh"} and request.args.getlist("stream_id")==[sid],
+                     "STATUS_BINDING",401)
+                need(refresh_lookup is not None,"REFRESH_UNAVAILABLE",404)
+                value=refresh_lookup(store, clock() if clock else datetime.now(timezone.utc))
+                return respond({"source_id":store.reg.source,"stream_id":sid,
+                                "dataset":store.reg.streams[sid]["dataset"],**value})
             if is_status:
                 need(set(request.args)=={"stream_id"} and request.args.getlist("stream_id")==[sid],
                      "STATUS_BINDING",401)
