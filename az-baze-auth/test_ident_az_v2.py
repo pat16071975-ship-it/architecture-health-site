@@ -1518,6 +1518,111 @@ class ReceiverTests(unittest.TestCase):
             a,b,meta=projection.project(None,d,l,{},set())
             self.assertIs(a,d);self.assertIs(b,l);self.assertIsNone(meta)
 
+    def test_manual_refresh_windows_and_coalescing(self):
+        import ident_az_refresh as refresh
+        from datetime import date, timedelta
+        self.assertEqual(refresh.windows("cash_operations_v1",date(2026,12,1)),
+                         [(date(2026,12,1),date(2026,12,2))])
+        self.assertEqual(refresh.windows(v2.PAID_PERIOD_DATASET,date(2026,12,1)),
+                         [(date(2026,12,1),date(2026,12,2)),(date(2026,11,1),date(2026,12,1))])
+        conn=sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        refresh.init_schema(conn)
+        conn.commit()
+        first,created=refresh.enqueue(conn,(self.store,),1,NOW)
+        second,repeated=refresh.enqueue(conn,(self.store,),2,NOW+timedelta(seconds=30))
+        self.assertTrue(created)
+        self.assertFalse(repeated)
+        self.assertEqual(first,second)
+        self.assertEqual(first["state"],"pending")
+        self.assertEqual(first["received"],0)
+        self.assertEqual(refresh.machine_request(conn,self.reg.source,NOW)["requested_at"],first["requested_at"])
+        self.assertIsNone(refresh.machine_request(conn,ident(999),NOW)["requested_at"])
+        self.assertIsNone(refresh.machine_request(conn,self.reg.source,NOW+refresh.TTL)["requested_at"])
+        self.assertEqual(refresh.read_status(conn,(self.store,),NOW+refresh.TTL)["state"],"expired")
+        with self.store.connect() as c:
+            self.assertEqual(c.execute("SELECT count(*) FROM batches").fetchone()[0],0)
+
+    def test_manual_refresh_observations_and_explicit_permission(self):
+        import ident_az_refresh as refresh
+        import app as app_core
+        from datetime import timedelta
+        with patch.object(app_core,"explicit_permissions",return_value=set()):
+            self.assertNotIn("reports_ident_refresh",app_core.user_permissions({"id":1,"is_admin":1}))
+        with patch.object(app_core,"explicit_permissions",return_value={"reports","reports_ident_refresh"}):
+            self.assertIn("reports_ident_refresh",app_core.user_permissions({"id":1,"is_admin":0}))
+        conn=sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        refresh.init_schema(conn)
+        conn.commit()
+        ds="providers_v1"
+        self.send(self.parts(ds,[[provider()]])[0])
+        pending,_=refresh.enqueue(conn,(self.store,),1,NOW)
+        self.assertEqual(pending["received"],0)
+        observed=NOW+timedelta(seconds=1)
+        p=self.parts(ds,[[provider()]],seq=2,observed=refresh._utc(observed))[0]
+        self.store.ingest(p["stream_id"],encoded(p),observed)
+        status=refresh.read_status(conn,(self.store,),observed)
+        self.assertEqual(status["received"],1)
+        self.assertEqual(status["partial"],0)
+        self.assertEqual(status["state"],"pending")
+
+    def test_manual_refresh_machine_auth_and_unchanged_legacy_status(self):
+        import ident_az_refresh as refresh
+        conn=sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        refresh.init_schema(conn)
+        conn.commit()
+        refresh.enqueue(conn,(self.store,),1,NOW)
+        app=Flask(__name__)
+        v2.register(app,self.store,clock=lambda:NOW,
+                    refresh_lookup=lambda store,now:refresh.machine_request(conn,store.reg.source,now))
+        client=app.test_client()
+        ds="cash_operations_v1"
+        url=v2.ROUTE+"/status?refresh=1&stream_id="+self.sids[ds]
+        self.assertEqual(client.get(url,base_url="https://az-baze.ru").status_code,401)
+        self.assertEqual(client.get(url,base_url="http://az-baze.ru",headers=self.header(ds)).status_code,400)
+        self.assertEqual(client.get(url,base_url="https://az-baze.ru",headers=self.header("providers_v1")).status_code,401)
+        response=client.get(url,base_url="https://az-baze.ru",headers=self.header(ds))
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json["stream_id"],self.sids[ds])
+        self.assertEqual(response.json["local_day"],"2026-12-04")
+        self.assertIsNotNone(response.json["requested_at"])
+        status=client.get(v2.ROUTE+"/status?stream_id="+self.sids[ds],base_url="https://az-baze.ru",headers=self.header(ds))
+        self.assertEqual(status.status_code,200)
+        self.assertNotIn("requested_at",status.json)
+        self.assertEqual(client.get(url+"&refresh=1",base_url="https://az-baze.ru",headers=self.header(ds)).status_code,401)
+
+    def test_manual_refresh_user_right_csrf_and_header(self):
+        from flask import g,request,abort
+        import ident_az_refresh as refresh
+        conn=sqlite3.connect(":memory:")
+        self.addCleanup(conn.close)
+        refresh.init_schema(conn)
+        conn.commit()
+        app=Flask(__name__)
+        @app.before_request
+        def principal():
+            g.user={"id":1} if request.headers.get("User") else None
+        def csrf():
+            if request.headers.get("X-CSRF-Token")!="synthetic":
+                abort(400)
+        refresh.register_user_routes(app,lambda:conn,lambda:request.headers.get("User")=="allowed",
+                                     csrf,lambda *a,**k:None,stores=lambda:(self.store,),clock=lambda:NOW)
+        client=app.test_client()
+        self.assertEqual(client.post(refresh.API).status_code,401)
+        self.assertEqual(client.post(refresh.API,headers={"User":"reports_only"}).status_code,403)
+        self.assertEqual(client.post(refresh.API,headers={"User":"allowed"}).status_code,400)
+        self.assertEqual(client.post(refresh.API,headers={"User":"allowed","X-CSRF-Token":"synthetic"},data="{}").status_code,400)
+        result=client.post(refresh.API,headers={"User":"allowed","X-CSRF-Token":"synthetic"})
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(result.json["state"],"pending")
+        self.assertEqual(client.get(refresh.API,headers={"User":"reports_only"}).status_code,403)
+        html=refresh.render_button('<div class="toolbar-actions"></div></body>')
+        self.assertIn('id="identRefreshBtn"',html)
+        self.assertIn('Обновить данные',html)
+        self.assertEqual(conn.execute("SELECT count(*) FROM ident_az_refresh_request_v1").fetchone()[0],1)
+
 
 if __name__=="__main__":
     unittest.main()

@@ -20,6 +20,7 @@ import management_lab
 import management_lab_recovery
 import ident_az_v2
 import ident_az_reports
+import ident_az_refresh
 
 MANAGEMENT_KEY = "az-management-report-v1"
 MANAGEMENT_STAFF_LAYOUT_KEY = "az-management-staff-layout-v1"
@@ -75,6 +76,7 @@ def _ensure_schema():
     conn = sqlite3.connect(DB_PATH)
     try:
         conn.executescript(REPORT_SCHEMA)
+        ident_az_refresh.init_schema(conn)
         conn.commit()
     finally:
         conn.close()
@@ -1510,6 +1512,8 @@ init();"""
     if count != 1:
         raise RuntimeError("report init patch failed")
 
+    if _can_request_ident_refresh():
+        html = ident_az_refresh.render_button(html)
     return html
 
 
@@ -1543,10 +1547,19 @@ def _management_rows_from_backup(raw_value):
     return rows
 
 
+def _can_request_ident_refresh():
+    user = getattr(g, "user", None)
+    if not user:
+        return False
+    rights = user_permissions(user)
+    return "reports" in rights and (is_owner(user) or "reports_ident_refresh" in rights)
+
+
 def register_report_storage(app):
     _ensure_schema()
     advertising_report.register_advertising_report(app)
-    ident_az_v2.register(app)
+    ident_az_v2.register(app, refresh_lookup=lambda store, now: ident_az_refresh.machine_request(db(), store.reg.source, now))
+    ident_az_refresh.register_user_routes(app, db, _can_request_ident_refresh, _require_api_csrf, audit)
 
     @app.before_request
     def serve_report_pages():

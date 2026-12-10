@@ -34,6 +34,7 @@ OWNER_EMAIL = os.environ.get("AZBAZE_OWNER_EMAIL", "").strip().lower()
 
 SECTIONS = [
     ("reports", "Отчёты"),
+    ("reports_ident_refresh", "Управленческий учёт — принудительное обновление IDENT"),
     ("knowledge", "База знаний"),
     ("accounting", "УЧЕТ"),
     ("medical_supplies_edit", "Медрасходка — все изменения (совместимость с прежним доступом)"),
@@ -63,7 +64,7 @@ ACCOUNTING_SECTIONS = {
 }
 
 SECTION_KEYS = {key for key, _ in SECTIONS} | SURVEY_PERMISSION_KEYS | NN_PERMISSION_KEYS
-EXPLICIT_PERMISSION_KEYS = set(SURVEY_PERMISSION_KEYS) | set(NN_PERMISSION_KEYS)
+EXPLICIT_PERMISSION_KEYS = set(SURVEY_PERMISSION_KEYS) | set(NN_PERMISSION_KEYS) | {"reports_ident_refresh"}
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
