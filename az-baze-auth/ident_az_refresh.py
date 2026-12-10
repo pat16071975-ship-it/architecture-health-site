@@ -16,6 +16,19 @@ TTL = timedelta(hours=2)
 COALESCE = timedelta(minutes=1)
 PRIORITY_START = date(2026, 1, 1)
 API = "/api/reports/ident-refresh"
+PERMISSION = "reports_ident_refresh"
+
+
+def register_permission():
+    # Native app permission registry, as used by other registered modules.
+    # The existing form iterates SECTIONS and persists explicit string keys.
+    # No automatic grants or changes to the installed app/clinical source.
+    import app as app_core
+    if not any(key == PERMISSION for key, _ in app_core.SECTIONS):
+        idx = next(i for i, (key, _) in enumerate(app_core.SECTIONS) if key == "reports")
+        app_core.SECTIONS.insert(idx+1,(PERMISSION,"Управленческий учёт — принудительное обновление IDENT"))
+    app_core.SECTION_KEYS.add(PERMISSION)
+    app_core.EXPLICIT_PERMISSION_KEYS.add(PERMISSION)
 
 def init_schema(conn):
     conn.execute("""CREATE TABLE IF NOT EXISTS ident_az_refresh_request_v1 (

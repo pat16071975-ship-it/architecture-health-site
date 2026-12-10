@@ -1547,6 +1547,9 @@ class ReceiverTests(unittest.TestCase):
         import ident_az_refresh as refresh
         import app as app_core
         from datetime import timedelta
+        refresh.register_permission()
+        refresh.register_permission()
+        self.assertEqual(sum(key==refresh.PERMISSION for key,_ in app_core.SECTIONS),1)
         with patch.object(app_core,"explicit_permissions",return_value=set()):
             self.assertNotIn("reports_ident_refresh",app_core.user_permissions({"id":1,"is_admin":1}))
         with patch.object(app_core,"explicit_permissions",return_value={"reports","reports_ident_refresh"}):
