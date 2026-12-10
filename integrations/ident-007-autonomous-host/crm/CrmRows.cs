@@ -16,7 +16,7 @@ internal static class CrmRows
         "last_name first_name patronymic birth_date birth_year external_card_number replacement_external_id",
         "email gender source_gender first_visit_date last_visit_date completed_visit_count related_practitioner_ids",
         "last_name first_name patronymic specialties rooms","","",
-        "source_created_at completed_at source_visit_type rescheduled_from_external_id rescheduled_to_external_id"};
+        "source_created_at completed_at source_visit_type rescheduled_from_external_id rescheduled_to_external_id previous_completed_appointment_external_id previous_completed_ended_at"};
     private static readonly string[] Nested={
         "phones.raw phones.relation phones.is_primary",
         "visit_summary_coverage.kind visit_summary_coverage.from visit_summary_coverage.to_exclusive",
@@ -157,10 +157,46 @@ internal static class CrmRows
         }
         return id;
     }
+
+    // Only the pinned revision may carry the new pair. Both absent with
+    // unavailable means ambiguous evidence; both null means no qualifying
+    // previous completed visit in the same branch. Never a cycle ID.
+    internal static void ValidateVisitEvidence(JsonElement row,string id,DateTimeOffset asOf,bool revised)
+    {
+        const string pk="previous_completed_appointment_external_id",at="previous_completed_ended_at";
+        var d=row.GetProperty("data");
+        var missing=row.GetProperty("unavailable_fields").EnumerateArray().Select(x=>Crm.T(x)).ToHashSet(StringComparer.Ordinal);
+        bool hasId=d.TryGetProperty(pk,out var priorId),hasAt=d.TryGetProperty(at,out var priorAt);
+        if(!revised)
+        {
+            Guard.Require(!hasId&&!hasAt&&!missing.Contains(pk)&&!missing.Contains(at),"CRM_VISIT_REVISION_REQUIRED");
+            return;
+        }
+        Guard.Require(hasId==hasAt&&missing.Contains(pk)==missing.Contains(at)&&hasId!=missing.Contains(pk),"CRM_PRIOR_VISIT_PAIR");
+        if(hasId)
+        {
+            bool empty=priorId.ValueKind==JsonValueKind.Null;
+            Guard.Require(empty==(priorAt.ValueKind==JsonValueKind.Null),"CRM_PRIOR_VISIT_NULL");
+            if(!empty)
+            {
+                var started=d.GetProperty("actual_started_at");
+                var anchor=Crm.Time(started.ValueKind==JsonValueKind.Null?d.GetProperty("starts_at"):started);
+                var ended=Crm.Time(priorAt);
+                Guard.Require(Crm.IntId(Crm.Id(priorId))>0&&Crm.Id(priorId)!=id&&ended<anchor&&ended<asOf,"CRM_PRIOR_VISIT_EVIDENCE");
+            }
+        }
+        if(d.TryGetProperty("source_visit_type",out var kind))
+        {
+            Crm.Enum(kind,"primary","repeat","consulted");
+            Guard.Require(Crm.T(d.GetProperty("status"))=="done"&&!missing.Contains("source_visit_type"),"CRM_VISIT_KIND_EVIDENCE");
+        }
+        else Guard.Require(missing.Contains("source_visit_type"),"CRM_VISIT_KIND_UNAVAILABLE");
+    }
 }
 
 internal sealed class CrmRaw(Dictionary<string,object?> columns)
 {
+    internal bool Has(string name)=>columns.ContainsKey(name);
     internal object? Get(string name)=>columns.TryGetValue(name,out var v)?v:throw new Blocked("CRM_SQL_COLUMN");
     internal string? Str(string name)=>Get(name) switch{null=>null,string s=>s,_=>throw new Blocked("CRM_SQL_TYPE")};
     internal int? Int(string name)=>Get(name) switch{null=>null,int n=>n,byte n=>n,_=>throw new Blocked("CRM_SQL_TYPE")};
@@ -353,7 +389,30 @@ internal static class CrmNormalize
             b.Put(k,b.TimeValue(t,k,z));
         string status=AppointmentStatus(arrived,start,end,cancelled,reason,asOf);
         if(new[]{"arrived_at","actual_started_at","actual_ended_at","cancelled_at"}.Any(b.Missing.Contains))status="unknown";
-        b.Put("status",status);b.Unknown("source_status",null);b.Unavailable("source_visit_type");
+        b.Put("status",status);b.Unknown("source_status",null);
+        // Same previously compared IDENT classification used by completed
+        // visits in AZ BAZE, with no modification to its financial pipeline.
+        string kind="unknown";
+        if(status=="done"&&r.Has("FirstConsultation")&&r.Has("FirstTreat"))
+            kind=AzNormalize.VisitKind(start!.Value,end!.Value,r.Date("PlanStart"),
+                r.Date("FirstConsultation"),r.Date("FirstTreat"));
+        if(kind=="unknown")b.Unavailable("source_visit_type");
+        else b.Put("source_visit_type",kind);
+
+        // A chronology link is independent of transfers and treatment plans.
+        // Tied latest end timestamps or invalid evidence stay unavailable.
+        if(r.Has("prior_count"))
+        {
+            const string pk="previous_completed_appointment_external_id",at="previous_completed_ended_at";
+            long n=r.Long("prior_count");string? priorId=r.MaybeKey("prior_id");
+            DateTime? priorEnd=r.Date("prior_ended_at");
+            if(n==0&&priorId is null&&priorEnd is null){b.Put(pk,null);b.Put(at,null);}
+            else if(n==1&&priorId is not null&&Crm.IntId(priorId)>0&&priorId!=r.Key("ID")&&
+                priorEnd.HasValue&&priorEnd.Value<asOf&&priorEnd.Value<(start??r.NeedDate("PlanStart"))&&
+                b.TimeValue(priorEnd,at,z) is string previousAt)
+            {b.Put(pk,priorId);b.Put(at,previousAt);}
+            else{b.Unavailable(pk);b.Unavailable(at);}
+        }
         b.Put("source_cancel_reason_id",reason.HasValue?Crm.Id(reason.Value):null);
         b.Put("source_created_at",b.TimeValue(r.Date("ReceptionAdded"),"source_created_at",z));
         if(status=="done")b.Put("completed_at",b.Data["actual_ended_at"]);

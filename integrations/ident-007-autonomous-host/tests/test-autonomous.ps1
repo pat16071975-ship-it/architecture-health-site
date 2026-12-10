@@ -28,6 +28,10 @@ $approvedPr=$approvedPr -or ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and
 $approvedPr=$approvedPr -or ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and
     $env:GITHUB_HEAD_REF -ceq 'feat/ident007-manual-finance-refresh-20261210' -and
     $env:GITHUB_BASE_REF -ceq 'feat/ident007-az-q08-source-20261207')
+# Exact combined Q6 R2/finance PR pair; existing hosted LAB_ONLY guard unchanged.
+$approvedPr=$approvedPr -or ($env:GITHUB_EVENT_NAME -ceq 'pull_request' -and
+    $env:GITHUB_HEAD_REF -ceq 'feat/ident007-q6-r2-on-pr333-20261210' -and
+    $env:GITHUB_BASE_REF -ceq 'feat/ident007-manual-finance-refresh-20261210')
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows' -or
    $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
    (-not (($env:GITHUB_REF -cin $allowedRefs) -or $approvedPr))){throw 'DISPOSABLE_ONLY'}
