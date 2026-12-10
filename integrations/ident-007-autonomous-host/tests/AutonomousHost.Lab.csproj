@@ -67,6 +67,7 @@
     <EmbeddedResource Include="../crm/sql/q4.sql" LogicalName="ident.crm.q4.sql" />
     <EmbeddedResource Include="../crm/sql/q5.sql" LogicalName="ident.crm.q5.sql" />
     <EmbeddedResource Include="../crm/sql/q6.sql" LogicalName="ident.crm.q6.sql" />
+    <EmbeddedResource Include="../crm/sql/q6_visit_evidence_r2.sql" LogicalName="ident.crm.q6.visit-evidence-r2.sql" />
     <Compile Include="../../ident-007-05-handoff/ProtectedBootstrap.cs" Link="ProtectedBootstrap.cs" />
     <Compile Include="../../ident-007-04-history-queue/HistoryQueueBridge.cs" Link="HistoryQueueBridge.cs" />
     <Compile Include="../../ident-007-03-windows-executor/HistoricalSqlExecutor.cs" Link="HistoricalSqlExecutor.cs" />
