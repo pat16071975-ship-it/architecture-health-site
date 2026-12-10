@@ -509,8 +509,43 @@ internal static class AzReportLab
         Reject(()=>AzReportWire.Pack(b,result with{Coverage="full_window"},1,Now),"Q08_UNPROVEN_FULL");
         Console.WriteLine("AZ_Q08_SOURCE=PASS; SIGNED_MOVEMENTS=PASS; STAFF_ADVANCE=PASS; DIRECTION_PRIORITY=PASS; EXACT_RATIO=PASS; NATIVE_ROUNDING=PASS; AMBIGUOUS_ROUNDING_REJECTED=PASS; INITIAL_ADVANCE=PASS; TRANSFERS=PASS; RETURN_MOVEMENT=PASS; RETURN_ONCE=PASS; DEFERRED_PAYMENT_VALUE_UNAVAILABLE=PASS; CANCELED_PENDING=PASS; CORRECTION_PERIOD=PASS; AMBIGUOUS_CORRECTIONS_REJECTED=PASS; OLD_NEW_PERIOD=PASS; HMAC=PASS; PARTIAL_ONLY=YES; QUERY_SHA256="+b.QueryHash);
     }
+    private static void ManualRefresh()
+    {
+        var b=Bind("cash_operations_v1");
+        var day=Guard.LocalDay(Now,Zone);
+        byte[] request=JsonSerializer.SerializeToUtf8Bytes(new{source_id=b.Source,stream_id=b.Stream,
+            dataset=b.Dataset,requested_at=AzNormalize.Utc(Now),local_day=Guard.Day(day)});
+        var cmd=AzManualRefresh.Parse(request,b,Now)??throw new Blocked("LAB_AZ_REFRESH_PARSE");
+        var month=new DateOnly(day.Year,day.Month,1);
+        var closed=cmd.Plan(b.Dataset,Array.Empty<AzV2Packet>(),Now,Zone);
+        Check(closed==new AzWindow(month,day),"REFRESH_CLOSED_MTD");
+        AzV2Packet Acked(AzWindow x,DateTimeOffset observed)=>new("batch",1,"snapshot",1,1,0,0,
+            observed,"","", "full_window",Array.Empty<string>()){From=x.From,End=x.End};
+        var today=new AzWindow(day,day.AddDays(1));
+        var old=Acked(closed!,Now.AddSeconds(-1));
+        Check(cmd.Plan(b.Dataset,new[]{old},Now,Zone)==closed,"REFRESH_OLD_ACK_NOT_ENOUGH");
+        var fresh=Acked(closed!,Now);
+        Check(cmd.Plan(b.Dataset,new[]{fresh},Now,Zone)==today,"REFRESH_CASH_OPEN_DAY");
+        Check(cmd.Plan(b.Dataset,new[]{fresh,Acked(today,Now)},Now,Zone) is null,"REFRESH_RESTART_NO_DUPLICATE");
+        Check(cmd.Plan(b.Dataset,Array.Empty<AzV2Packet>(),Now+AzManualRefresh.Lifetime,Zone) is null,"REFRESH_EXPIRED");
+        Check(cmd.Plan("providers_v1",Array.Empty<AzV2Packet>(),Now,Zone)==AzWindow.Dictionary(),"REFRESH_DICTIONARY");
+        Check(cmd.Plan("service_lines_v1",Array.Empty<AzV2Packet>(),Now,Zone)==new AzWindow(month,day.AddDays(1)),"REFRESH_SERVICES");
+        var q08=cmd.Plan(AzPaidPeriod.Dataset,Array.Empty<AzV2Packet>(),Now,Zone);
+        Check(q08==new AzWindow(month,day.AddDays(1)),"REFRESH_Q08_CURRENT");
+        Check(cmd.Plan(AzPaidPeriod.Dataset,new[]{Acked(q08!,Now)},Now,Zone)==new AzWindow(month,day),"REFRESH_Q08_CLOSED");
+        var nextMonth=new DateTimeOffset(2026,12,1,4,0,0,TimeSpan.Zero);
+        var firstDay=new DateOnly(2026,12,1);
+        var first=new AzManualRefresh(nextMonth,firstDay);
+        Check(first.Plan(b.Dataset,Array.Empty<AzV2Packet>(),nextMonth,Zone)==new AzWindow(firstDay,firstDay.AddDays(1)),"REFRESH_FIRST_DAY");
+        var bad=JsonSerializer.SerializeToUtf8Bytes(new{source_id=b.Source,stream_id=Guid.NewGuid().ToString("D"),
+            dataset=b.Dataset,requested_at=AzNormalize.Utc(Now),local_day=Guard.Day(day)});
+        Reject(()=>AzManualRefresh.Parse(bad,b,Now),"REFRESH_WRONG_STREAM");
+        Console.WriteLine("AZ_MANUAL_REFRESH=PASS; BOUND_REQUEST=PASS; ACK_DEDUP=PASS; FIXED_WINDOWS=PASS; EXPIRY=PASS");
+    }
+
     internal static async Task Run()
     {
+        ManualRefresh();
         using var keys=new AzPatientKeys(Org,Source,Enumerable.Repeat((byte)7,32).ToArray());
         TestPaidPeriod(keys);
         // Month boundary, exact MTD endpoints and closed-day cadence.

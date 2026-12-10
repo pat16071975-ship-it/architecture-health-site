@@ -30,10 +30,10 @@ internal sealed class AzV2Receiver:IAzV2Receiver,IDisposable
     internal static AzV2Receiver Synthetic(AzV2Binding b,Func<byte[]> token,HttpMessageHandler handler)
     {Guard.Require(b.Origin.Host.EndsWith(".invalid",StringComparison.Ordinal),"V2_LAB_ORIGIN");return new(b,token,handler);}
 #endif
-    private async Task<byte[]> Request(HttpMethod method,string route,byte[]? payload,CancellationToken ct)
+    private async Task<byte[]> Request(HttpMethod method,string route,byte[]? payload,CancellationToken ct,bool optionalRefresh=false)
     {
         using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(TimeSpan.FromSeconds(60));
+        timeout.CancelAfter(TimeSpan.FromSeconds(optionalRefresh?8:60));
         byte[] token=readToken();
         try
         {
@@ -53,6 +53,7 @@ internal sealed class AzV2Receiver:IAzV2Receiver,IDisposable
             }
             using var response=await client.SendAsync(req,HttpCompletionOption.ResponseHeadersRead,timeout.Token).ConfigureAwait(false);
             int status=(int)response.StatusCode;
+            if(optionalRefresh&&status==404)return Array.Empty<byte>();
             if(status==429||status>=500)throw new Retry("V2_RECEIVER_TEMPORARY");
             if(status!=200)throw new Blocked("V2_RECEIVER_REJECTED");
             Guard.Require(response.Content.Headers.ContentType?.MediaType=="application/json"&&
@@ -81,6 +82,12 @@ internal sealed class AzV2Receiver:IAzV2Receiver,IDisposable
     {
         byte[] raw=await Request(HttpMethod.Get,"status?stream_id="+b.Stream,null,ct).ConfigureAwait(false);
         try{return AzV2Packet.ParseStatus(raw,b,DateTimeOffset.UtcNow);}
+        finally{CryptographicOperations.ZeroMemory(raw);}
+    }
+    internal async Task<AzManualRefresh?> Refresh(CancellationToken ct)
+    {
+        byte[] raw=await Request(HttpMethod.Get,"status?refresh=1&stream_id="+b.Stream,null,ct,true).ConfigureAwait(false);
+        try{return raw.Length==0?null:AzManualRefresh.Parse(raw,b,DateTimeOffset.UtcNow);}
         finally{CryptographicOperations.ZeroMemory(raw);}
     }
     public Task<byte[]> Send(byte[] raw,CancellationToken ct)=>Request(HttpMethod.Post,"batches",raw,ct);

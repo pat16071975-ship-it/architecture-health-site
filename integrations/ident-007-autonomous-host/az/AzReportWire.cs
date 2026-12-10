@@ -386,6 +386,66 @@ internal static class AzReportWire
     }
 }
 
+// Optional, bound command on the existing authenticated AZ HTTPS channel.
+// The server supplies only its request time and corresponding clinic day;
+// all datasets, date windows, query resources and sequence rules remain local.
+internal sealed record AzManualRefresh(DateTimeOffset Requested,DateOnly Day)
+{
+    internal static readonly TimeSpan Lifetime=TimeSpan.FromHours(2);
+    internal static AzManualRefresh? Parse(byte[] raw,AzV2Binding b,DateTimeOffset now)
+    {
+        using var doc=Guard.Parse(raw,8192);
+        var d=Guard.Object(doc.RootElement,"source_id","stream_id","dataset","requested_at","local_day");
+        Guard.Require(Guard.Text(d,"source_id")==b.Source&&Guard.Text(d,"stream_id")==b.Stream&&
+            Guard.Text(d,"dataset")==b.Dataset,"AZ_REFRESH_BINDING");
+        if(d["requested_at"].ValueKind==JsonValueKind.Null)
+        {
+            Guard.Require(d["local_day"].ValueKind==JsonValueKind.Null,"AZ_REFRESH_EMPTY");
+            return null;
+        }
+        var requested=AzV2Packet.Time(Guard.Text(d,"requested_at"));
+        var day=Guard.LocalDay(requested,Guard.Zone(b.Zone));
+        Guard.Require(requested<=now.AddMinutes(5)&&Guard.Text(d,"local_day")==Guard.Day(day),
+            "AZ_REFRESH_TIME");
+        return now>=requested+Lifetime?null:new(requested,day);
+    }
+
+    private IEnumerable<AzWindow> Windows(string dataset)
+    {
+        var start=new DateOnly(Day.Year,Day.Month,1);
+        var end=Day.AddDays(1);
+        if(AzReportQueries.Dictionary(dataset))
+        {yield return AzWindow.Dictionary();yield break;}
+        if(dataset==AzPaidPeriod.Dataset)
+        {
+            yield return new(start,end);
+            var yesterday=Day.AddDays(-1);
+            if(yesterday>=AzReportSchedule.PriorityStart)
+                yield return new(new DateOnly(yesterday.Year,yesterday.Month,1),Day);
+            yield break;
+        }
+        if(dataset is "cash_operations_v1" or "completed_visits_v1")
+        {
+            if(start<Day)yield return new(start,Day);
+            yield return new(Day,end);
+            yield break;
+        }
+        Guard.Require(AzReportQueries.Datasets.Contains(dataset,StringComparer.Ordinal),"AZ_REFRESH_DATASET");
+        yield return new(start,end);
+    }
+
+    // Only durable ACKed snapshots are supplied by the existing outbox.
+    // In-flight batches are always drained first; retry/restart cannot cause
+    // a second extraction of an already acknowledged requested window.
+    internal AzWindow? Plan(string dataset,AzV2Packet[] history,DateTimeOffset now,TimeZoneInfo zone)
+    {
+        if(now<Requested||now>=Requested+Lifetime||Day<AzReportSchedule.PriorityStart||
+            Day!=Guard.LocalDay(Requested,zone))return null;
+        return Windows(dataset).FirstOrDefault(w=>!history.Any(p=>
+            p.From==w.From&&p.End==w.End&&p.Observed>=Requested));
+    }
+}
+
 internal static class AzReportSchedule
 {
     // The existing finance v1 interval remains independent. Each new stream
