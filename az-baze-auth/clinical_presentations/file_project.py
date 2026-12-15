@@ -1,6 +1,8 @@
 """AZ BAZE editable clinical presentation files on the existing VPS.
 
-Only normalized presentation assets and completed JPEG versions are retained.
+Only normalized presentation assets and immutable rendered slide versions are retained.
+Downloads are single PDFs assembled from the saved JPEG pages; the internal
+version format is retained for existing history and individual previews.
 No separate SQL database, application key store, external image service or raw
 upload archive. The private root is not served by nginx or Flask static files.
 """
@@ -360,15 +362,72 @@ class ProjectStore:
             if v is None:raise FileNotFoundError
             data=_read(p/("version-"+vid+".zip"),MAX_VERSION)
             if sha(data)!=v["sha256"]:raise RuntimeError("Повреждена сохранённая презентация.")
-            if slide is None:return data,"application/zip"
-            item=next((x for x in v["slides"] if x["slide"]==slide),None)
-            if item is None:raise FileNotFoundError
             with zipfile.ZipFile(io.BytesIO(data)) as z:
-                info=z.getinfo(item["name"])
-                if info.file_size>MAX_UPLOAD:raise RuntimeError("Недопустимый JPEG.")
-                raw=z.read(info)
-            if sha(raw)!=item["sha256"]:raise RuntimeError("Повреждён JPEG.")
-            return raw,"image/jpeg"
+                if slide is None:
+                    # Reuse the immutable, verified pages of every saved version,
+                    # including versions created before PDF export was introduced.
+                    rows=sorted(v["slides"],key=lambda item:item["slide"])
+                    return _presentation_pdf(_version_jpeg(z,item) for item in rows),"application/pdf"
+                item=next((x for x in v["slides"] if x["slide"]==slide),None)
+                if item is None:raise FileNotFoundError
+                return _version_jpeg(z,item),"image/jpeg"
+
+
+def _version_jpeg(z,item):
+    info=z.getinfo(item["name"])
+    if info.file_size>MAX_UPLOAD:raise RuntimeError("Недопустимый JPEG.")
+    raw=z.read(info)
+    if sha(raw)!=item["sha256"]:raise RuntimeError("Повреждён JPEG.")
+    return raw
+
+
+def _presentation_pdf(jpegs):
+    """Package verified RGB JPEGs without recompression or external services.
+
+    The format uses only fixed PDF objects and binary JPEG streams: no patient
+    data in PDF metadata, filenames or temporary files. Each page is 16:9.
+    """
+    out=io.BytesIO()
+    out.write(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets={}
+
+    def obj(number,body):
+        offsets[number]=out.tell()
+        out.write(f"{number} 0 obj\n".encode("ascii"))
+        out.write(body)
+        out.write(b"\nendobj\n")
+
+    obj(1,b"<< /Type /Catalog /Pages 2 0 R >>")
+    pages=[]
+    for raw in jpegs:
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.format!="JPEG" or im.mode!="RGB" or im.size!=CANVAS:
+                raise RuntimeError("Недопустимый JPEG сохранённого слайда.")
+            im.verify()
+        page=3+3*len(pages)
+        pages.append(page)
+        image=page+1; contents=page+2
+        obj(page,(f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 960 540] "
+                  f"/Resources << /XObject << /Im0 {image} 0 R >> >> "
+                  f"/Contents {contents} 0 R >>").encode("ascii"))
+        obj(image,(f"<< /Type /XObject /Subtype /Image /Width 1920 /Height 1080 "
+                   f"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode "
+                   f"/Length {len(raw)} >>\nstream\n").encode("ascii")+raw+b"\nendstream")
+        stream=b"q\n960 0 0 540 0 0 cm\n/Im0 Do\nQ\n"
+        obj(contents,f"<< /Length {len(stream)} >>\nstream\n".encode("ascii")+stream+b"endstream")
+        if out.tell()>MAX_VERSION:raise ValueError("Презентация слишком велика.")
+    if not pages or len(pages)>len(GEOMETRY):
+        raise RuntimeError("Недопустимое число сохранённых слайдов.")
+    refs=" ".join(f"{page} 0 R" for page in pages)
+    obj(2,f"<< /Type /Pages /Count {len(pages)} /Kids [{refs}] >>".encode("ascii"))
+    xref=out.tell()
+    count=3+len(pages)*3
+    out.write(f"xref\n0 {count}\n0000000000 65535 f \n".encode("ascii"))
+    for number in range(1,count):
+        out.write(f"{offsets[number]:010d} 00000 n \n".encode("ascii"))
+    out.write(f"trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode("ascii"))
+    if out.tell()>MAX_VERSION:raise ValueError("Презентация слишком велика.")
+    return out.getvalue()
 
 
 def validate_dates(obj,dates):
@@ -394,6 +453,37 @@ def _fit(draw,text,font,width):
     return text+"…"
 
 
+
+def _passport_text(draw,text,font_path,box,preferred,weight=400,anchor_y=None):
+    """Largest legible text that fits the existing passport text area."""
+    x,y,w,h=box
+    for size in range(preferred,7,-1):
+        font=_font(font_path,size,weight)
+        lines=[];line=""
+        for word in str(text).split():
+            candidate=(line+" "+word).strip()
+            if draw.textlength(candidate,font=font)<=w-4:
+                line=candidate
+            else:
+                if line:lines.append(line)
+                line=word
+        if line:lines.append(line)
+        if not lines or any(draw.textlength(line,font=font)>w-4 for line in lines):
+            continue
+        joined="\n".join(lines)
+        spacing=max(1,size//8)
+        bbox=draw.multiline_textbbox((0,0),joined,font=font,spacing=spacing)
+        if bbox[2]-bbox[0]<=w-4 and bbox[3]-bbox[1]<=h-4:
+            height=bbox[3]-bbox[1]
+            top=y+2 if anchor_y is None else min(anchor_y+2,y+h-2-height)
+            draw.multiline_text((x+2-bbox[0],top-bbox[1]),joined,font=font,
+                                spacing=spacing,fill="#172a38")
+            return
+    # Long unbroken inputs still stay inside the field, as in the other slides.
+    font=_font(font_path,8,weight)
+    draw.text((x+2,y+2),_fit(draw,text,font,max(1,w-4)),font=font,fill="#172a38")
+
+
 def _place(canvas,photo,box,alignment):
     x,y,w,h=box
     a=alignment or {}
@@ -414,7 +504,8 @@ def render_page(p,obj,dates,slide,font):
     canvas.paste(logo,(1920-logo.width-65,17),logo)
     draw.rectangle((0,0,1919,12),fill=BLUE)
     draw.text((64,28),_fit(draw,f"{slide:02d} · {TITLES.get(slide,'Клиническое исследование')}",bold,1530),font=bold,fill="#172a38")
-    draw.text((66,78),_fit(draw,obj["title"],regular,1510),font=regular,fill="#405261")
+    title_font=_font(font,36,600) if slide==1 else regular
+    draw.text((66,78),_fit(draw,obj["title"],title_font,1510),font=title_font,fill="#405261")
     # Same reference geometry and uniform scale for every slot and every date.
     # A single date uses one full layout; comparison uses the same layout twice.
     panels=[(160,160,1600,900)] if len(dates)==1 else [(50,294,880,495),(990,294,880,495)]
@@ -432,8 +523,25 @@ def render_page(p,obj,dates,slide,font):
                 draw.rectangle((x,y,x+w-1,y+h-1),fill="#f3f6f7",outline="#d5dfe6")
                 if h>=20 and w>=30:draw.text((x+5,y+3),str(index),font=tiny,fill="#647482")
             elif rect.kind=="t":
-                text=_fit(draw,item["text"],tiny,max(1,w-4))
-                draw.text((x+2,y+2),text,font=tiny,fill="#172a38")
+                if slide==1:
+                    # Passport text occupies the right side, separate from the
+                    # photo. The unused right margin is available for full dates
+                    # and names; do not extend into the next text box.
+                    text_right=px+pw-4
+                    next_y=min((py+round(r.y*ph/CANVAS_EMU[1])
+                                for r in GEOMETRY[0] if r.kind=="t" and r.y>rect.y),
+                               default=py+ph)
+                    # For a long name, allow extra lines above its original
+                    # anchor rather than reducing it to the old tiny font.
+                    text_top=y-round(120*pw/1600) if index==1 else y
+                    text_height=min(bottom,next_y)-text_top
+                    preferred=(48 if index==1 else 36) if len(dates)==1 else (34 if index==1 else 28)
+                    _passport_text(draw,item["text"],font,
+                                   (x,text_top,max(w,text_right-x),max(1,text_height)),
+                                   preferred,600 if index==1 else 400,anchor_y=y)
+                else:
+                    text=_fit(draw,item["text"],tiny,max(1,w-4))
+                    draw.text((x+2,y+2),text,font=tiny,fill="#172a38")
             else:
                 raw=ProjectStore.photo(p,item)
                 with Image.open(io.BytesIO(raw)) as im:

@@ -72,9 +72,17 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(self.client.post(route+"/save",data={"date":d,"csrf":"synthetic-csrf"}).status_code,303)
         obj=json.loads((project/"presentation.json").read_bytes());v=obj["versions"][0]
         self.assertEqual(len(v["slides"]),1)
-        old=self.client.get(route+"/version/"+v["id"]).data
-        with zipfile.ZipFile(io.BytesIO(old)) as z:
+        response=self.client.get(route+"/version/"+v["id"])
+        old=response.data
+        self.assertEqual(response.mimetype,"application/pdf")
+        self.assertIn("clinical-presentation.pdf",response.headers["Content-Disposition"])
+        self.assertIn("no-store",response.headers["Cache-Control"])
+        self.assertTrue(old.startswith(b"%PDF-1.4"))
+        self.assertIn(b"/Type /Pages /Count 1",old)
+        archive=project/("version-"+v["id"]+".zip")
+        with zipfile.ZipFile(archive) as z:
             self.assertIn("02.jpg",z.namelist());self.assertNotIn("01.jpg",z.namelist())
+            self.assertIn(z.read("02.jpg"),old)
         later="2026-11-15"
         self.client.post(route+"/date",data={"date":later,"csrf":"synthetic-csrf"})
         self.client.post(route+"/photo",data={"date":later,"slide":"2","index":"1","csrf":"synthetic-csrf",
@@ -123,6 +131,8 @@ class PresentationTest(unittest.TestCase):
         vid=obj["versions"][0]["id"]
         version=owner_route+"/version/"+vid
         old=self.client.get(version).data
+        archive_before=(path/("version-"+vid+".zip")).read_bytes()
+        self.assertTrue(old.startswith(b"%PDF-1.4"))
         self.user={"id":8,"active":1,"must_change_password":0}
         self.owner=False
         self.clinical_grants.add(8)
@@ -147,7 +157,7 @@ class PresentationTest(unittest.TestCase):
                 self.assertIn(b"Synthetic staff case",listing)
                 if readable:
                     self.assertEqual(b' name="photo"' in page.data,edit)
-                    self.assertEqual("Скачать JPEG (ZIP)".encode() in page.data,download)
+                    self.assertEqual("Скачать PDF".encode() in page.data,download)
                 self.assertEqual(self.client.get(owner_route+"/photo/"+day+"/2/1").status_code,200 if readable else 404)
                 self.assertEqual(self.client.get(owner_route+"/preview/2",query_string={"date":day}).status_code,200 if readable else 404)
                 self.assertEqual(self.client.get(version+"/2").status_code,200 if readable else 404)
@@ -165,11 +175,54 @@ class PresentationTest(unittest.TestCase):
                 if not edit:self.assertEqual((path/"presentation.json").read_bytes(),before)
                 saved=json.loads((path/"presentation.json").read_bytes())
                 self.assertEqual(saved["owner_id"],7)
-                self.assertEqual((path/("version-"+vid+".zip")).read_bytes(),old)
+                self.assertEqual((path/("version-"+vid+".zip")).read_bytes(),archive_before)
+                if download:self.assertEqual(self.client.get(version).data,old)
         self.extra_grants[8]={"clinical_presentations_view_all","clinical_presentations_edit_all","clinical_presentations_download_all"}
         self.clinical_grants.clear()
         self.assertEqual(self.client.get(owner_route).status_code,403)
         self.assertEqual(self.client.get(version).status_code,403)
+
+    def test_pdf_order_and_existing_version_integrity(self):
+        day="2026-03-15"
+        route=self.client.post("/clinical-presentations/create",
+            data={"title":"Synthetic PDF","csrf":"synthetic-csrf"}).location
+        self.client.post(route+"/date",data={"date":day,"csrf":"synthetic-csrf"})
+        # Insert out of order; only filled slides are exported in template order.
+        for slide,color in ((30,"#347fac"),(2,"#ac7134")):
+            image=io.BytesIO()
+            Image.new("RGB",(640,480),color).save(image,"PNG")
+            self.assertEqual(self.client.post(route+"/photo",data={
+                "date":day,"slide":str(slide),"index":"1","csrf":"synthetic-csrf",
+                "photo":(io.BytesIO(image.getvalue()),"input.png")},
+                content_type="multipart/form-data").status_code,303)
+        for index,value in enumerate(("Иванов Иван Иванович","01.01.1990","Первичное обследование"),1):
+            self.assertEqual(self.client.post(route+"/text",data={
+                "date":day,"slide":"1","index":str(index),"text":value,
+                "csrf":"synthetic-csrf"}).status_code,303)
+        self.assertEqual(self.client.post(route+"/save",data={"date":day,"csrf":"synthetic-csrf"}).status_code,303)
+        path=self.root/route.rsplit("/",1)[1]
+        meta=path/"presentation.json"
+        record=json.loads(meta.read_bytes())["versions"][0]
+        self.assertEqual([x["slide"] for x in record["slides"]],[1,2,30])
+        archive=path/("version-"+record["id"]+".zip")
+        before=(meta.read_bytes(),archive.read_bytes())
+        version=route+"/version/"+record["id"]
+        response=self.client.get(version)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.mimetype,"application/pdf")
+        self.assertIn(b"/Type /Pages /Count 3 /Kids [3 0 R 6 0 R 9 0 R]",response.data)
+        self.assertEqual(response.data.count(b"/MediaBox [0 0 960 540]"),3)
+        jpeg_offsets=[]
+        with zipfile.ZipFile(archive) as z:
+            for slide in (1,2,30):
+                raw=z.read(f"{slide:02d}.jpg")
+                jpeg_offsets.append(response.data.index(raw))
+                self.assertEqual(self.client.get(version+"/"+str(slide)).data,raw)
+        self.assertEqual(jpeg_offsets,sorted(jpeg_offsets))
+        self.assertEqual((meta.read_bytes(),archive.read_bytes()),before)
+        # Direct URL must not export corrupted private content.
+        archive.write_bytes(before[1]+b"x")
+        self.assertEqual(self.client.get(version).status_code,503)
 
     def test_invalid_images_and_paths(self):
         with self.assertRaises(ValueError):optimize_photo(b"<html>not an image</html>")

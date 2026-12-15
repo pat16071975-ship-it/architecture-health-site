@@ -163,7 +163,7 @@ def register(app,core,*,root=ROOT,font=FONT):
     @bp.get("/<pid>/version/<vid>")
     def version(pid,vid):
         raw,mime=store.version(pid,access(),vid)
-        return payload(raw,mime,True,"clinical-presentation.zip")
+        return payload(raw,mime,True,"clinical-presentation.pdf")
 
     @bp.get("/<pid>/version/<vid>/<int:slide>")
     def version_slide(pid,vid,slide):
