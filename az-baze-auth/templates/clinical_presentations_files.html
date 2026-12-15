@@ -32,10 +32,11 @@ button,.button{border:0;border-radius:7px;min-height:40px;padding:8px 13px;backg
 .frame-inner canvas{display:block;width:100%;height:auto}.live-frame figcaption button{min-height:32px;font-size:12px}
 .live-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;margin:12px 0}
 .guides{position:absolute;inset:0;pointer-events:none}.guide-h,.guide-v{position:absolute;pointer-events:auto;background:#00a0d4;touch-action:none;z-index:2}
-.guide-h{height:2px;width:100%;cursor:ns-resize;transform:translateY(-1px)}.guide-v{width:2px;height:100%;cursor:ew-resize;transform:translateX(-1px)}
-.guide-bridge{position:absolute;height:2px;background:#00a0d4;pointer-events:none;z-index:2}.guide-bridge[hidden]{display:none}.guide-h::after,.guide-v::after{content:"";position:absolute;background:#fff;border:2px solid #00a0d4;border-radius:50%;width:12px;height:12px}
-.guide-h::after{left:10px;top:-7px}.guide-v::after{top:10px;left:-7px}
-.guide-h::before,.guide-v::before{content:"";position:absolute}.guide-h::before{inset:-9px 0}.guide-v::before{inset:0 -9px}
+.guide-h{height:1px;width:100%;cursor:ns-resize;transform:translateY(-.5px)}.guide-v{width:1px;height:100%;cursor:ew-resize;transform:translateX(-.5px)}
+.guide-bridge{position:absolute;height:1px;background:#00a0d4;pointer-events:none;z-index:2}.guide-bridge[hidden]{display:none}
+.guide-h::before,.guide-v::before,.guide-handle::before{content:"";position:absolute}.guide-h::before{inset:-6px 0}.guide-v::before{inset:0 -6px}
+.guide-handle{position:absolute;z-index:3;pointer-events:auto;touch-action:none;border-radius:50%;width:9px;height:9px;border:1px solid #00a0d4;background:#fff;transform:translate(-50%,-50%)}.guide-handle::before{inset:-5px}
+.guide-handle-h{cursor:ns-resize}.guide-handle-v{cursor:ew-resize}
 .live-buttons{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
 button:disabled{opacity:.5;cursor:default}.live-status{color:#405261;min-height:1.5em}.live-status.error{color:#a72922}
 .live-missing{padding:18px;border:1px dashed var(--line);background:#f6f7f5}

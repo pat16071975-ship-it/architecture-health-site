@@ -146,17 +146,52 @@ def run():
         assert state()=={"scale":1,"dx":0,"dy":0,"rotation":0};plus("rotation")
         page.locator(".live-frame:not(.is-active) button").click();assert state()==previous
         record("AC-06","intermediate date selected as reference/edit; isolated drafts")
-        page.locator("#live-guides").check();prior=state();x,y,b=point(page.locator(".is-active .guide-h"));x=b["x"]+b["width"]*.2
-        page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y+30,steps=10);page.mouse.up()
-        assert state()==prior
-        tops=page.locator(".guide-h").evaluate_all("els=>els.map(e=>e.style.top)")
-        assert len(set(tops))==1 and tops[0]!="50%"
-        x,y,b=point(page.locator(".is-active .guide-v"));y=b["y"]+b["height"]*.2
+        page.locator("#live-guides").check();prior=state()
+        photo_hashes=[image_hash(c) for c in page.locator(".live-frame canvas").all()]
+        def tops(i):
+            return page.locator(f'.guide-h[data-guide-index="{i}"]').evaluate_all("els=>els.map(e=>e.style.top)")
+        def positions():
+            return [tops(i) for i in range(3)]
+        assert positions()==[["25%"]*2,["50%"]*2,["75%"]*2]
+        assert page.locator(".guide-bridge:visible").count()==3
+        assert page.locator(".guide-h,.guide-bridge").evaluate_all("els=>els.every(e=>getComputedStyle(e).height==='1px')")
+        assert page.locator(".guide-v").evaluate_all("els=>els.every(e=>getComputedStyle(e).width==='1px')")
+        for i,delta in enumerate((20,-15,18)):
+            old_guides=positions()
+            x,y,b=point(page.locator(f'.is-active .guide-h[data-guide-index="{i}"]'));x=b["x"]+b["width"]*.7
+            page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y+delta,steps=10);page.mouse.up()
+            changed=positions()
+            assert changed[i]!=old_guides[i] and len(set(changed[i]))==1
+            assert all(changed[j]==old_guides[j] for j in range(3) if j!=i)
+            assert state()==prior
+            bridge=page.locator(f'.guide-bridge[data-guide-index="{i}"]').bounding_box()
+            line=page.locator(f'.is-active .guide-h[data-guide-index="{i}"]').bounding_box()
+            assert abs(bridge["y"]-line["y"])<1
+        # Cancel a guide gesture and confirm all three positions remain intact.
+        saved=positions()
+        x,y,b=point(page.locator('.is-active .guide-handle-h[data-guide-index="0"]'))
+        page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y+30,steps=8)
+        assert positions()!=saved
+        page.keyboard.press("Escape");page.mouse.up();assert positions()==saved
+        # Drag guides to overlap using distinct handles; each remains independently selectable.
+        x,y,b=point(page.locator('.is-active .guide-handle-h[data-guide-index="0"]'))
+        target=page.locator('.is-active .guide-handle-h[data-guide-index="1"]').bounding_box()
+        page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,target["y"]+target["height"]/2,steps=10);page.mouse.up()
+        old_guides=positions();assert abs(float(old_guides[0][0][:-1])-float(old_guides[1][0][:-1]))<.6
+        x,y,b=point(page.locator('.is-active .guide-handle-h[data-guide-index="0"]'))
+        page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y-25,steps=8);page.mouse.up()
+        assert positions()[0]!=old_guides[0] and positions()[1:]==old_guides[1:]
+        x,y,b=point(page.locator(".is-active .guide-v"));y=b["y"]+b["height"]*.12
         page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+18,y,steps=10);page.mouse.up()
         lefts=page.locator(".guide-v").evaluate_all("els=>els.map(e=>e.style.left)")
         assert len(set(lefts))==1 and lefts[0]!="50%" and state()==prior
+        saved=positions()
         page.locator("#live-guides").uncheck();assert state()==prior
-        record("AC-07","shared horizontal line; no state change; export check below")
+        assert page.locator(".guide-bridge:visible").count()==0
+        page.locator("#live-guides").check();assert positions()==saved
+        page.locator("#live-guides").uncheck()
+        assert [image_hash(c) for c in page.locator(".live-frame canvas").all()]==photo_hashes
+        record("AC-07","three independent 1px horizontal guides; synchronized bridge; overlapping handles, cancellation, visibility; no photo/state changes")
         before=state();drag(-.14,-.12);undo();assert state()==before
         plus("scale");undo();assert state()==before
         plus("rotation");plus("scale");undo();undo();assert state()==before

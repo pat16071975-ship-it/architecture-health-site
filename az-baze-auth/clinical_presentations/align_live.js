@@ -77,7 +77,7 @@
         catch (_) { storageFailed=true; }
     }
     let active=null, gesture=null, cancelledPointer=null, raf=0, pending=false, message="", error=false;
-    let guideX=.5,guideY=.5, guideVisible=false;
+    let guideX=.5,guideY=[.25,.5,.75], guideVisible=false;
     const queued=new Set();
     function draw(r) {
         if (!r.image) return;
@@ -132,21 +132,28 @@
         message="";error=false;sync();
     }
     function updateGuides() {
-        let bridge=pair.querySelector(".guide-bridge");
-        if(!bridge){bridge=document.createElement("div");bridge.className="guide-bridge";pair.append(bridge);}
-        bridge.hidden=true;
         const inners=[...pair.querySelectorAll(".frame-inner")].map(x=>x.querySelector("canvas").getBoundingClientRect());
-        if(guideVisible&&inners.length===2&&Math.abs(inners[0].top-inners[1].top)<1&&Math.abs(inners[0].height-inners[1].height)<1) {
-            const parent=pair.getBoundingClientRect();
-            Object.assign(bridge.style,{left:(inners[0].right-parent.left)+"px",
-                top:(inners[0].top-parent.top+inners[0].height*guideY-1)+"px",
-                width:Math.max(0,inners[1].left-inners[0].right)+"px"});
-            bridge.hidden=false;
-        }
+        const joined=guideVisible&&inners.length===2&&Math.abs(inners[0].top-inners[1].top)<1&&Math.abs(inners[0].height-inners[1].height)<1;
+        guideY.forEach((y,index)=>{
+            let bridge=pair.querySelector(`.guide-bridge[data-guide-index="${index}"]`);
+            if(!bridge){
+                bridge=document.createElement("div");bridge.className="guide-bridge";
+                bridge.dataset.guideIndex=String(index);pair.append(bridge);
+            }
+            bridge.hidden=!joined;
+            if(joined){
+                const parent=pair.getBoundingClientRect();
+                Object.assign(bridge.style,{left:(inners[0].right-parent.left)+"px",
+                    top:(inners[0].top-parent.top+inners[0].height*y-.5)+"px",
+                    width:Math.max(0,inners[1].left-inners[0].right)+"px"});
+            }
+        });
         for(const layer of pair.querySelectorAll(".guides")) {
             layer.hidden=!guideVisible;
-            layer.querySelector(".guide-h").style.top=guideY*100+"%";
-            layer.querySelector(".guide-v").style.left=guideX*100+"%";
+            for(const line of layer.querySelectorAll("[data-guide-axis]")){
+                if(line.dataset.guideAxis==="h")line.style.top=guideY[Number(line.dataset.guideIndex)]*100+"%";
+                else line.style.left=guideX*100+"%";
+            }
         }
     }
     new ResizeObserver(updateGuides).observe(pair);
@@ -186,15 +193,23 @@
             });
         }
         const guides=document.createElement("div");guides.className="guides";
-        for(const axis of ["h","v"]){
+        // A separate handle layer keeps every guide selectable even when guides coincide.
+        const addGuide=(axis,index)=>{
+            const label=axis==="h"?"Горизонтальная направляющая "+(index+1):"Вертикальная направляющая";
             const line=document.createElement("div");line.className="guide-"+axis;
-            line.setAttribute("aria-label",axis==="h"?"Горизонтальная направляющая":"Вертикальная направляющая");
-            line.addEventListener("pointerdown",e=>{
-                e.preventDefault();e.stopPropagation();
-                if(startPointer(e,"guide",null,{axis,x:guideX,y:guideY,rect:canvas.getBoundingClientRect()}))capture(e);
-            });
-            guides.append(line);
-        }
+            const handle=document.createElement("div");handle.className="guide-handle guide-handle-"+axis;
+            if(axis==="h")handle.style.left=(12+index*20)+"px";else handle.style.top="12px";
+            for(const node of [line,handle]){
+                node.dataset.guideAxis=axis;node.dataset.guideIndex=String(index);
+                node.setAttribute("aria-label",label);node.title=label;
+                node.addEventListener("pointerdown",e=>{
+                    e.preventDefault();e.stopPropagation();
+                    if(startPointer(e,"guide",null,{axis,index,x:guideX,y:guideY.slice(),rect:canvas.getBoundingClientRect()}))capture(e);
+                });
+                guides.append(node);
+            }
+        };
+        guideY.forEach((_,index)=>addGuide("h",index));addGuide("v",0);
         inner.append(guides);fig.append(inner);schedule(r);return fig;
     }
     function choose(r,scroll=false) {
@@ -252,8 +267,9 @@
             g.r.state.dy=e.clientY===g.startY?g.start.dy:quantize("dy",g.start.dy+(e.clientY-g.startY)/g.rect.height);
             schedule(g.r);sync();
         } else if(g.type==="guide") {
-            if(g.axis==="h")guideY=Math.max(0,Math.min(1,(e.clientY-g.rect.top)/g.rect.height));
-            else guideX=Math.max(0,Math.min(1,(e.clientX-g.rect.left)/g.rect.width));
+            if(!g.rect.width||!g.rect.height)return;
+            if(g.axis==="h")guideY[g.index]=Math.max(0,Math.min(1,g.y[g.index]+(e.clientY-g.startY)/g.rect.height));
+            else guideX=Math.max(0,Math.min(1,g.x+(e.clientX-g.startX)/g.rect.width));
             updateGuides();
         }
     }
