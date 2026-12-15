@@ -64,6 +64,7 @@ def run():
         def ready(index=1):
             page.locator(f'.live-edit-trigger[data-index="{index}"]').click()
             page.wait_for_function("!document.querySelector('#live-scale').disabled")
+            if page.locator("#live-guides").is_checked():page.locator("#live-guides").uncheck()
             page.wait_for_timeout(300)
         def canvas():return page.locator(".live-frame.is-active canvas")
         def state():return {f:float(page.locator("#value-"+f).inner_text()) for f in ("scale","dx","dy","rotation")}
@@ -156,32 +157,32 @@ def run():
         def positions():
             return [tops(i) for i in range(3)]
         assert positions()==[["25%"]*2,["50%"]*2,["75%"]*2]
-        assert page.locator(".guide-bridge:visible").count()==3
-        assert page.locator(".guide-h,.guide-bridge").evaluate_all("els=>els.every(e=>getComputedStyle(e).height==='1px')")
+        assert page.locator("#live-pair .row-guides:visible").count()==1
+        assert page.locator(".guide-h").evaluate_all("els=>els.every(e=>getComputedStyle(e).height==='1px')")
         assert page.locator(".guide-v").evaluate_all("els=>els.every(e=>getComputedStyle(e).width==='1px')")
         for i,delta in enumerate((20,-15,18)):
             old_guides=positions()
-            x,y,b=point(page.locator(f'.is-active .guide-h[data-guide-index="{i}"]'));x=b["x"]+b["width"]*.7
+            x,y,b=point(page.locator(f'#live-pair .guide-h[data-guide-index="{i}"]'));x=b["x"]+b["width"]*.7
             page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y+delta,steps=10);page.mouse.up()
             changed=positions()
             assert changed[i]!=old_guides[i] and len(set(changed[i]))==1,(i,old_guides,changed)
             assert all(changed[j]==old_guides[j] for j in range(3) if j!=i)
             assert state()==prior
-            bridge=page.locator(f'.guide-bridge[data-guide-index="{i}"]').bounding_box()
-            line=page.locator(f'.is-active .guide-h[data-guide-index="{i}"]').bounding_box()
-            assert abs(bridge["y"]-line["y"])<1
+            line=page.locator(f'#live-pair .guide-h[data-guide-index="{i}"]').bounding_box()
+            boxes=[c.bounding_box() for c in page.locator("#live-pair .live-frame").all()]
+            assert line["x"]<=min(b["x"] for b in boxes)+1 and line["x"]+line["width"]>=max(b["x"]+b["width"] for b in boxes)-1
         # Cancel a guide gesture and confirm all three positions remain intact.
         saved=positions()
-        x,y,b=point(page.locator('.is-active .guide-handle-h[data-guide-index="0"]'))
+        x,y,b=point(page.locator('#live-pair .guide-handle-h[data-guide-index="0"]'))
         page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y+30,steps=8)
         assert positions()!=saved
         page.keyboard.press("Escape");page.mouse.up();assert positions()==saved
         # Drag guides to overlap using distinct handles; each remains independently selectable.
-        x,y,b=point(page.locator('.is-active .guide-handle-h[data-guide-index="0"]'))
-        target=page.locator('.is-active .guide-handle-h[data-guide-index="1"]').bounding_box()
+        x,y,b=point(page.locator('#live-pair .guide-handle-h[data-guide-index="0"]'))
+        target=page.locator('#live-pair .guide-handle-h[data-guide-index="1"]').bounding_box()
         page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,target["y"]+target["height"]/2,steps=10);page.mouse.up()
         old_guides=positions();assert abs(float(old_guides[0][0][:-1])-float(old_guides[1][0][:-1]))<.6
-        x,y,b=point(page.locator('.is-active .guide-handle-h[data-guide-index="0"]'))
+        x,y,b=point(page.locator('#live-pair .guide-handle-h[data-guide-index="0"]'))
         page.mouse.move(x,y);page.mouse.down();page.mouse.move(x,y-25,steps=8);page.mouse.up()
         assert positions()[0]!=old_guides[0] and positions()[1:]==old_guides[1:]
         # Default vertical lines are independent; group membership enables exact sync.
@@ -203,11 +204,11 @@ def run():
         assert vertical.evaluate("e=>e.style.left")==reference_vertical.evaluate("e=>e.style.left") and vertical.evaluate("e=>e.style.left")!=old_left and state()==prior
         saved=positions()
         page.locator("#live-guides").uncheck();assert state()==prior
-        assert page.locator(".guide-bridge:visible").count()==0
+        assert page.locator("#live-pair .guide-h:visible").count()==0
         page.locator("#live-guides").check();assert positions()==saved
         page.locator("#live-guides").uncheck()
         assert [image_hash(c) for c in page.locator(".live-frame canvas").all()]==photo_hashes
-        record("AC-07","three independent 1px horizontal guides; synchronized bridge; overlapping handles, cancellation, visibility; no photo/state changes")
+        record("AC-07","three independent 1px horizontal row guides spanning both photos; overlapping handles, cancellation, visibility; no photo/state changes")
         before=state();drag(-.14,-.12);undo();assert state()==before
         plus("scale");undo();assert state()==before
         plus("rotation");plus("scale");undo();undo();assert state()==before
@@ -282,7 +283,7 @@ def run():
         model=page.locator("#live-model").evaluate("e=>JSON.parse(e.textContent)")
         assert len(set(x["box"][2] for x in model["photos"]))>1
         bounds=page.locator(".overview-guides").evaluate_all("es=>es.map(e=>e.getBoundingClientRect().x)")
-        assert bounds==sorted(bounds) and page.locator(".guide-photo-number").all_text_contents()==["1","2","3","4"]
+        assert bounds==sorted(bounds) and page.locator(".overview-guides .guide-photo-number").all_text_contents()==["1","2","3","4"]
         assert page.locator(".overview-guides .guide-v:visible").count()==12
         assert page.locator(".overview-guides .guide-v").evaluate_all("es=>es.every(e=>getComputedStyle(e).width==='1px')")
         def card(n):return cards.nth(n-1)
@@ -293,7 +294,7 @@ def run():
         def position(n,i):
             return float(page.locator(f'.overview-guides .guides[data-photo-number="{n}"] .guide-v[data-guide-index="{i}"]').evaluate("e=>e.style.left")[:-1])
         def graph_drag(n,i,delta,cancel=False):
-            loc=page.locator(f'.overview-guides .guides[data-photo-number="{n}"] .guide-handle-v[data-guide-index="{i}"]')
+            loc=page.locator(f'#live-pair .guides[data-photo-number="{n}"] .guide-handle-v[data-guide-index="{i}"]')
             loc.scroll_into_view_if_needed();x,y,b=point(loc);page.mouse.move(x,y);page.mouse.down()
             page.mouse.move(x+delta,y,steps=10)
             if cancel:page.keyboard.press("Escape")
@@ -332,7 +333,7 @@ def run():
         old_guide_values=[values(n) for n in (1,2,3,4)]
         page.locator("#live-guides").uncheck();assert page.locator(".overview-guides .guide-v:visible").count()==0
         page.locator("#live-guides-overview").check();assert old_guide_values==[values(n) for n in (1,2,3,4)]
-        page.locator(".preview-shell").scroll_into_view_if_needed();page.screenshot(path=str(output/"guide-groups.png"),full_page=False)
+        page.locator("#live-editor").evaluate("e=>e.scrollIntoView({block:'start'})");page.screenshot(path=str(output/"guide-groups.png"),full_page=False)
         page.set_viewport_size({"width":750,"height":920});assert old_guide_values==[values(n) for n in (1,2,3,4)]
         page.set_viewport_size({"width":1360,"height":920})
         assert persistent==meta()
@@ -346,6 +347,59 @@ def run():
         assert (p/("version-"+old["id"]+".zip")).read_bytes()==oldbytes
         assert all((p/k).read_bytes()==v for k,v in assets.items())
         record("GUIDE-GROUPS","four photos; independent and nonadjacent groups, reassignment, 3 exact pixel offsets, right-edge direction, cancellation, clamping, overview/editor, responsive, no image or previous version changes")
+        # Actual request: four photos AND controls on the same laptop-sized viewport, with no view replacement.
+        page.set_viewport_size({"width":1496,"height":663})
+        page.goto(get_url(D1,""));page.locator("#live-open-workspace").click()
+        page.wait_for_function("[...document.querySelectorAll('#live-pair canvas')].length===4 && !document.querySelector('#live-scale').disabled")
+        page.wait_for_timeout(250)
+        assert page.locator("#live-pair canvas:visible").count()==4
+        assert page.locator("#live-pair .guide-h:visible").count()==3
+        assert page.locator("#live-pair .guide-v:visible").count()==12
+        page.locator("#live-editor").evaluate("e=>e.scrollIntoView({block:'start',behavior:'instant'})")
+        page.wait_for_timeout(150)
+        editor_box=page.locator("#live-editor").bounding_box()
+        assert editor_box["y"]>=-2 and editor_box["y"]+editor_box["height"]<=663+2,(editor_box,page.viewport_size)
+        assert page.locator("#live-guide-panel").is_visible()
+        assert all(0<=c.bounding_box()["y"] and c.bounding_box()["y"]+c.bounding_box()["height"]<=663 for c in page.locator("#live-pair canvas").all())
+        for n,g in ((1,1),(3,1),(2,2),(4,2)):group(n,g)
+        put(1,0,45);put(2,2,38)
+        assert values(1)==values(3) and values(2)==values(4)
+        # Keep stable DOM and camera; drag each photo directly without selecting a separate screen.
+        page.locator("#live-pair canvas").evaluate_all("es=>es.forEach((e,i)=>e.dataset.probe=String(i))")
+        before_visible=page.locator("#live-pair canvas").evaluate_all("es=>es.map(e=>e.toDataURL())")
+        current={}
+        start_scroll=page.evaluate("window.scrollY")
+        for n in (1,3,2,4):
+            loc=page.locator(f'#live-pair .live-frame[data-photo-number="{n}"] canvas')
+            b=loc.bounding_box()
+            x=b["x"]+b["width"]*.35;y=b["y"]+b["height"]*.39
+            page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+b["width"]*.12,y+b["height"]*.06,steps=10)
+            assert page.locator(".live-frame.is-active").get_attribute("data-photo-number")==str(n)
+            during=state();assert during["dx"]==.12 and during["dy"]==.06,(n,during)
+            page.wait_for_timeout(80)
+            pixels=page.locator("#live-pair canvas").evaluate_all("es=>es.map(e=>e.toDataURL())")
+            assert pixels[n-1]!=before_visible[n-1] and all(pixels[j]==before_visible[j] for j in range(4) if j!=n-1)
+            page.mouse.up();assert state()==during
+            # +/- scale updates only the selected photo, live, without scrolling away.
+            plus("scale");current[n]=state();page.wait_for_timeout(60);before_visible=page.locator("#live-pair canvas").evaluate_all("es=>es.map(e=>e.toDataURL())")
+            assert page.locator("#live-pair canvas").evaluate_all("es=>es.map(e=>e.dataset.probe)")==["0","1","2","3"]
+            assert abs(page.evaluate("window.scrollY")-start_scroll)<3
+        page.screenshot(path=str(output/"four-photo-workspace.png"),full_page=False)
+        with page.expect_request(lambda r:r.url.endswith("/align-live")) as req:
+            save()
+        from urllib.parse import parse_qs
+        submitted=json.loads(parse_qs(req.value.post_data)["changes"][0])
+        assert len(submitted)==4 and len({(d["date"],d["slide"],d["index"]) for d in submitted})==4
+        # The entire batch is saved, and all four positions match the persisted state on reopen.
+        page.reload();page.locator("#live-open-workspace").click()
+        page.wait_for_function("!document.querySelector('#live-scale').disabled")
+        for n in (1,2,3,4):
+            page.locator(f".live-frame[data-photo-number='{n}'] button").click()
+            assert state()==current[n],(n,state(),current[n])
+        assert page.locator("#live-save-button").is_disabled()
+        assert (p/("version-"+old["id"]+".zip")).read_bytes()==oldbytes and all((p/k).read_bytes()==v for k,v in assets.items())
+        record("MULTI-PHOTO-WORKSPACE","all four photos plus guide controls, sliders and save within 1496x663; direct drag every photo, stable other canvases, no rebuild/scroll, one batch POST 4 changes, exact reopen; old versions/assets byte-identical")
+        page.set_viewport_size({"width":1360,"height":920})
         page.goto(get_url());ready()
         page.wait_for_timeout(400);cdp.send("Page.stopScreencast")
         (output/"frames.json").write_text(json.dumps(frames))

@@ -24,33 +24,35 @@ button,.button{border:0;border-radius:7px;min-height:40px;padding:8px 13px;backg
 .align-range input[type=range]{margin:0;padding:0;border:0;background:transparent}
 .preview-shell{position:relative}.preview-shell .preview{border:0}.live-overlay{position:absolute;pointer-events:none;display:block}
 .live-overlay[hidden],.live-editor[hidden],.guides[hidden],.live-conflict[hidden],.live-frame[hidden]{display:none}
-.live-editor{margin:14px 0;padding:14px;border:1px solid var(--line);border-radius:9px}
-.live-pair{position:relative;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
-.live-frame{min-width:0;margin:0}.live-frame figcaption{min-height:38px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
-.live-frame .frame-inner{position:relative;background:#fff;border:2px solid #aebfc8;overflow:hidden;user-select:none;max-width:100%;margin:auto}
-.live-frame.is-active .frame-inner{border-color:var(--blue)}.live-frame.is-active canvas{cursor:grab;touch-action:none}.live-frame.is-active canvas:active{cursor:grabbing}
-.frame-inner canvas{display:block;width:100%;height:auto}.live-frame figcaption button{min-height:32px;font-size:12px}
-.live-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;margin:12px 0}
+ .live-editor{margin:12px 0;padding:8px;border:1px solid var(--line);border-radius:9px;overflow-anchor:none}
+.live-editor-heading{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px}.live-editor-heading h2{margin:0}
+.live-pair{position:relative;display:block;margin:auto;max-width:100%;isolation:isolate;touch-action:pan-y}
+.live-frame{position:absolute;min-width:0;margin:0}
+.live-frame .frame-inner{position:relative;background:#fff;outline:1px solid #aebfc8;overflow:hidden;user-select:none;width:100%;height:100%}
+.live-frame.is-active .frame-inner{outline:2px solid var(--blue);outline-offset:-1px}.live-frame.has-draft:not(.is-active) .frame-inner{outline:2px solid #debc19;outline-offset:-1px}.live-frame.has-conflict .frame-inner{outline:2px solid #a72922;outline-offset:-1px}
+.frame-inner canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none}.frame-inner canvas:active{cursor:grabbing}
+.live-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;margin:6px 0}
+.row-guides{position:absolute;pointer-events:none;z-index:4}.row-guides[hidden]{display:none}
 .guides{position:absolute;inset:0;pointer-events:none}.guide-h,.guide-v{position:absolute;pointer-events:auto;background:#00a0d4;touch-action:none;z-index:2}
 .guide-h{height:1px;width:100%;cursor:ns-resize;transform:translateY(-.5px)}.guide-v{width:1px;height:100%;cursor:ew-resize;transform:translateX(-.5px)}
-.guide-bridge{position:absolute;height:1px;background:#00a0d4;pointer-events:none;z-index:2}.guide-bridge[hidden]{display:none}
+
 .guide-h::before,.guide-v::before,.guide-handle::before{content:"";position:absolute}.guide-h::before{inset:-6px 0}.guide-v::before{inset:0 -6px}
 .guide-handle{position:absolute;z-index:3;pointer-events:auto;touch-action:none;border-radius:50%;width:9px;height:9px;border:1px solid #00a0d4;background:#fff;transform:translate(-50%,-50%)}.guide-handle::before{inset:-5px}
 .guide-handle-h{cursor:ns-resize}.guide-handle-v{cursor:ew-resize}
 .overview-guides{position:absolute;pointer-events:none;z-index:3;overflow:hidden}.overview-guides .guides{z-index:1}
 .guide-photo-number{position:absolute;top:2px;left:2px;z-index:5;pointer-events:auto;font-size:12px;line-height:1;min-width:22px;min-height:22px;padding:3px 5px;border-radius:4px;background:#276e99;color:#fff}
 .guide-panel[hidden],.guide-readout[hidden],#live-guide-overview-row[hidden]{display:none}
-.guide-overview-row{margin-top:8px}.guide-panel{margin:8px 0 12px}.guide-panel p{margin:4px 0 8px}
-.guide-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px}
-.guide-card{min-width:0;border:1px solid var(--line);border-radius:8px;padding:8px;display:grid;gap:6px}
-.guide-card-title{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap}.guide-card-title button{min-height:28px;padding:4px 8px;font-size:12px}
-.guide-card label{font-size:12px}.guide-card input,.guide-card select{padding:5px 7px;min-height:30px;font-size:13px;font-variant-numeric:tabular-nums}
+.guide-overview-row{margin-top:8px}.guide-panel{margin:4px 0 6px}.guide-panel p{margin:2px 0 4px}
+.guide-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:5px}
+.guide-card{min-width:0;border:1px solid var(--line);border-radius:6px;padding:5px;display:grid;gap:3px}.guide-card.is-active{border-color:var(--blue)}
+.guide-card-title{display:flex;align-items:center;gap:4px;flex-wrap:wrap}.guide-card-title button{min-height:25px;padding:3px 6px;font-size:12px;white-space:nowrap}.guide-group-label{display:flex;flex:1;align-items:center;gap:3px;min-width:90px}.guide-group-label select{min-width:62px;padding:2px 3px}.guide-card-title .muted:empty{display:none}
+.guide-card label{font-size:12px}.guide-card input,.guide-card select{padding:3px 5px;min-height:26px;font-size:12px;font-variant-numeric:tabular-nums}
 .guide-offsets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.guide-readout{font-size:12px;font-variant-numeric:tabular-nums;text-align:center;margin:4px 0;color:#405261}
-.live-buttons{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+.live-buttons{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:4px 0}.live-buttons button{min-height:32px;padding:5px 9px}.live-save-row{display:flex;gap:6px;flex:1;align-items:center;justify-content:flex-end;flex-wrap:wrap;margin:0}.live-save-row label{white-space:nowrap}.live-editor .live-status{margin:2px 0 0}.live-missing[hidden]{display:none}.live-editor .live-missing{margin:2px 0;padding:3px 6px;font-size:12px}
 button:disabled{opacity:.5;cursor:default}.live-status{color:#405261;min-height:1.5em}.live-status.error{color:#a72922}
 .live-missing{padding:18px;border:1px dashed var(--line);background:#f6f7f5}
 .live-edit-trigger{margin-top:10px;width:100%}.align-value{font-variant-numeric:tabular-nums;color:#405261}
-@media(max-width:600px){.live-pair{grid-template-columns:1fr}}
+@media(max-width:600px){.live-save-row{justify-content:flex-start}.live-editor-heading h2{font-size:15px}}
 @media(max-width:600px){section{padding:12px}h1{font-size:20px}.controls{grid-template-columns:1fr}}
 </style></head><body>
 <header><a href="/">← Главное меню AZ BAZE</a><h1>Клинические презентации</h1>{% if project %}<a href="{{ url_for('clinical_files.index') }}">← Все презентации</a> · {{ project.title }}{% endif %}</header>
@@ -65,19 +67,18 @@ button:disabled{opacity:.5;cursor:default}.live-status{color:#405261;min-height:
 <section><h2>Слайды шаблона</h2><div class="nav">{% for s in slides %}<a class="{% if s==slide %}active{% endif %}" href="{{ url_for('clinical_files.edit',pid=pid,date=date,compare=compare,slide=s) }}">{{ '%02d'|format(s) }}</a>{% endfor %}</div></section>
 <section><h2>Слайд {{ '%02d'|format(slide) }} · {{ titles.get(slide,'Клиническое исследование') }}</h2>
 <div class="preview-shell"><img class="preview" width="1920" height="1080" alt="Предпросмотр JPEG" src="{{ url_for('clinical_files.preview',pid=pid,slide=slide,date=date,compare=compare) }}"></div>
-{% if live %}<label id="live-guide-overview-row" class="check guide-overview-row" hidden><input type="checkbox" id="live-guides-overview">Линии выравнивания</label>
-<div id="live-guide-panel" class="guide-panel" hidden><p class="muted">Отступы от краёв рамки в пикселях слайда (1920×1080). Средняя линия — от левого края. Для синхронизации выберите одну группу у нужных фото.</p><div id="live-guide-cards" class="guide-cards"></div></div>
+{% if live %}<div id="live-guide-overview-row" class="row guide-overview-row" hidden><button type="button" id="live-open-workspace">Выровнять все фото</button><label class="check"><input type="checkbox" id="live-guides-overview">Линии выравнивания</label></div>
 <div id="live-editor" class="live-editor" hidden>
-<h2>Выравнивание · <span id="live-position"></span></h2>
+<div class="live-editor-heading"><h2>Выравнивание · <span id="live-position"></span></h2><label class="check"><input type="checkbox" id="live-guides">Линии выравнивания</label></div>
 <div class="live-pair" id="live-pair"></div>
-<label class="check"><input type="checkbox" id="live-guides">Линии выравнивания</label>
+<p id="live-missing" class="live-missing" hidden></p>
+<div id="live-guide-panel" class="guide-panel" hidden><p class="muted">Отступы в пикселях слайда от краёв рамки. Средняя линия — от левого края. Одна группа — одинаковые отступы.</p><div id="live-guide-cards" class="guide-cards"></div></div>
 <div class="live-tools">
 {% for field,title,minv,maxv,step in [('scale','Масштаб',0.6,1.5,0.05),('dx','По горизонтали',-0.2,0.2,0.02),('dy','По вертикали',-0.2,0.2,0.02),('rotation','Поворот',-12,12,1)] %}
 <div class="align-field"><label for="live-{{ field }}">{{ title }} <output class="align-value" id="value-{{ field }}"></output></label><div class="align-range"><button type="button" aria-label="Уменьшить: {{ title }}" aria-controls="live-{{ field }}" data-step="-1">−</button><input id="live-{{ field }}" type="range" name="{{ field }}" min="{{ minv }}" max="{{ maxv }}" step="{{ step }}"><button type="button" aria-label="Увеличить: {{ title }}" aria-controls="live-{{ field }}" data-step="1">+</button></div></div>
 {% endfor %}
 </div>
-<div class="live-buttons"><button type="button" id="live-undo" disabled>Отменить</button><button type="button" id="live-reset">Вернуть исходное размещение</button></div>
-<form id="live-save-position"><label class="check"><input type="checkbox" id="live-confirm" required>Подтверждаю положение</label><button id="live-save-button">Сохранить положение</button></form>
+<div class="live-buttons"><button type="button" id="live-undo" disabled>Отменить</button><button type="button" id="live-reset">Вернуть исходное размещение</button><form id="live-save-position" class="live-save-row"><label class="check"><input type="checkbox" id="live-confirm" required>Подтверждаю положения</label><button id="live-save-button">Сохранить все изменения</button></form></div>
 <p class="live-status" id="live-status" role="status" aria-live="polite"></p>
 <button type="button" id="live-discard" class="live-conflict" hidden>Отбросить конфликтный черновик</button>
 </div>

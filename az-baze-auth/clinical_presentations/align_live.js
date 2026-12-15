@@ -100,6 +100,38 @@
         r.guideOffsets=[Math.round(r.box[2]*.25),Math.round(r.box[2]*.5),Math.round(r.box[2]*.25)];
         r.guideInputs=[];
     });
+    function bounds(items){
+        const x=Math.min(...items.map(r=>r.box[0])), y=Math.min(...items.map(r=>r.box[1]));
+        return [x,y,Math.max(...items.map(r=>r.box[0]+r.box[2]))-x,Math.max(...items.map(r=>r.box[1]+r.box[3]))-y];
+    }
+    const boardBounds=numbered.length?bounds(numbered):[0,0,1920,1080];
+    const rows=[];
+    const remaining=numbered.slice().sort((a,b)=>a.box[1]-b.box[1]||a.box[0]-b.box[0]);
+    while(remaining.length){
+        const first=remaining.shift(), row=[first];
+        for(let i=0;i<remaining.length;){
+            const r=remaining[i];
+            if(Math.abs(first.box[1]-r.box[1])<=Math.max(3,Math.min(first.box[3],r.box[3])*.12))row.push(...remaining.splice(i,1));
+            else i++;
+        }
+        rows.push({box:bounds(row),layers:[]});
+    }
+    function positionBox(node,box,container){
+        const [x,y,w,h]=box,[cx,cy,cw,ch]=container;
+        Object.assign(node.style,{left:(x-cx)/cw*100+"%",top:(y-cy)/ch*100+"%",width:w/cw*100+"%",height:h/ch*100+"%"});
+    }
+    pair.style.aspectRatio=boardBounds[2]+"/"+boardBounds[3];
+    let boardStarted=false;
+    function fitBoard(){
+        if(editor.hidden||gesture)return;
+        // Keep the entire work area (all photos + controls) visible on a desktop screen.
+        const extras=editor.getBoundingClientRect().height-pair.getBoundingClientRect().height;
+        const height=Math.max(180,Math.min(560,window.innerHeight-extras-18));
+        const width=Math.max(1,Math.floor(Math.min(editor.clientWidth-16,height*boardBounds[2]/boardBounds[3])));
+        if(pair.style.width!==width+"px")pair.style.width=width+"px";
+    }
+    new ResizeObserver(fitBoard).observe(editor);
+    window.addEventListener("resize",fitBoard);
     function groupMembers(r){return r.guideGroup?numbered.filter(x=>x.guideGroup===r.guideGroup):[r];}
     function guideLimit(r){return Math.min(...groupMembers(r).map(x=>x.box[2]));}
     function clampOffset(value,limit){return Math.max(0,Math.min(limit,Math.round(value)));}
@@ -145,12 +177,22 @@
         byId("live-undo").disabled=!r.history.length||!!gesture||r.conflict;
         byId("live-reset").disabled=!r.image||!!gesture||r.conflict;
         byId("live-discard").hidden=!r.conflict;
-        byId("live-save-button").disabled=pending||!!gesture||r.conflict||!r.image||!dirty(r);
+        const changes=numbered.filter(dirty), conflicts=numbered.filter(x=>x.conflict);
+        byId("live-save-button").disabled=pending||!!gesture||!!conflicts.length||!changes.length||changes.some(x=>!x.image);
+        for(const x of numbered){
+            if(x.figure){
+                x.figure.classList.toggle("is-active",x===r);
+                x.figure.classList.toggle("has-draft",dirty(x));
+                x.figure.classList.toggle("has-conflict",x.conflict);
+            }
+            if(x.card)x.card.classList.toggle("is-active",x===r);
+            if(x.selectButton)x.selectButton.setAttribute("aria-pressed",String(x===r));
+        }
         const pendingText=pending?"Сохранение… ":"";
-        const text=r.conflict?"Фото или положение изменено после открытия. Черновик не перезапишет новые данные.":
-            !r.image?"Загрузка фотографии…":dirty(r)?"Есть несохранённые изменения.":"Положение сохранено.";
+        const text=conflicts.length?"Конфликт фото "+conflicts.map(x=>x.number).join(", ")+". Выберите фото и устраните конфликт.":
+            !r.image?"Загрузка фотографии…":changes.length?"Есть несохранённые изменения: фото "+changes.map(x=>x.number).join(", ")+".":"Положения сохранены.";
         status.textContent=pendingText+(message?message+" ":"")+text+(storageFailed?" Черновик сохранён только до ухода со страницы.":"");
-        status.classList.toggle("error",error||r.conflict);
+        status.classList.toggle("error",error||!!conflicts.length);
     }
     function finish(cancel=false) {
         if(!gesture)return;
@@ -172,22 +214,11 @@
         message="";error=false;sync();
     }
     function updateGuides(forceInputs=false) {
-        const inners=[...pair.querySelectorAll(".frame-inner")].map(x=>x.querySelector("canvas").getBoundingClientRect());
-        const joined=guideVisible&&inners.length===2&&Math.abs(inners[0].top-inners[1].top)<1&&Math.abs(inners[0].height-inners[1].height)<1;
-        guideY.forEach((y,index)=>{
-            let bridge=pair.querySelector(`.guide-bridge[data-guide-index="${index}"]`);
-            if(!bridge){
-                bridge=document.createElement("div");bridge.className="guide-bridge";
-                bridge.dataset.guideIndex=String(index);pair.append(bridge);
-            }
-            bridge.hidden=!joined;
-            if(joined){
-                const parent=pair.getBoundingClientRect();
-                Object.assign(bridge.style,{left:(inners[0].right-parent.left)+"px",
-                    top:(inners[0].top-parent.top+inners[0].height*y-.5)+"px",
-                    width:Math.max(0,inners[1].left-inners[0].right)+"px"});
-            }
-        });
+        for(const row of rows)for(const layer of row.layers){
+            layer.hidden=!guideVisible;
+            for(const line of layer.querySelectorAll("[data-guide-index]"))
+                line.style.top=guideY[Number(line.dataset.guideIndex)]*100+"%";
+        }
         guidePanel.hidden=!guideVisible;
         overviewToggle.checked=guideVisible;byId("live-guides").checked=guideVisible;
         for(const r of numbered){
@@ -210,13 +241,9 @@
                 if(forceInputs||document.activeElement!==input||gesture)input.value=String(r.guideOffsets[i]);
             }
             if(r.guideGroupSelect)r.guideGroupSelect.value=String(r.guideGroup);
-            if(r.guideReadout){
-                r.guideReadout.hidden=!guideVisible;
-                r.guideReadout.textContent="Слева: "+r.guideOffsets[0]+" · Средняя: "+r.guideOffsets[1]+" · Справа: "+r.guideOffsets[2]+" пикс."+(r.guideGroup?" · Группа "+r.guideGroup:"");
-            }
         }
     }
-    new ResizeObserver(()=>updateGuides()).observe(pair);
+
     function startPointer(e,type,r,extra={}) {
         if(gesture||!e.isPrimary||e.button!==0){e.preventDefault();return false;}
         cancelledPointer=null;message="";error=false;
@@ -225,36 +252,46 @@
         sync();return true;
     }
     function capture(e) {e.currentTarget.setPointerCapture(e.pointerId);}
-    function makeFrame(date,index,r) {
-        const fig=document.createElement("figure");fig.className="live-frame";
-        const caption=document.createElement("figcaption"), label=document.createElement("span");
-        const selected=r && active===r;
-        label.textContent=(selected?"Редактируемое фото":"Опорное фото")+(r?" №"+r.number:"")+" · "+date;
-        caption.append(label);
-        if(r&&!selected) {
-            const b=document.createElement("button");b.type="button";b.textContent="Редактировать";
-            b.addEventListener("click",()=>choose(r));caption.append(b);
-        }
-        fig.append(caption);
-        if(!r){const p=document.createElement("div");p.className="live-missing";p.textContent="Фото этого ракурса отсутствует.";fig.append(p);return fig;}
-        fig.classList.toggle("is-active",selected);
+    function makeFrame(r){
+        const fig=document.createElement("figure");fig.className="live-frame";fig.dataset.photoNumber=String(r.number);
+        positionBox(fig,r.box,boardBounds);r.figure=fig;
         const inner=document.createElement("div");inner.className="frame-inner";
-        // Same relative positions for both frames; limit portrait height, equal width for same slot.
-        const [, ,w,h]=r.box;inner.style.width="min(100%, "+Math.round(420*w/h)+"px)";
-        const canvas=document.createElement("canvas");canvas.width=w;canvas.height=h;
-        canvas.setAttribute("aria-label",selected?"Редактируемое фото":"Опорное фото");
+        const [, ,w,h]=r.box, canvas=document.createElement("canvas");
+        canvas.width=w;canvas.height=h;canvas.tabIndex=0;
+        canvas.setAttribute("aria-label","Фото "+r.number+" · "+r.date+" · позиция "+r.index);
         r.frame=canvas;inner.append(canvas);
         canvas.addEventListener("dragstart",e=>e.preventDefault());
-        if(selected) {
-            canvas.addEventListener("pointerdown",e=>{
-                if(!r.image||r.conflict)return;
-                const rect=canvas.getBoundingClientRect();
-                if(startPointer(e,"photo",r,{rect})){e.preventDefault();capture(e);}
-            });
-        }
-        r.frameGuides=makeGuides(r,canvas,true);inner.append(r.frameGuides);fig.append(inner);
-        r.guideReadout=document.createElement("p");r.guideReadout.className="guide-readout";fig.append(r.guideReadout);
+        canvas.addEventListener("focus",()=>{if(!gesture&&active!==r)choose(r);});
+        canvas.addEventListener("pointerdown",e=>{
+            if(gesture||!e.isPrimary||e.button!==0)return;
+            if(active!==r)choose(r);
+            if(!r.image||r.conflict)return;
+            const rect=canvas.getBoundingClientRect();
+            if(startPointer(e,"photo",r,{rect})){e.preventDefault();capture(e);}
+        });
+        const badge=document.createElement("button");badge.type="button";badge.className="guide-photo-number board-photo-number";
+        badge.textContent=String(r.number);badge.title="Редактировать фото "+r.number+" · "+r.date+" · позиция "+r.index;
+        badge.setAttribute("aria-label",badge.title);r.selectButton=badge;badge.addEventListener("click",()=>choose(r));
+        r.frameGuides=makeGuides(r,canvas,true);inner.append(r.frameGuides,badge);fig.append(inner);
         schedule(r);return fig;
+    }
+    function makeHorizontalRow(row,root,container){
+        const layer=document.createElement("div");layer.className="row-guides";
+        positionBox(layer,row.box,container);row.layers.push(layer);root.append(layer);
+        guideY.forEach((_,index)=>{
+            const line=document.createElement("div");line.className="guide-h";
+            const handle=document.createElement("div");handle.className="guide-handle guide-handle-h";
+            handle.style.left=(12+index*20)+"px";
+            for(const node of [line,handle]){
+                node.dataset.guideIndex=String(index);node.title="Горизонтальная направляющая "+(index+1);
+                node.setAttribute("aria-label",node.title);
+                node.addEventListener("pointerdown",e=>{
+                    e.preventDefault();e.stopPropagation();
+                    if(startPointer(e,"guide",null,{axis:"h",index,y:guideY.slice(),offsets:[],rect:layer.getBoundingClientRect()}))capture(e);
+                });
+                layer.append(node);
+            }
+        });
     }
     function makeGuides(r,canvas,horizontal){
         const guides=document.createElement("div");guides.className="guides";guides.dataset.photoNumber=String(r.number);
@@ -263,8 +300,7 @@
             const label=axis==="h"?"Горизонтальная направляющая "+(index+1):"Вертикальная направляющая "+(index+1);
             const line=document.createElement("div");line.className="guide-"+axis;
             const handle=document.createElement("div");handle.className="guide-handle guide-handle-"+axis;
-            if(axis==="h")handle.style.left=(12+index*20)+"px";
-            else handle.style.top=(horizontal?12+index*20:25+index*17)+"px";
+            handle.style.top=(horizontal?25+index*20:25+index*17)+"px";
             for(const node of [line,handle]){
                 node.dataset.guideAxis=axis;node.dataset.guideIndex=String(index);
                 node.setAttribute("aria-label",label);node.title=label;
@@ -277,7 +313,7 @@
                 guides.append(node);
             }
         };
-        if(horizontal)guideY.forEach((_,index)=>addGuide("h",index));
+        
         verticalNames.forEach((_,index)=>addGuide("v",index));
         return guides;
     }
@@ -290,18 +326,18 @@
         number.textContent=String(r.number);number.title="Редактировать фото "+r.number+" · "+r.date+" · позиция "+r.index;
         number.setAttribute("aria-label",number.title);number.addEventListener("click",()=>choose(r,true));
         r.overviewGuides.append(number);wrap.append(r.overviewGuides);document.querySelector(".preview-shell").append(wrap);
-        const card=document.createElement("div");card.className="guide-card";card.dataset.photoNumber=String(r.number);
+        const card=document.createElement("div");card.className="guide-card";card.dataset.photoNumber=String(r.number);r.card=card;
         const title=document.createElement("div");title.className="guide-card-title";
-        const edit=document.createElement("button");edit.type="button";edit.textContent="Фото "+r.number;edit.title="Редактировать фото "+r.number;edit.addEventListener("click",()=>choose(r,true));
-        const date=document.createElement("span");date.className="muted";date.textContent=r.date+" · поз. "+r.index;
+        const edit=document.createElement("button");edit.type="button";edit.textContent="Фото "+r.number;edit.title="Редактировать фото "+r.number;edit.addEventListener("click",()=>choose(r));
+        const date=document.createElement("span");date.className="muted";date.textContent=model.dates.length>1?r.date:"";
         title.append(edit,date);card.append(title);
-        const groupLabel=document.createElement("label");groupLabel.textContent="Синхронизация";
+        const groupLabel=document.createElement("label");groupLabel.textContent="Синхронизация";groupLabel.className="guide-group-label";
         const select=document.createElement("select");r.guideGroupSelect=select;select.setAttribute("aria-label","Синхронизация фото "+r.number);
         for(let i=0;i<=numbered.length;i++){
             const option=document.createElement("option");option.value=String(i);option.textContent=i?"Группа "+i:"Отдельно";select.append(option);
         }
         select.addEventListener("change",()=>setGuideGroup(r,Number(select.value)));
-        groupLabel.append(select);card.append(groupLabel);
+        groupLabel.append(select);title.append(groupLabel);
         const inputs=document.createElement("div");inputs.className="guide-offsets";
         ["Слева", "Средняя", "Справа"].forEach((label,i)=>{
             const l=document.createElement("label");l.textContent=label;
@@ -317,15 +353,23 @@
         });
         card.append(inputs);byId("live-guide-cards").append(card);
     }
-    function choose(r,scroll=false) {
-        finish(true);active=r;message="";error=false;
-        for(const item of records.values()){item.frame=null;item.frameGuides=null;item.guideReadout=null;}
-        pair.replaceChildren();editor.hidden=false;
-        byId("live-position").textContent="позиция "+r.index;
-        byId("live-confirm").checked=false;
-        // Render both dates in chronological order, even when editing the earlier one.
-        for(const date of model.dates)pair.append(makeFrame(date,r.index,records.get(keyOf({date,slide:model.slide,index:r.index}))));
-        updateGuides();sync();
+    function choose(r,scroll=false){
+        if(!r)return;
+        finish(true);
+        const changed=active!==r;active=r;message="";error=false;
+        if(!boardStarted){
+            boardStarted=true;editor.hidden=false;
+            for(const item of numbered)pair.append(makeFrame(item));
+            for(const row of rows)makeHorizontalRow(row,pair,boardBounds);
+            guideVisible=true;
+        }
+        byId("live-position").textContent="фото "+r.number+" · "+r.date;
+        const missing=model.dates.filter(date=>!records.has(keyOf({date,slide:r.slide,index:r.index})));
+        const missingNote=byId("live-missing");
+        missingNote.hidden=!missing.length;
+        missingNote.textContent=missing.length?"Фото этого ракурса отсутствует: "+missing.join(", "):"";
+        if(changed)byId("live-confirm").checked=false;
+        updateGuides();sync();fitBoard();
         if(scroll)editor.scrollIntoView({block:"start",behavior:"instant"});
     }
     for(const r of records.values()) {
@@ -339,7 +383,9 @@
         }).catch(()=>{if(active===r)setMessage("Не удалось загрузить фото. Обновите страницу.",true);});
     }
     for(const r of numbered)addOverviewGuides(r);
+    for(const row of rows)makeHorizontalRow(row,document.querySelector(".preview-shell"),[0,0,1920,1080]);
     byId("live-guide-overview-row").hidden=!numbered.length;
+    byId("live-open-workspace").addEventListener("click",()=>choose(active||numbered.find(r=>r.date===model.date)||numbered[0],true));
     updateGuides();
     for(const b of document.querySelectorAll(".live-edit-trigger")) {
         b.disabled=false;b.addEventListener("click",()=>{
@@ -394,10 +440,10 @@
     window.addEventListener("blur",()=>finish(true));
     document.addEventListener("keydown",e=>{if(e.key==="Escape"&&gesture){e.preventDefault();finish(true);}else if(!gesture)cancelledPointer=null;});
     for(const toggle of [byId("live-guides"),overviewToggle])toggle.addEventListener("change",e=>{
-        const enabled=e.target.checked, before=toggle.getBoundingClientRect().top;
-        if(gesture)finish(true);guideVisible=enabled;updateGuides();
-        // Expanding the group panel above the close-up must not jump the editor away.
-        if(toggle!==overviewToggle)window.scrollBy(0,toggle.getBoundingClientRect().top-before);
+        const enabled=e.target.checked;
+        if(gesture)finish(true);
+        if(enabled&&!boardStarted&&numbered.length)choose(numbered.find(r=>r.date===model.date)||numbered[0],true);
+        guideVisible=enabled;updateGuides();fitBoard();
     });
     byId("live-undo").addEventListener("click",()=>{
         if(!active||gesture||!active.history.length)return;
@@ -416,13 +462,13 @@
     async function transmit(action) {
         if(pending)return;
         finish(true);
-        const selected=action==="save"?[active].filter(Boolean):[...records.values()].filter(r=>model.dates.includes(r.date));
+        const selected=numbered;
         const sentActive=active;
         const target=action==="save"?status:exportStatus;
         target.classList.remove("error");
         if(selected.some(r=>r.conflict)){target.textContent="Сначала устраните конфликт черновика.";return;}
         const all=outstanding();
-        const chosen=action==="save"?all.filter(d=>keyOf(d)===active?.key):all.filter(d=>model.dates.includes(d.date));
+        const chosen=action==="save"?all.filter(d=>records.has(keyOf(d))):all.filter(d=>model.dates.includes(d.date));
         const changes=chosen.map(d=>({date:d.date,slide:d.slide,index:d.index,token:d.token,alignment:copy(d.state)}));
         if(action==="save"&&!changes.length)return;
         const sent=new Map(changes.map(d=>[keyOf(d),d]));
@@ -464,14 +510,14 @@
                 row.append(links);byId("live-no-versions")?.remove();const versions=byId("live-versions");versions.insertBefore(row,versions.children[1]||null);
                 exportStatus.textContent="Новая версия сохранена."+ (outstanding().length?" Есть более новые несохранённые изменения.":"");
             }
-            if(active===sentActive)message=action==="save"?"Получено подтверждение записи.":"";
+            if(action==="save"||active===sentActive)message=action==="save"?"Сохранены изменения: "+changes.length+".":"";
         } catch(e) {
-            if(action==="export"||active===sentActive){error=true;message=e.message;target.textContent=e.message;target.classList.add("error");}
+            if(action==="save"||action==="export"||active===sentActive){error=true;message=e.message;target.textContent=e.message;target.classList.add("error");}
             else {exportStatus.textContent=e.message;exportStatus.classList.add("error");}
         }
         finally {pending=false;sync();exportForm.querySelector("button").disabled=!!gesture;}
     }
-    byId("live-save-position").addEventListener("submit",e=>{e.preventDefault();transmit("save");});
+    byId("live-save-position").addEventListener("submit",e=>{e.preventDefault();if(byId("live-confirm").checked)transmit("save");});
     exportForm.addEventListener("submit",e=>{e.preventDefault();transmit("export");});
     exportForm.querySelector("button").disabled=false;
     window.addEventListener("beforeunload",e=>{
