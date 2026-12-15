@@ -93,7 +93,9 @@ def run():
             assert page.locator("#live-guide-panel").is_hidden()
             assert page.locator(".guide-h:visible,.guide-v:visible").count()==0
             assert not page.locator("#live-guides-overview").is_checked()
-            assert "Изменения сохранены" in page.locator("#live-save-receipt").inner_text()
+            assert "Выравнивание применено и сохранено." in page.locator("#live-save-receipt").inner_text()
+            assert "Продолжите создание презентации." in page.locator("#live-save-receipt").inner_text()
+            assert page.locator("#live-reopen-workspace").inner_text()=="Изменить выравнивание"
             assert page.locator(".preview-shell").is_visible()
             banner=page.locator("#live-save-receipt").bounding_box()
             assert 0<=banner["y"]<page.viewport_size["height"]

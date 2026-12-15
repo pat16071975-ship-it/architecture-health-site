@@ -67,7 +67,7 @@ button:disabled{opacity:.5;cursor:default}.live-status{color:#405261;min-height:
 {% if date %}
 <section><h2>Слайды шаблона</h2><div class="nav">{% for s in slides %}<a class="{% if s==slide %}active{% endif %}" href="{{ url_for('clinical_files.edit',pid=pid,date=date,compare=compare,slide=s) }}">{{ '%02d'|format(s) }}</a>{% endfor %}</div></section>
 <section><h2>Слайд {{ '%02d'|format(slide) }} · {{ titles.get(slide,'Клиническое исследование') }}</h2>
-{% if live %}<div id="live-save-receipt" class="live-save-receipt" hidden><div id="live-save-receipt-status" role="status" aria-live="polite" tabindex="-1"><strong>✓ Изменения сохранены</strong><span id="live-save-receipt-count"></span></div><button type="button" id="live-reopen-workspace">Продолжить выравнивание</button></div>{% endif %}
+{% if live %}<div id="live-save-receipt" class="live-save-receipt" hidden><div id="live-save-receipt-status" role="status" aria-live="polite" tabindex="-1"><strong>✓ Выравнивание применено и сохранено.</strong><span>Продолжите создание презентации.</span><span id="live-save-receipt-count"></span></div><button type="button" id="live-reopen-workspace">Изменить выравнивание</button></div>{% endif %}
 <div class="preview-shell"><img class="preview" width="1920" height="1080" alt="Предпросмотр JPEG" src="{{ url_for('clinical_files.preview',pid=pid,slide=slide,date=date,compare=compare) }}"></div>
 {% if live %}<div id="live-guide-overview-row" class="row guide-overview-row" hidden><button type="button" id="live-open-workspace">Выровнять все фото</button><label class="check"><input type="checkbox" id="live-guides-overview">Линии выравнивания</label></div>
 <div id="live-editor" class="live-editor" hidden>
