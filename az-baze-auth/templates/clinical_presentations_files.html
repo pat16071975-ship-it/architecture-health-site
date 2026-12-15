@@ -74,7 +74,7 @@ button:disabled{opacity:.5;cursor:default}.live-status{color:#405261;min-height:
 <p id="live-missing" class="live-missing" hidden></p>
 <div id="live-guide-panel" class="guide-panel" hidden><p class="muted">Отступы в пикселях слайда от краёв рамки. Средняя линия — от левого края. Одна группа — одинаковые отступы.</p><div id="live-guide-cards" class="guide-cards"></div></div>
 <div class="live-tools">
-{% for field,title,minv,maxv,step in [('scale','Масштаб',0.6,1.5,0.05),('dx','По горизонтали',-0.2,0.2,0.02),('dy','По вертикали',-0.2,0.2,0.02),('rotation','Поворот',-12,12,1)] %}
+{% for field,title,minv,maxv,step in [('scale','Масштаб',0.6,1.5,0.0125),('dx','По горизонтали',-0.2,0.2,0.005),('dy','По вертикали',-0.2,0.2,0.005),('rotation','Поворот',-12,12,0.25)] %}
 <div class="align-field"><label for="live-{{ field }}">{{ title }} <output class="align-value" id="value-{{ field }}"></output></label><div class="align-range"><button type="button" aria-label="Уменьшить: {{ title }}" aria-controls="live-{{ field }}" data-step="-1">−</button><input id="live-{{ field }}" type="range" name="{{ field }}" min="{{ minv }}" max="{{ maxv }}" step="{{ step }}"><button type="button" aria-label="Увеличить: {{ title }}" aria-controls="live-{{ field }}" data-step="1">+</button></div></div>
 {% endfor %}
 </div>

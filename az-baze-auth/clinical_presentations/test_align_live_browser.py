@@ -104,15 +104,31 @@ def run():
             page.mouse.up();assert state()==during
             page.wait_for_timeout(200)
         record("AC-01","4 sliders: canvas changes while button held, release stable")
-        for _ in range(40):plus("dx")
-        assert state()["dx"]==.2
+        page.locator("#live-reset").click()
+        initial=state()
+        expected_steps={"scale":.0125,"dx":.005,"dy":.005,"rotation":.25}
+        untouched=image_hash(page.locator(".live-frame:not(.is-active) canvas"))
+        for f,step in expected_steps.items():
+            prior=state();plus(f)
+            assert abs(state()[f]-prior[f]-step)<1e-8,(f,state(),prior)
+            assert all(state()[k]==prior[k] for k in prior if k!=f)
+            assert float(page.locator("#live-"+f).input_value())==state()[f]
+            page.locator(f'button[aria-controls="live-{f}"][data-step="-1"]').click()
+            assert state()==prior
+            page.locator(f'button[aria-controls="live-{f}"][data-step="-1"]').click()
+            assert abs(state()[f]-prior[f]+step)<1e-8
+            plus(f);assert state()==initial
+        assert image_hash(page.locator(".live-frame:not(.is-active) canvas"))==untouched
+        page.locator("#live-dx").press("End");assert state()["dx"]==.2
         old_state=state();plus("dx");assert state()==old_state
-        page.locator("#live-dx").press("ArrowLeft");assert state()["dx"]==.18
-        record("AC-02","step buttons, keyboard, bound and independent fields")
+        page.locator("#live-dx").press("ArrowLeft");assert state()["dx"]==.195
+        page.locator("#live-dx").press("Home");assert state()["dx"]==-.2
+        page.locator('button[aria-controls="live-dx"][data-step="-1"]').click();assert state()["dx"]==-.2
+        record("AC-02","all four adjustment buttons exactly quarter step in both directions; slider exact, keyboard, bounds, other photo unchanged")
         page.locator("#live-reset").click();page.wait_for_timeout(120)
         reference=page.locator(".live-frame:not(.is-active) canvas")
         ref=image_hash(reference);before=state()
-        drag(.12,.14);assert state()["dx"]==.12 and state()["dy"]==.14
+        drag(.12,.14);assert abs(state()["dx"]-.12)<=.0051 and abs(state()["dy"]-.14)<=.0051
         assert state()["scale"]==before["scale"] and image_hash(reference)==ref
         record("AC-03","diagonal pointer moves, stable comparison")
         # Pointer capture past frame; cancellation on escape, pointercancel and blur.
@@ -129,7 +145,7 @@ def run():
         page.locator("#live-reset").click();x,y,b=point(canvas())
         cdp.send("Input.dispatchTouchEvent",{"type":"touchStart","touchPoints":[{"x":x,"y":y}]})
         cdp.send("Input.dispatchTouchEvent",{"type":"touchMove","touchPoints":[{"x":x+b["width"]*.12,"y":y+b["height"]*.12}]})
-        page.wait_for_timeout(150);assert state()["dx"]==.12
+        page.wait_for_timeout(150);assert abs(state()["dx"]-.12)<=.0051
         cdp.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
         # Scroll-free slider touch, and normal touchscreen scroll outside the canvas.
         scale=page.locator("#live-scale");scale.scroll_into_view_if_needed();x,y,b=point(scale)
@@ -375,7 +391,7 @@ def run():
             x=b["x"]+b["width"]*.35;y=b["y"]+b["height"]*.39
             page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+b["width"]*.12,y+b["height"]*.06,steps=10)
             assert page.locator(".live-frame.is-active").get_attribute("data-photo-number")==str(n)
-            during=state();assert during["dx"]==.12 and during["dy"]==.06,(n,during)
+            during=state();assert abs(during["dx"]-.12)<=.0051 and abs(during["dy"]-.06)<=.0051,(n,during)
             page.wait_for_timeout(80)
             pixels=page.locator("#live-pair canvas").evaluate_all("es=>es.map(e=>e.toDataURL())")
             assert pixels[n-1]!=before_visible[n-1] and all(pixels[j]==before_visible[j] for j in range(4) if j!=n-1)

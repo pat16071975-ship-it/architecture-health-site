@@ -201,15 +201,15 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(html.count('data-step="-1"'),4)
         self.assertEqual(html.count('data-step="1"'),4)
         self.assertEqual(html.count('type="button" aria-label='),8)
-        for field,lo,hi,step in (("scale",0.6,1.5,0.05),("dx",-0.2,0.2,0.02),
-                                  ("dy",-0.2,0.2,0.02),("rotation",-12,12,1)):
+        for field,lo,hi,step in (("scale",0.6,1.5,0.0125),("dx",-0.2,0.2,0.005),
+                                  ("dy",-0.2,0.2,0.005),("rotation",-12,12,0.25)):
             self.assertIn(f'id="live-{field}" type="range" name="{field}" min="{lo}" max="{hi}" step="{step}"',html)
         data={"date":day,"slide":"2","index":"1","csrf":"synthetic-csrf",
-              "scale":"1.05","dx":"0.02","dy":"-0.02","rotation":"1","confirm":"yes",
+              "scale":"1.0125","dx":"0.005","dy":"-0.005","rotation":"0.25","confirm":"yes",
               "token":alignment_token(json.loads((self.root/route.rsplit("/",1)[1]/"presentation.json").read_bytes())["stages"][day]["cells"]["02-01"])}
         self.assertEqual(self.client.post(route+"/align",data=data).status_code,303)
         obj=json.loads((self.root/route.rsplit("/",1)[1]/"presentation.json").read_bytes())
-        self.assertEqual(obj["stages"][day]["cells"]["02-01"]["alignment"],{"scale":1.05,"dx":0.02,"dy":-0.02,"rotation":1.0})
+        self.assertEqual(obj["stages"][day]["cells"]["02-01"]["alignment"],{"scale":1.0125,"dx":0.005,"dy":-0.005,"rotation":0.25})
 
     def test_live_atomic_save_export_conflict_failure_rights(self):
         d="2026-03-15";route=self.client.post("/clinical-presentations/create",

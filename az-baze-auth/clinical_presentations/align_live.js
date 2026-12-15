@@ -13,7 +13,7 @@
     const keyOf = x => [x.date, x.slide, x.index].join("/");
     const copy = x => Object.fromEntries(fields.map(f => [f, Number(x[f])]));
     const equal = (a,b) => fields.every(f => a[f] === b[f]);
-    const LIMIT = {scale:[.6,1.5,.05], dx:[-.2,.2,.02], dy:[-.2,.2,.02], rotation:[-12,12,1]};
+    const LIMIT = {scale:[.6,1.5,.0125], dx:[-.2,.2,.005], dy:[-.2,.2,.005], rotation:[-12,12,.25]};
     function quantize(field, value) {
         const [min,max,step] = LIMIT[field];
         return Number(Math.max(min, Math.min(max, min + Math.round((value-min)/step)*step)).toFixed(8));
