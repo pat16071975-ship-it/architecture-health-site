@@ -37,6 +37,15 @@ button,.button{border:0;border-radius:7px;min-height:40px;padding:8px 13px;backg
 .guide-h::before,.guide-v::before,.guide-handle::before{content:"";position:absolute}.guide-h::before{inset:-6px 0}.guide-v::before{inset:0 -6px}
 .guide-handle{position:absolute;z-index:3;pointer-events:auto;touch-action:none;border-radius:50%;width:9px;height:9px;border:1px solid #00a0d4;background:#fff;transform:translate(-50%,-50%)}.guide-handle::before{inset:-5px}
 .guide-handle-h{cursor:ns-resize}.guide-handle-v{cursor:ew-resize}
+.overview-guides{position:absolute;pointer-events:none;z-index:3;overflow:hidden}.overview-guides .guides{z-index:1}
+.guide-photo-number{position:absolute;top:2px;left:2px;z-index:5;pointer-events:auto;font-size:12px;line-height:1;min-width:22px;min-height:22px;padding:3px 5px;border-radius:4px;background:#276e99;color:#fff}
+.guide-panel[hidden],.guide-readout[hidden],#live-guide-overview-row[hidden]{display:none}
+.guide-overview-row{margin-top:8px}.guide-panel{margin:8px 0 12px}.guide-panel p{margin:4px 0 8px}
+.guide-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:8px}
+.guide-card{min-width:0;border:1px solid var(--line);border-radius:8px;padding:8px;display:grid;gap:6px}
+.guide-card-title{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap}.guide-card-title button{min-height:28px;padding:4px 8px;font-size:12px}
+.guide-card label{font-size:12px}.guide-card input,.guide-card select{padding:5px 7px;min-height:30px;font-size:13px;font-variant-numeric:tabular-nums}
+.guide-offsets{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}.guide-readout{font-size:12px;font-variant-numeric:tabular-nums;text-align:center;margin:4px 0;color:#405261}
 .live-buttons{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
 button:disabled{opacity:.5;cursor:default}.live-status{color:#405261;min-height:1.5em}.live-status.error{color:#a72922}
 .live-missing{padding:18px;border:1px dashed var(--line);background:#f6f7f5}
@@ -56,7 +65,9 @@ button:disabled{opacity:.5;cursor:default}.live-status{color:#405261;min-height:
 <section><h2>Слайды шаблона</h2><div class="nav">{% for s in slides %}<a class="{% if s==slide %}active{% endif %}" href="{{ url_for('clinical_files.edit',pid=pid,date=date,compare=compare,slide=s) }}">{{ '%02d'|format(s) }}</a>{% endfor %}</div></section>
 <section><h2>Слайд {{ '%02d'|format(slide) }} · {{ titles.get(slide,'Клиническое исследование') }}</h2>
 <div class="preview-shell"><img class="preview" width="1920" height="1080" alt="Предпросмотр JPEG" src="{{ url_for('clinical_files.preview',pid=pid,slide=slide,date=date,compare=compare) }}"></div>
-{% if live %}<div id="live-editor" class="live-editor" hidden>
+{% if live %}<label id="live-guide-overview-row" class="check guide-overview-row" hidden><input type="checkbox" id="live-guides-overview">Линии выравнивания</label>
+<div id="live-guide-panel" class="guide-panel" hidden><p class="muted">Отступы от краёв рамки в пикселях слайда (1920×1080). Средняя линия — от левого края. Для синхронизации выберите одну группу у нужных фото.</p><div id="live-guide-cards" class="guide-cards"></div></div>
+<div id="live-editor" class="live-editor" hidden>
 <h2>Выравнивание · <span id="live-position"></span></h2>
 <div class="live-pair" id="live-pair"></div>
 <label class="check"><input type="checkbox" id="live-guides">Линии выравнивания</label>
