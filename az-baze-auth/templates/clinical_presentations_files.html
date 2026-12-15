@@ -22,6 +22,25 @@ button,.button{border:0;border-radius:7px;min-height:40px;padding:8px 13px;backg
 .align-field{display:grid;gap:4px}.align-range{display:grid;grid-template-columns:32px minmax(0,1fr) 32px;align-items:center;gap:6px}
 .align-range button{width:32px;min-height:32px;padding:0;font-size:20px;line-height:1}
 .align-range input[type=range]{margin:0;padding:0;border:0;background:transparent}
+.preview-shell{position:relative}.preview-shell .preview{border:0}.live-overlay{position:absolute;pointer-events:none;display:block}
+.live-overlay[hidden],.live-editor[hidden],.guides[hidden],.live-conflict[hidden],.live-frame[hidden]{display:none}
+.live-editor{margin:14px 0;padding:14px;border:1px solid var(--line);border-radius:9px}
+.live-pair{position:relative;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start}
+.live-frame{min-width:0;margin:0}.live-frame figcaption{min-height:38px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+.live-frame .frame-inner{position:relative;background:#fff;border:2px solid #aebfc8;overflow:hidden;user-select:none;max-width:100%;margin:auto}
+.live-frame.is-active .frame-inner{border-color:var(--blue)}.live-frame.is-active canvas{cursor:grab;touch-action:none}.live-frame.is-active canvas:active{cursor:grabbing}
+.frame-inner canvas{display:block;width:100%;height:auto}.live-frame figcaption button{min-height:32px;font-size:12px}
+.live-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px;margin:12px 0}
+.guides{position:absolute;inset:0;pointer-events:none}.guide-h,.guide-v{position:absolute;pointer-events:auto;background:#00a0d4;touch-action:none;z-index:2}
+.guide-h{height:2px;width:100%;cursor:ns-resize;transform:translateY(-1px)}.guide-v{width:2px;height:100%;cursor:ew-resize;transform:translateX(-1px)}
+.guide-bridge{position:absolute;height:2px;background:#00a0d4;pointer-events:none;z-index:2}.guide-bridge[hidden]{display:none}.guide-h::after,.guide-v::after{content:"";position:absolute;background:#fff;border:2px solid #00a0d4;border-radius:50%;width:12px;height:12px}
+.guide-h::after{left:10px;top:-7px}.guide-v::after{top:10px;left:-7px}
+.guide-h::before,.guide-v::before{content:"";position:absolute}.guide-h::before{inset:-9px 0}.guide-v::before{inset:0 -9px}
+.live-buttons{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
+button:disabled{opacity:.5;cursor:default}.live-status{color:#405261;min-height:1.5em}.live-status.error{color:#a72922}
+.live-missing{padding:18px;border:1px dashed var(--line);background:#f6f7f5}
+.live-edit-trigger{margin-top:10px;width:100%}.align-value{font-variant-numeric:tabular-nums;color:#405261}
+@media(max-width:600px){.live-pair{grid-template-columns:1fr}}
 @media(max-width:600px){section{padding:12px}h1{font-size:20px}.controls{grid-template-columns:1fr}}
 </style></head><body>
 <header><a href="/">← Главное меню AZ BAZE</a><h1>Клинические презентации</h1>{% if project %}<a href="{{ url_for('clinical_files.index') }}">← Все презентации</a> · {{ project.title }}{% endif %}</header>
@@ -35,7 +54,24 @@ button,.button{border:0;border-radius:7px;min-height:40px;padding:8px 13px;backg
 {% if date %}
 <section><h2>Слайды шаблона</h2><div class="nav">{% for s in slides %}<a class="{% if s==slide %}active{% endif %}" href="{{ url_for('clinical_files.edit',pid=pid,date=date,compare=compare,slide=s) }}">{{ '%02d'|format(s) }}</a>{% endfor %}</div></section>
 <section><h2>Слайд {{ '%02d'|format(slide) }} · {{ titles.get(slide,'Клиническое исследование') }}</h2>
-<img class="preview" alt="Предпросмотр JPEG" src="{{ url_for('clinical_files.preview',pid=pid,slide=slide,date=date,compare=compare) }}">
+<div class="preview-shell"><img class="preview" width="1920" height="1080" alt="Предпросмотр JPEG" src="{{ url_for('clinical_files.preview',pid=pid,slide=slide,date=date,compare=compare) }}"></div>
+{% if live %}<div id="live-editor" class="live-editor" hidden>
+<h2>Выравнивание · <span id="live-position"></span></h2>
+<div class="live-pair" id="live-pair"></div>
+<label class="check"><input type="checkbox" id="live-guides">Линии выравнивания</label>
+<div class="live-tools">
+{% for field,title,minv,maxv,step in [('scale','Масштаб',0.6,1.5,0.05),('dx','По горизонтали',-0.2,0.2,0.02),('dy','По вертикали',-0.2,0.2,0.02),('rotation','Поворот',-12,12,1)] %}
+<div class="align-field"><label for="live-{{ field }}">{{ title }} <output class="align-value" id="value-{{ field }}"></output></label><div class="align-range"><button type="button" aria-label="Уменьшить: {{ title }}" aria-controls="live-{{ field }}" data-step="-1">−</button><input id="live-{{ field }}" type="range" name="{{ field }}" min="{{ minv }}" max="{{ maxv }}" step="{{ step }}"><button type="button" aria-label="Увеличить: {{ title }}" aria-controls="live-{{ field }}" data-step="1">+</button></div></div>
+{% endfor %}
+</div>
+<div class="live-buttons"><button type="button" id="live-undo" disabled>Отменить</button><button type="button" id="live-reset">Вернуть исходное размещение</button></div>
+<form id="live-save-position"><label class="check"><input type="checkbox" id="live-confirm" required>Подтверждаю положение</label><button id="live-save-button">Сохранить положение</button></form>
+<p class="live-status" id="live-status" role="status" aria-live="polite"></p>
+<button type="button" id="live-discard" class="live-conflict" hidden>Отбросить конфликтный черновик</button>
+</div>
+<script id="live-model" type="application/json">{{ live|tojson }}</script>
+<noscript><p class="note">Для выравнивания и сохранения новой версии включите JavaScript.</p></noscript>
+{% endif %}
 {% if can_edit %}<p class="muted">Заполняйте только нужные позиции. Исходный загруженный файл не архивируется; в презентации сохраняется обработанная фотография.</p>{% endif %}
 <div class="grid">
 {% for c in cells %}<div class="cell"><strong>Позиция {{ c.index }} · {{ 'Подпись' if c.kind=='t' else ('Стоп-кадр видеопробы' if c.kind=='m' else 'Фото') }}</strong>
@@ -44,12 +80,9 @@ button,.button{border:0;border-radius:7px;min-height:40px;padding:8px 13px;backg
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="date" value="{{ date }}"><input type="hidden" name="compare" value="{{ compare }}"><input type="hidden" name="slide" value="{{ slide }}"><input type="hidden" name="index" value="{{ c.index }}">
 {% if c.kind=='t' %}<label>Текст<input name="text" maxlength="180" value="{{ c.record.text if c.record else '' }}" required></label>{% else %}<label>JPEG / PNG<input type="file" name="photo" accept="image/jpeg,image/png" required></label>{% if c.kind=='m' %}<label class="check"><input type="checkbox" name="confirm_still" value="yes" required>Выбранный стоп-кадр</label>{% endif %}{% endif %}
 <button>{{ 'Сохранить подпись' if c.kind=='t' else ('Заменить фото' if c.record else 'Загрузить фото') }}</button></form>
-{% if c.record and c.kind!='t' %}<details style="margin-top:10px"><summary>Выровнять фотографию</summary>
-<form method="post" action="{{ url_for('clinical_files.align',pid=pid) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="date" value="{{ date }}"><input type="hidden" name="compare" value="{{ compare }}"><input type="hidden" name="slide" value="{{ slide }}"><input type="hidden" name="index" value="{{ c.index }}">
-{% for field,title,minv,maxv,step in [('scale','Масштаб',0.6,1.5,0.05),('dx','По горизонтали',-0.2,0.2,0.02),('dy','По вертикали',-0.2,0.2,0.02),('rotation','Поворот',-12,12,1)] %}<div class="align-field"><label for="align-{{ c.index }}-{{ field }}">{{ title }}</label><div class="align-range"><button type="button" aria-label="Уменьшить: {{ title }}" aria-controls="align-{{ c.index }}-{{ field }}" onclick="this.parentElement.querySelector('input').stepDown()">−</button><input id="align-{{ c.index }}-{{ field }}" type="range" name="{{ field }}" min="{{ minv }}" max="{{ maxv }}" step="{{ step }}" value="{{ c.record.alignment[field] }}"><button type="button" aria-label="Увеличить: {{ title }}" aria-controls="align-{{ c.index }}-{{ field }}" onclick="this.parentElement.querySelector('input').stepUp()">+</button></div></div>{% endfor %}
-<label class="check"><input type="checkbox" name="confirm" value="yes" required>Подтверждаю положение</label><button>Сохранить положение</button></form></details>{% endif %}
+{% if c.kind!='t' and live and (live.photos|selectattr('index','equalto',c.index)|list) %}<button type="button" class="live-edit-trigger" data-index="{{ c.index }}" disabled>Выровнять фотографию</button>{% endif %}
 {% elif c.kind=='t' and c.record %}<p>{{ c.record.text }}</p>{% endif %}
 </div>{% endfor %}</div></section>
-{% if can_edit %}<section><h2>Сохранить презентацию</h2><form class="controls" method="post" action="{{ url_for('clinical_files.save',pid=pid) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="date" value="{{ date }}"><input type="hidden" name="compare" value="{{ compare }}"><button>Сохранить презентацию</button></form><p class="muted">Сохраняются заполненные слайды в 1920×1080. Новые даты и фотографии добавляются в этот же проект.</p></section>{% endif %}{% endif %}
-<section><h2>Сохранённые версии</h2>{% for v in project.versions|reverse %}<div style="border-top:1px solid var(--line);padding:10px 0"><div class="row"><strong>{{ v.dates|join(' → ') }}</strong><span class="muted">{{ v.created[:10] }} · {{ v.slides|length }} слайдов</span>{% if can_download %}<a class="button" href="{{ url_for('clinical_files.version',pid=pid,vid=v.id) }}">Скачать PDF</a>{% endif %}</div><div class="row" style="margin-top:8px">{% for s in v.slides %}<a target="_blank" rel="noopener" href="{{ url_for('clinical_files.version_slide',pid=pid,vid=v.id,slide=s.slide) }}">Слайд {{ s.slide }}</a>{% endfor %}</div></div>{% else %}<p class="muted">Сохранённых версий пока нет.</p>{% endfor %}</section>
-{% endif %}</main></body></html>
+{% if can_edit %}<section><h2>Сохранить презентацию</h2><form id="live-export" class="controls" method="post" action="{{ url_for('clinical_files.save',pid=pid) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="date" value="{{ date }}"><input type="hidden" name="compare" value="{{ compare }}"><button {% if live %}disabled{% endif %}>Сохранить презентацию</button></form><p id="live-export-status" class="live-status" role="status" aria-live="polite"></p><p class="muted">Сохраняются заполненные слайды в 1920×1080. Новые даты и фотографии добавляются в этот же проект.</p></section>{% endif %}{% endif %}
+<section id="live-versions"><h2>Сохранённые версии</h2>{% for v in project.versions|reverse %}<div style="border-top:1px solid var(--line);padding:10px 0"><div class="row"><strong>{{ v.dates|join(' → ') }}</strong><span class="muted">{{ v.created[:10] }} · {{ v.slides|length }} слайдов</span>{% if can_download %}<a class="button" href="{{ url_for('clinical_files.version',pid=pid,vid=v.id) }}">Скачать PDF</a>{% endif %}</div><div class="row" style="margin-top:8px">{% for s in v.slides %}<a target="_blank" rel="noopener" href="{{ url_for('clinical_files.version_slide',pid=pid,vid=v.id,slide=s.slide) }}">Слайд {{ s.slide }}</a>{% endfor %}</div></div>{% else %}<p class="muted" id="live-no-versions">Сохранённых версий пока нет.</p>{% endfor %}</section>
+{% endif %}</main>{% if live %}<script defer src="{{ url_for('clinical_files.alignment_editor') }}"></script>{% endif %}</body></html>
