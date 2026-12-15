@@ -182,6 +182,33 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(self.client.get(owner_route).status_code,403)
         self.assertEqual(self.client.get(version).status_code,403)
 
+    def test_alignment_step_buttons_preserve_range_and_save(self):
+        day="2026-03-15"
+        route=self.client.post("/clinical-presentations/create",
+            data={"title":"Synthetic alignment","csrf":"synthetic-csrf"}).location
+        self.client.post(route+"/date",data={"date":day,"csrf":"synthetic-csrf"})
+        image=io.BytesIO()
+        Image.new("RGB",(640,480),"#286f83").save(image,"PNG")
+        self.assertEqual(self.client.post(route+"/photo",data={
+            "date":day,"slide":"2","index":"1","csrf":"synthetic-csrf",
+            "photo":(io.BytesIO(image.getvalue()),"input.png")},
+            content_type="multipart/form-data").status_code,303)
+        response=self.client.get(route,query_string={"date":day,"slide":"2"})
+        self.assertEqual(response.status_code,200)
+        html=response.data.decode()
+        self.assertEqual(html.count('class="align-range"'),4)
+        self.assertEqual(html.count(".stepDown()"),4)
+        self.assertEqual(html.count(".stepUp()"),4)
+        self.assertEqual(html.count('type="button" aria-label='),8)
+        for field,lo,hi,step in (("scale",0.6,1.5,0.05),("dx",-0.2,0.2,0.02),
+                                  ("dy",-0.2,0.2,0.02),("rotation",-12,12,1)):
+            self.assertIn(f'id="align-1-{field}" type="range" name="{field}" min="{lo}" max="{hi}" step="{step}"',html)
+        data={"date":day,"slide":"2","index":"1","csrf":"synthetic-csrf",
+              "scale":"1.05","dx":"0.02","dy":"-0.02","rotation":"1","confirm":"yes"}
+        self.assertEqual(self.client.post(route+"/align",data=data).status_code,303)
+        obj=json.loads((self.root/route.rsplit("/",1)[1]/"presentation.json").read_bytes())
+        self.assertEqual(obj["stages"][day]["cells"]["02-01"]["alignment"],{"scale":1.05,"dx":0.02,"dy":-0.02,"rotation":1.0})
+
     def test_owner_automatically_accesses_staff_presentations(self):
         day="2026-03-15"
         self.owner=False

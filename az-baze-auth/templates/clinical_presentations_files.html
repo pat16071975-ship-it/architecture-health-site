@@ -19,6 +19,9 @@ button,.button{border:0;border-radius:7px;min-height:40px;padding:8px 13px;backg
 .preview{display:block;width:100%;height:auto;border:1px solid var(--line)}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.note{border-left:4px solid var(--gold);padding:9px 13px;background:#fff9ed;margin-bottom:12px}
 .list a{display:block;padding:12px;border-bottom:1px solid var(--line)}.check{display:flex;gap:6px;align-items:center}
+.align-field{display:grid;gap:4px}.align-range{display:grid;grid-template-columns:32px minmax(0,1fr) 32px;align-items:center;gap:6px}
+.align-range button{width:32px;min-height:32px;padding:0;font-size:20px;line-height:1}
+.align-range input[type=range]{margin:0;padding:0;border:0;background:transparent}
 @media(max-width:600px){section{padding:12px}h1{font-size:20px}.controls{grid-template-columns:1fr}}
 </style></head><body>
 <header><a href="/">← Главное меню AZ BAZE</a><h1>Клинические презентации</h1>{% if project %}<a href="{{ url_for('clinical_files.index') }}">← Все презентации</a> · {{ project.title }}{% endif %}</header>
@@ -43,7 +46,7 @@ button,.button{border:0;border-radius:7px;min-height:40px;padding:8px 13px;backg
 <button>{{ 'Сохранить подпись' if c.kind=='t' else ('Заменить фото' if c.record else 'Загрузить фото') }}</button></form>
 {% if c.record and c.kind!='t' %}<details style="margin-top:10px"><summary>Выровнять фотографию</summary>
 <form method="post" action="{{ url_for('clinical_files.align',pid=pid) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="date" value="{{ date }}"><input type="hidden" name="compare" value="{{ compare }}"><input type="hidden" name="slide" value="{{ slide }}"><input type="hidden" name="index" value="{{ c.index }}">
-{% for field,title,minv,maxv,step in [('scale','Масштаб',0.6,1.5,0.05),('dx','По горизонтали',-0.2,0.2,0.02),('dy','По вертикали',-0.2,0.2,0.02),('rotation','Поворот',-12,12,1)] %}<label>{{ title }}<input type="range" name="{{ field }}" min="{{ minv }}" max="{{ maxv }}" step="{{ step }}" value="{{ c.record.alignment[field] }}"></label>{% endfor %}
+{% for field,title,minv,maxv,step in [('scale','Масштаб',0.6,1.5,0.05),('dx','По горизонтали',-0.2,0.2,0.02),('dy','По вертикали',-0.2,0.2,0.02),('rotation','Поворот',-12,12,1)] %}<div class="align-field"><label for="align-{{ c.index }}-{{ field }}">{{ title }}</label><div class="align-range"><button type="button" aria-label="Уменьшить: {{ title }}" aria-controls="align-{{ c.index }}-{{ field }}" onclick="this.parentElement.querySelector('input').stepDown()">−</button><input id="align-{{ c.index }}-{{ field }}" type="range" name="{{ field }}" min="{{ minv }}" max="{{ maxv }}" step="{{ step }}" value="{{ c.record.alignment[field] }}"><button type="button" aria-label="Увеличить: {{ title }}" aria-controls="align-{{ c.index }}-{{ field }}" onclick="this.parentElement.querySelector('input').stepUp()">+</button></div></div>{% endfor %}
 <label class="check"><input type="checkbox" name="confirm" value="yes" required>Подтверждаю положение</label><button>Сохранить положение</button></form></details>{% endif %}
 {% elif c.kind=='t' and c.record %}<p>{{ c.record.text }}</p>{% endif %}
 </div>{% endfor %}</div></section>
