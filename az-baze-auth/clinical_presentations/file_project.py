@@ -36,6 +36,34 @@ MAX_VERSION = 100 * 1024 * 1024
 ID = re.compile(r"[0-9a-f]{32}\Z")
 MEDIA = re.compile(r"asset-[0-9a-f]{64}\.(?:jpg|png)\Z")
 GEOMETRY = load_reference_geometry()
+ALIGN_INITIAL = {"scale":1,"dx":0,"dy":0,"rotation":0}
+ALIGN_LIMITS = {"scale":(.6,1.5),"dx":(-.2,.2),"dy":(-.2,.2),"rotation":(-12,12)}
+
+class AlignmentConflict(ValueError):
+    """An obsolete editor must not overwrite a newer placement."""
+
+def alignment_token(entry):
+    return sha(json.dumps(entry,sort_keys=True,separators=(",",":")).encode())
+
+def checked_alignment(values):
+    if not isinstance(values,dict) or set(values)!=set(ALIGN_LIMITS):
+        raise ValueError("Недопустимое выравнивание.")
+    for key,(lo,hi) in ALIGN_LIMITS.items():
+        v=values[key]
+        if type(v) not in (int,float) or not lo<=v<=hi:
+            raise ValueError("Недопустимое выравнивание.")
+    return dict(values)
+
+def slot_box(rect,panel):
+    px,py,pw,ph=panel
+    x=px+round(rect.x*pw/CANVAS_EMU[0]);y=py+round(rect.y*ph/CANVAS_EMU[1])
+    right=min(px+pw,px+round((rect.x+rect.width)*pw/CANVAS_EMU[0]))
+    bottom=min(py+ph,py+round((rect.y+rect.height)*ph/CANVAS_EMU[1]))
+    return x,y,max(1,right-x),max(1,bottom-y)
+
+def slide_panels(dates):
+    return [(160,160,1600,900)] if len(dates)==1 else [(50,294,880,495),(990,294,880,495)]
+
 TITLES = {1:"Паспорт исследования", 2:"Осанка", 3:"Лицо",
           4:"Лицо · улыбка", 5:"Ретракторы", 6:"Окклюзия",
           7:"Зубные дуги", 8:"Движения челюсти",
@@ -273,7 +301,8 @@ class ProjectStore:
             if d not in obj["stages"]:raise ValueError("Сначала добавьте дату обследования.")
             data,record=optimize_photo(raw)
             filename="asset-"+record["sha256"]+"."+record.pop("ext")
-            record.update(file=filename,kind=shape.kind,alignment={"scale":1,"dx":0,"dy":0,"rotation":0})
+            record.update(file=filename,kind=shape.kind,alignment=dict(ALIGN_INITIAL),
+                          alignment_revision=uuid.uuid4().hex)
             dest=p/filename
             if dest.exists() or dest.is_symlink():
                 if sha(_read(dest,MAX_UPLOAD))!=record["sha256"]:raise RuntimeError("Повреждён файл фотографии.")
@@ -300,15 +329,53 @@ class ProjectStore:
             obj["stages"][d]["cells"][key]={"kind":"t","text":text}
             self.save(p,obj)
 
-    def align(self,pid,actor,value,slide,index,scale,dx,dy,rotation):
+    def align(self,pid,actor,value,slide,index,scale,dx,dy,rotation,expected=None):
         d=day(value);key,shape=cell(slide,index)
-        for v,lo,hi in ((scale,.6,1.5),(dx,-.2,.2),(dy,-.2,.2),(rotation,-12,12)):
-            if type(v) not in (int,float) or not lo<=v<=hi:raise ValueError("Недопустимое выравнивание.")
+        values=checked_alignment(dict(scale=scale,dx=dx,dy=dy,rotation=rotation))
         with self.locked(pid,actor,action="edit") as (p,obj):
             entry=obj["stages"].get(d,{}).get("cells",{}).get(key)
             if not entry or shape.kind=="t" or "file" not in entry:raise FileNotFoundError
-            entry["alignment"]={"scale":scale,"dx":dx,"dy":dy,"rotation":rotation}
+            if expected is not None and alignment_token(entry)!=expected:
+                raise AlignmentConflict("Положение изменено другим редактором. Откройте актуальную версию.")
+            entry["alignment"]=values
+            entry["alignment_revision"]=uuid.uuid4().hex
             self.save(p,obj)
+
+    def apply_live(self,pid,actor,changes,*,version_dates=None,expected_project=None,font=None):
+        """Compare-and-set every placement and optionally render one atomic snapshot.
+
+        All checks, updates, and rendering are under the existing project lock.
+        No changes are persisted on a rejected or failed render.
+        """
+        if not isinstance(changes,list) or len(changes)>360:
+            raise ValueError("Недопустимый список положений.")
+        with self.locked(pid,actor,action="edit") as (p,obj):
+            if expected_project!=obj["updated"]:
+                raise AlignmentConflict("Презентация изменилась. Откройте актуальное состояние.")
+            if version_dates is not None:
+                version_dates=validate_dates(obj,version_dates)
+            seen=set();result=[]
+            for item in changes:
+                if not isinstance(item,dict) or set(item)!={"date","slide","index","token","alignment"}:
+                    raise ValueError("Недопустимое положение.")
+                d=day(item["date"]);key,shape=cell(item["slide"],item["index"])
+                if (d,key) in seen or (version_dates is not None and d not in version_dates):
+                    raise ValueError("Повторная или чужая позиция.")
+                seen.add((d,key))
+                entry=obj["stages"].get(d,{}).get("cells",{}).get(key)
+                if not entry or shape.kind=="t" or "file" not in entry:raise FileNotFoundError
+                if alignment_token(entry)!=item["token"]:
+                    raise AlignmentConflict("Положение изменено другим редактором. Откройте актуальное состояние.")
+                entry["alignment"]=checked_alignment(item["alignment"])
+                entry["alignment_revision"]=uuid.uuid4().hex
+                result.append(dict(date=d,slide=item["slide"],index=item["index"],
+                                   token=alignment_token(entry),alignment=entry["alignment"]))
+            record=None
+            if version_dates is not None:
+                record=self._make_version(p,obj,version_dates,font)
+            elif changes:
+                self.save(p,obj)
+            return {"changes":result,"revision":obj["updated"],"version":record}
 
     @staticmethod
     def photo(p,record):
@@ -318,11 +385,12 @@ class ProjectStore:
         if sha(raw)!=record["sha256"]:raise RuntimeError("Повреждён файл фотографии.")
         return raw
 
-    def get_photo(self,pid,actor,d,slide,index):
+    def get_photo(self,pid,actor,d,slide,index,asset=None):
         d=day(d);key,_=cell(slide,index)
         with self.locked(pid,actor) as (p,obj):
             entry=obj["stages"].get(d,{}).get("cells",{}).get(key)
             if not entry or "file" not in entry:raise FileNotFoundError
+            if asset is not None and entry["sha256"]!=asset:raise FileNotFoundError
             return self.photo(p,entry),entry["mime"]
 
     def preview(self,pid,actor,dates,slide,font):
@@ -333,27 +401,30 @@ class ProjectStore:
     def save_version(self,pid,actor,dates,font):
         with self.locked(pid,actor,action="edit") as (p,obj):
             dates=validate_dates(obj,dates)
-            used=sorted({int(k.split("-")[0]) for d in dates for k in obj["stages"][d]["cells"]})
-            if not used:raise ValueError("Добавьте хотя бы одну фотографию или подпись.")
-            vid=uuid.uuid4().hex;out=io.BytesIO();rows=[]
-            with zipfile.ZipFile(out,"w") as z:
-                for slide in used:
-                    data=render_page(p,obj,dates,slide,font)
-                    name=f"{slide:02d}.jpg"
-                    z.writestr(_zip_file(name,data),data)
-                    rows.append({"slide":slide,"name":name,"sha256":sha(data)})
-                    if out.tell()>MAX_VERSION:raise ValueError("Презентация слишком велика.")
-                manifest={"dates":dates,"slides":rows,"canvas":[1920,1080]}
-                raw=json.dumps(manifest,ensure_ascii=False).encode()
-                z.writestr(_zip_file("manifest.json",raw),raw)
-            bundle=out.getvalue()
-            if len(bundle)>MAX_VERSION:raise ValueError("Презентация слишком велика.")
-            record={"id":vid,"dates":dates,"created":now(),"slides":rows,
-                    "sha256":sha(bundle),"size":len(bundle)}
-            _write(p/("version-"+vid+".zip"),bundle)
-            obj["versions"].append(record)
-            self.save(p,obj)
-            return record
+            return self._make_version(p,obj,dates,font)
+
+    def _make_version(self,p,obj,dates,font):
+        used=sorted({int(k.split("-")[0]) for d in dates for k in obj["stages"][d]["cells"]})
+        if not used:raise ValueError("Добавьте хотя бы одну фотографию или подпись.")
+        vid=uuid.uuid4().hex;out=io.BytesIO();rows=[]
+        with zipfile.ZipFile(out,"w") as z:
+            for slide in used:
+                data=render_page(p,obj,dates,slide,font)
+                name=f"{slide:02d}.jpg"
+                z.writestr(_zip_file(name,data),data)
+                rows.append({"slide":slide,"name":name,"sha256":sha(data)})
+                if out.tell()>MAX_VERSION:raise ValueError("Презентация слишком велика.")
+            manifest={"dates":dates,"slides":rows,"canvas":[1920,1080]}
+            raw=json.dumps(manifest,ensure_ascii=False).encode()
+            z.writestr(_zip_file("manifest.json",raw),raw)
+        bundle=out.getvalue()
+        if len(bundle)>MAX_VERSION:raise ValueError("Презентация слишком велика.")
+        record={"id":vid,"dates":dates,"created":now(),"slides":rows,
+                "sha256":sha(bundle),"size":len(bundle)}
+        _write(p/("version-"+vid+".zip"),bundle)
+        obj["versions"].append(record)
+        self.save(p,obj)
+        return record
 
     def version(self,pid,actor,vid,slide=None):
         if not isinstance(vid,str) or not ID.fullmatch(vid):raise FileNotFoundError
@@ -508,16 +579,14 @@ def render_page(p,obj,dates,slide,font):
     draw.text((66,78),_fit(draw,obj["title"],title_font,1510),font=title_font,fill="#405261")
     # Same reference geometry and uniform scale for every slot and every date.
     # A single date uses one full layout; comparison uses the same layout twice.
-    panels=[(160,160,1600,900)] if len(dates)==1 else [(50,294,880,495),(990,294,880,495)]
+    panels=slide_panels(dates)
     for d,(px,py,pw,ph) in zip(dates,panels):
         draw.text((px,py-40),d,font=regular,fill=BLUE)
         entries=obj["stages"][d]["cells"]
         for index,rect in enumerate(GEOMETRY[slide-1],1):
             key,_=cell(slide,index)
-            x=px+round(rect.x*pw/CANVAS_EMU[0]);y=py+round(rect.y*ph/CANVAS_EMU[1])
-            right=min(px+pw,px+round((rect.x+rect.width)*pw/CANVAS_EMU[0]))
-            bottom=min(py+ph,py+round((rect.y+rect.height)*ph/CANVAS_EMU[1]))
-            w=max(1,right-x);h=max(1,bottom-y)
+            x,y,w,h=slot_box(rect,(px,py,pw,ph))
+            bottom=y+h
             item=entries.get(key)
             if item is None:
                 draw.rectangle((x,y,x+w-1,y+h-1),fill="#f3f6f7",outline="#d5dfe6")

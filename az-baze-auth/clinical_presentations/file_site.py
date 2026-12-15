@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 import re
 
-from flask import Blueprint,abort,flash,g,redirect,render_template,request,send_file,url_for
-from .file_project import ProjectStore,PresentationAccess,MAX_UPLOAD,GEOMETRY,TITLES,cell,day
+from flask import Blueprint,abort,flash,g,jsonify,redirect,render_template,request,send_file,url_for
+from .file_project import ProjectStore,PresentationAccess,MAX_UPLOAD,GEOMETRY,TITLES,cell,day,sha,ALIGN_INITIAL,alignment_token,slot_box,slide_panels,AlignmentConflict
 
 CLINICAL_PERMISSION="clinical_presentations_create"
 VIEW_ALL="clinical_presentations_view_all"
@@ -67,6 +68,9 @@ def register(app,core,*,root=ROOT,font=FONT):
     @bp.errorhandler(FileNotFoundError)
     def not_found(_):return "Презентация или фотография недоступна.",404
 
+    @bp.errorhandler(AlignmentConflict)
+    def conflict(exc):return str(exc),409
+
     @bp.errorhandler(ValueError)
     def invalid(exc):return "Некорректные данные. "+str(exc),400
 
@@ -101,10 +105,31 @@ def register(app,core,*,root=ROOT,font=FONT):
             for i,shape in enumerate(GEOMETRY[slide-1],1):
                 key,_=cell(slide,i)
                 cells.append({"index":i,"kind":shape.kind,"record":obj["stages"].get(d,{}).get("cells",{}).get(key)})
+            live=None
+            if d and rights.allows(obj["owner_id"],"edit"):
+                selected_dates=sorted([d,other] if other else [d])
+                photos=[]
+                for dt,panel in zip(selected_dates,slide_panels(selected_dates)):
+                    for i,shape in enumerate(GEOMETRY[slide-1],1):
+                        if shape.kind=="t":continue
+                        key,_=cell(slide,i)
+                        entry=obj["stages"][dt]["cells"].get(key)
+                        if entry and "file" in entry:
+                            photos.append(dict(date=dt,slide=slide,index=i,box=slot_box(shape,panel),
+                                token=alignment_token(entry),asset=entry["sha256"],
+                                alignment=entry["alignment"],initial=ALIGN_INITIAL,
+                                # This file-backed editor has no recognition result.
+                                url=url_for(".photo",pid=pid,date=dt,slide=slide,index=i,asset=entry["sha256"])))
+                live=dict(pid=pid,date=d,compare=other,slide=slide,photos=photos,
+                          dates=selected_dates,revision=obj["updated"],
+                          scope=sha((str(rights.actor_id)+":"+core.csrf_token()).encode()),
+                          endpoint=url_for(".align_live",pid=pid),
+                          csrf=core.csrf_token(),can_download=rights.allows(obj["owner_id"],"download"),
+                          version_base=url_for(".edit",pid=pid)+"/version/")
             return render_template("clinical_presentations_files.html",projects=None,project=obj,pid=pid,
                                    dates=dates,date=d,compare=other,slide=slide,cells=cells,titles=TITLES,
                                    slides=range(1,len(GEOMETRY)+1),csrf=core.csrf_token(),
-                                   can_edit=rights.allows(obj["owner_id"],"edit"),
+                                   live=live,can_edit=rights.allows(obj["owner_id"],"edit"),
                                    can_download=rights.allows(obj["owner_id"],"download"))
 
     @bp.post("/<pid>/date")
@@ -134,8 +159,26 @@ def register(app,core,*,root=ROOT,font=FONT):
         d=day(request.form.get("date",""));s=integer("slide");i=integer("index")
         if request.form.get("confirm")!="yes":raise ValueError("Подтвердите выравнивание.")
         values=[float(request.form.get(k,"")) for k in ("scale","dx","dy","rotation")]
-        store.align(pid,access(),d,s,i,*values)
+        expected=request.form.get("token","")
+        store.align(pid,access(),d,s,i,*values,expected=expected)
         return editor(pid,date=d,slide=s,compare=request.form.get("compare",""))
+
+    @bp.get("/alignment-editor.js")
+    def alignment_editor():
+        return send_file(Path(__file__).parent/"align_live.js",mimetype="text/javascript",max_age=0)
+
+    @bp.post("/<pid>/align-live")
+    def align_live(pid):
+        rights=access()
+        try:
+            changes=json.loads(request.form.get("changes","[]"))
+        except (ValueError,TypeError):
+            raise ValueError("Недопустимый список положений.")
+        action=request.form.get("action")
+        if action not in ("save","export"):raise ValueError("Недопустимое действие.")
+        return jsonify(store.apply_live(pid,rights,changes,
+            version_dates=selected() if action=="export" else None,
+            expected_project=request.form.get("revision"),font=font))
 
     def selected():
         d=request.values.get("date","");other=request.values.get("compare","")
@@ -149,7 +192,7 @@ def register(app,core,*,root=ROOT,font=FONT):
 
     @bp.get("/<pid>/photo/<date>/<int:slide>/<int:index>")
     def photo(pid,date,slide,index):
-        raw,mime=store.get_photo(pid,access(),date,slide,index)
+        raw,mime=store.get_photo(pid,access(),date,slide,index,request.args.get("asset"))
         return payload(raw,mime)
 
     @bp.get("/<pid>/preview/<int:slide>")

@@ -8,7 +8,7 @@ import zipfile
 
 from PIL import Image,ImageDraw
 from flask import Flask,abort,g,request
-from clinical_presentations.file_project import optimize_photo,ProjectStore
+from clinical_presentations.file_project import optimize_photo,ProjectStore,alignment_token
 from clinical_presentations.file_site import register
 
 
@@ -164,7 +164,8 @@ class PresentationTest(unittest.TestCase):
                 self.assertEqual(self.client.get(version).status_code,200 if download else 404)
                 before=(path/"presentation.json").read_bytes()
                 form={"date":day,"slide":"2","index":"1","csrf":"synthetic-csrf","confirm":"yes",
-                      "scale":"1","dx":"0","dy":"0","rotation":"0"}
+                      "scale":"1","dx":"0","dy":"0","rotation":"0",
+                      "token":alignment_token(json.loads(before)["stages"][day]["cells"]["02-01"])}
                 self.assertEqual(self.client.post(owner_route+"/align",data=form).status_code,303 if edit else 404)
                 self.assertEqual(self.client.post(owner_route+"/date",data={"date":"2026-03-01","csrf":"synthetic-csrf"}).status_code,303 if edit else 404)
                 self.assertEqual(self.client.post(owner_route+"/text",data={"date":day,"slide":"1","index":"1","text":"Shared caption","csrf":"synthetic-csrf"}).status_code,303 if edit else 404)
@@ -197,17 +198,63 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(response.status_code,200)
         html=response.data.decode()
         self.assertEqual(html.count('class="align-range"'),4)
-        self.assertEqual(html.count(".stepDown()"),4)
-        self.assertEqual(html.count(".stepUp()"),4)
+        self.assertEqual(html.count('data-step="-1"'),4)
+        self.assertEqual(html.count('data-step="1"'),4)
         self.assertEqual(html.count('type="button" aria-label='),8)
         for field,lo,hi,step in (("scale",0.6,1.5,0.05),("dx",-0.2,0.2,0.02),
                                   ("dy",-0.2,0.2,0.02),("rotation",-12,12,1)):
-            self.assertIn(f'id="align-1-{field}" type="range" name="{field}" min="{lo}" max="{hi}" step="{step}"',html)
+            self.assertIn(f'id="live-{field}" type="range" name="{field}" min="{lo}" max="{hi}" step="{step}"',html)
         data={"date":day,"slide":"2","index":"1","csrf":"synthetic-csrf",
-              "scale":"1.05","dx":"0.02","dy":"-0.02","rotation":"1","confirm":"yes"}
+              "scale":"1.05","dx":"0.02","dy":"-0.02","rotation":"1","confirm":"yes",
+              "token":alignment_token(json.loads((self.root/route.rsplit("/",1)[1]/"presentation.json").read_bytes())["stages"][day]["cells"]["02-01"])}
         self.assertEqual(self.client.post(route+"/align",data=data).status_code,303)
         obj=json.loads((self.root/route.rsplit("/",1)[1]/"presentation.json").read_bytes())
         self.assertEqual(obj["stages"][day]["cells"]["02-01"]["alignment"],{"scale":1.05,"dx":0.02,"dy":-0.02,"rotation":1.0})
+
+    def test_live_atomic_save_export_conflict_failure_rights(self):
+        d="2026-03-15";route=self.client.post("/clinical-presentations/create",
+            data={"title":"Synthetic race","csrf":"synthetic-csrf"}).location
+        self.client.post(route+"/date",data={"date":d,"csrf":"synthetic-csrf"})
+        image=io.BytesIO();Image.new("RGB",(900,1200),"#286f83").save(image,"PNG")
+        self.client.post(route+"/photo",data={"date":d,"slide":"2","index":"1","csrf":"synthetic-csrf",
+            "photo":(io.BytesIO(image.getvalue()),"input.png")},content_type="multipart/form-data")
+        p=self.root/route.rsplit("/",1)[1];meta=p/"presentation.json"
+        def obj():return json.loads(meta.read_bytes())
+        initial=obj();entry=initial["stages"][d]["cells"]["02-01"];asset=(p/entry["file"]).read_bytes()
+        def form(state,revision,token,action="save"):
+            return {"csrf":"synthetic-csrf","date":d,"action":action,"revision":revision,
+                "changes":json.dumps([{"date":d,"slide":2,"index":1,"token":token,"alignment":state}])}
+        a={"scale":1.2,"dx":.12,"dy":-.06,"rotation":5}
+        initial_request=form(a,initial["updated"],alignment_token(entry))
+        first=self.client.post(route+"/align-live",data=initial_request)
+        self.assertEqual(first.status_code,200);ack=first.json
+        self.assertEqual(ack["changes"][0]["alignment"],a)
+        stale=self.client.post(route+"/align-live",data=initial_request)
+        self.assertEqual(stale.status_code,409)
+        b={"scale":.8,"dx":-.14,"dy":.08,"rotation":-7}
+        bform=form(b,ack["revision"],ack["changes"][0]["token"],"export")
+        before=meta.read_bytes()
+        from unittest.mock import patch
+        with patch("clinical_presentations.file_project.render_page",side_effect=RuntimeError("test failure")):
+            self.assertEqual(self.client.post(route+"/align-live",data=bform).status_code,503)
+        self.assertEqual(meta.read_bytes(),before)
+        self.assertFalse(list(p.glob("version-*.zip")))
+        second=self.client.post(route+"/align-live",data=bform)
+        self.assertEqual(second.status_code,200);v=second.json["version"]
+        self.assertEqual(obj()["stages"][d]["cells"]["02-01"]["alignment"],b)
+        self.assertEqual((p/entry["file"]).read_bytes(),asset)
+        archive=(p/("version-"+v["id"]+".zip")).read_bytes()
+        self.assertEqual(self.client.post(route+"/align-live",data=bform).status_code,409)
+        self.assertEqual((p/("version-"+v["id"]+".zip")).read_bytes(),archive)
+        self.assertEqual(len(obj()["versions"]),1)
+        self.assertEqual(self.client.get(route+"/photo/"+d+"/2/1?asset=wrong").status_code,404)
+        self.user={"id":8,"active":1,"must_change_password":0};self.owner=False
+        self.clinical_grants.add(8);self.extra_grants[8]={"clinical_presentations_view_all"}
+        self.assertEqual(self.client.get(route+"?slide=2").status_code,200)
+        self.assertNotIn(b'id="live-model"',self.client.get(route+"?slide=2").data)
+        self.assertEqual(self.client.post(route+"/align-live",data=bform).status_code,404)
+        self.user=None
+        self.assertEqual(self.client.post(route+"/align-live",data=bform).status_code,403)
 
     def test_owner_automatically_accesses_staff_presentations(self):
         day="2026-03-15"
