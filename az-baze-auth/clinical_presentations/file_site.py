@@ -37,6 +37,8 @@ def register(app,core,*,root=ROOT,font=FONT):
 
     def access():
         uid=actor()
+        if core.is_owner(g.user):
+            return PresentationAccess(uid,view_all=True,edit_all=True,download_all=True)
         grants=core.explicit_permissions(uid)
         return PresentationAccess(uid,VIEW_ALL in grants,EDIT_ALL in grants,DOWNLOAD_ALL in grants)
 

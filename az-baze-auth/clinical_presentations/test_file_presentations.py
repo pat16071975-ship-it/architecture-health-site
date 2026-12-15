@@ -182,6 +182,48 @@ class PresentationTest(unittest.TestCase):
         self.assertEqual(self.client.get(owner_route).status_code,403)
         self.assertEqual(self.client.get(version).status_code,403)
 
+    def test_owner_automatically_accesses_staff_presentations(self):
+        day="2026-03-15"
+        self.owner=False
+        self.user={"id":8,"active":1,"must_change_password":0}
+        self.clinical_grants.add(8)
+        route=self.client.post("/clinical-presentations/create",
+            data={"title":"Synthetic staff case","csrf":"synthetic-csrf"}).location
+        self.assertEqual(self.client.post(route+"/date",data={"date":day,"csrf":"synthetic-csrf"}).status_code,303)
+        self.assertEqual(self.client.post(route+"/text",data={"date":day,"slide":"1","index":"1","text":"Staff caption","csrf":"synthetic-csrf"}).status_code,303)
+        self.assertEqual(self.client.post(route+"/save",data={"date":day,"csrf":"synthetic-csrf"}).status_code,303)
+        path=self.root/route.rsplit("/",1)[1]
+        meta=path/"presentation.json"
+        saved=json.loads(meta.read_bytes())
+        version=route+"/version/"+saved["versions"][0]["id"]
+        old_pdf=self.client.get(version).data
+        self.assertTrue(old_pdf.startswith(b"%PDF-1.4"))
+        # No explicit grant is added to the owner; existing staff author stays.
+        self.user={"id":7,"active":1,"must_change_password":0}
+        self.owner=True
+        self.assertNotIn(7,self.clinical_grants)
+        self.assertNotIn(7,self.extra_grants)
+        self.assertIn(b"Synthetic staff case",self.client.get("/clinical-presentations/").data)
+        page=self.client.get(route)
+        self.assertEqual(page.status_code,200)
+        self.assertIn("Скачать PDF".encode(),page.data)
+        self.assertEqual(self.client.get(version).data,old_pdf)
+        self.assertEqual(self.client.post(route+"/text",data={"date":day,"slide":"1","index":"1","text":"Owner edit","csrf":"synthetic-csrf"}).status_code,303)
+        self.assertEqual(json.loads(meta.read_bytes())["owner_id"],8)
+        self.assertEqual(self.client.get(version).data,old_pdf)
+        # Another staff member still does not obtain access by default.
+        self.user={"id":9,"active":1,"must_change_password":0}
+        self.owner=False
+        self.clinical_grants.add(9)
+        self.assertNotIn(b"Synthetic staff case",self.client.get("/clinical-presentations/").data)
+        self.assertEqual(self.client.get(route).status_code,404)
+        self.assertEqual(self.client.get(version).status_code,404)
+        self.user={"id":7,"active":0,"must_change_password":0}
+        self.owner=True
+        self.assertEqual(self.client.get(route).status_code,403)
+        self.user={"id":7,"active":1,"must_change_password":1}
+        self.assertEqual(self.client.get(route).status_code,403)
+
     def test_pdf_order_and_existing_version_integrity(self):
         day="2026-03-15"
         route=self.client.post("/clinical-presentations/create",
