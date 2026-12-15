@@ -79,12 +79,33 @@ def run():
             page.mouse.move(x+dx*b["width"],y+dy*b["height"],steps=15);page.wait_for_timeout(80)
             if finish:page.mouse.up()
             return x,y,b
-        def save():
+        def save(reopen=True):
+            guides_before=page.locator("#live-guides").is_checked()
+            photo_before=page.locator(".live-frame.is-active").get_attribute("data-photo-number")
+            group_before=page.locator(".guide-card select").evaluate_all("es=>es.map(e=>e.value)")
+            offsets_before=page.locator(".guide-card input").evaluate_all("es=>es.map(e=>e.value)")
             page.locator("#live-confirm").check()
             with page.expect_response(lambda r:r.url.endswith("/align-live")) as response:
                 page.locator("#live-save-button").click()
             assert response.value.status==200,response.value.text()
-            page.wait_for_function("document.querySelector('#live-save-button').disabled")
+            page.wait_for_function("!document.querySelector('#live-save-receipt').hidden")
+            assert page.locator("#live-editor").is_hidden()
+            assert page.locator("#live-guide-panel").is_hidden()
+            assert page.locator(".guide-h:visible,.guide-v:visible").count()==0
+            assert not page.locator("#live-guides-overview").is_checked()
+            assert "Изменения сохранены" in page.locator("#live-save-receipt").inner_text()
+            assert page.locator(".preview-shell").is_visible()
+            banner=page.locator("#live-save-receipt").bounding_box()
+            assert 0<=banner["y"]<page.viewport_size["height"]
+            assert not page.locator("#live-confirm").is_checked()
+            if reopen:
+                page.locator("#live-reopen-workspace").click()
+                assert page.locator("#live-editor").is_visible() and page.locator("#live-save-receipt").is_hidden()
+                assert page.locator(".live-frame.is-active").get_attribute("data-photo-number")==photo_before
+                assert page.locator("#live-guides").is_checked()==guides_before
+                assert page.locator(".guide-card select").evaluate_all("es=>es.map(e=>e.value)")==group_before
+                assert page.locator(".guide-card input").evaluate_all("es=>es.map(e=>e.value)")==offsets_before
+                assert page.locator("#live-save-button").is_disabled()
         def export():
             page.locator("#live-export button").scroll_into_view_if_needed()
             with page.expect_response(lambda r:r.url.endswith("/align-live")) as response:
@@ -258,10 +279,11 @@ def run():
             response=route.fetch();delayed.append((route,response))
         page.route("**/align-live",hold)
         plus("dx");snap=state();page.locator("#live-confirm").check();page.locator("#live-save-button").click()
-        page.wait_for_timeout(250);assert delayed
+        page.wait_for_timeout(250);assert delayed and page.locator("#live-editor").is_visible() and page.locator("#live-save-receipt").is_hidden()
         plus("dy");newer=state();assert newer!=snap
         route,r=delayed.pop();route.fulfill(response=r);page.wait_for_timeout(300)
         assert state()==newer and "несохранённые" in page.locator("#live-status").inner_text()
+        assert page.locator("#live-editor").is_visible() and page.locator("#live-save-receipt").is_hidden()
         page.unroute("**/align-live");save()
         assert meta()["stages"][D3]["cells"]["02-01"]["alignment"]==newer
         # A response can also be lost entirely during page navigation.
@@ -280,6 +302,21 @@ def run():
         response=export();assert response.status==503 and len(meta()["versions"])==count and state()==failed
         assert "Не удалось" in page.locator("#live-export-status").inner_text()
         page.unroute("**/align-live");save()
+        # A failed or invalid SAVE must never collapse the editor or announce success.
+        page.locator("#live-guides").check();plus("scale");unsaved=state();stored=meta()
+        for code,body in ((503,"synthetic failure"),(200,'{"changes":[],"revision":"invalid"}')):
+            def failed_route(route):route.fulfill(status=code,body=body,content_type="application/json")
+            page.route("**/align-live",failed_route)
+            page.locator("#live-confirm").check()
+            with page.expect_response(lambda r:r.url.endswith("/align-live")) as failed_save:
+                page.locator("#live-save-button").click()
+            assert failed_save.value.status==code
+            page.wait_for_function("document.querySelector('#live-status').classList.contains('error')")
+            assert page.locator("#live-editor").is_visible() and page.locator("#live-guides").is_checked()
+            assert page.locator("#live-save-receipt").is_hidden() and state()==unsaved and meta()==stored
+            page.unroute("**/align-live")
+        save()
+        record("SAVE-FEEDBACK-FAIL","HTTP 503 and invalid acknowledgment leave editor, guides, unsaved values intact; confirmed retry closes and shows receipt; reopen restores guides")
         record("AC-12","export failure preserves draft and archive count, successful retry")
         page.goto(get_url(D1,D2));ready(2)
         assert "отсутствует" in page.locator(".live-missing").inner_text()
@@ -402,7 +439,10 @@ def run():
             assert abs(page.evaluate("window.scrollY")-start_scroll)<3
         page.screenshot(path=str(output/"four-photo-workspace.png"),full_page=False)
         with page.expect_request(lambda r:r.url.endswith("/align-live")) as req:
-            save()
+            save(reopen=False)
+        page.screenshot(path=str(output/"save-confirmation.png"),full_page=False)
+        assert page.locator("#live-save-receipt-count").inner_text()=="Сохранено фото: 4."
+        record("SAVE-FEEDBACK-4","validated one batch saved four photos; clean slide, no lines or controls, prominent green confirmation; visible under desktop viewport")
         from urllib.parse import parse_qs
         submitted=json.loads(parse_qs(req.value.post_data)["changes"][0])
         assert len(submitted)==4 and len({(d["date"],d["slide"],d["index"]) for d in submitted})==4

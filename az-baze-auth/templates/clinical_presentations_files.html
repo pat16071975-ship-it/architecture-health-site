@@ -23,8 +23,9 @@ button,.button{border:0;border-radius:7px;min-height:40px;padding:8px 13px;backg
 .align-range button{width:32px;min-height:32px;padding:0;font-size:20px;line-height:1}
 .align-range input[type=range]{margin:0;padding:0;border:0;background:transparent}
 .preview-shell{position:relative}.preview-shell .preview{border:0}.live-overlay{position:absolute;pointer-events:none;display:block}
-.live-overlay[hidden],.live-editor[hidden],.guides[hidden],.live-conflict[hidden],.live-frame[hidden]{display:none}
+.live-save-receipt[hidden],.live-overlay[hidden],.live-editor[hidden],.guides[hidden],.live-conflict[hidden],.live-frame[hidden]{display:none}
  .live-editor{margin:12px 0;padding:8px;border:1px solid var(--line);border-radius:9px;overflow-anchor:none}
+.live-save-receipt{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border:1px solid #9acaad;border-left:5px solid #21834f;border-radius:8px;background:#eaf7ed;color:#175b37;padding:10px 12px;margin:0 0 10px}.live-save-receipt strong{font-size:17px}.live-save-receipt button{background:#21834f;min-height:32px;padding:5px 10px}.live-save-receipt span{margin-left:8px}
 .live-editor-heading{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px}.live-editor-heading h2{margin:0}
 .live-pair{position:relative;display:block;margin:auto;max-width:100%;isolation:isolate;touch-action:pan-y}
 .live-frame{position:absolute;min-width:0;margin:0}
@@ -66,6 +67,7 @@ button:disabled{opacity:.5;cursor:default}.live-status{color:#405261;min-height:
 {% if date %}
 <section><h2>Слайды шаблона</h2><div class="nav">{% for s in slides %}<a class="{% if s==slide %}active{% endif %}" href="{{ url_for('clinical_files.edit',pid=pid,date=date,compare=compare,slide=s) }}">{{ '%02d'|format(s) }}</a>{% endfor %}</div></section>
 <section><h2>Слайд {{ '%02d'|format(slide) }} · {{ titles.get(slide,'Клиническое исследование') }}</h2>
+{% if live %}<div id="live-save-receipt" class="live-save-receipt" hidden><div id="live-save-receipt-status" role="status" aria-live="polite" tabindex="-1"><strong>✓ Изменения сохранены</strong><span id="live-save-receipt-count"></span></div><button type="button" id="live-reopen-workspace">Продолжить выравнивание</button></div>{% endif %}
 <div class="preview-shell"><img class="preview" width="1920" height="1080" alt="Предпросмотр JPEG" src="{{ url_for('clinical_files.preview',pid=pid,slide=slide,date=date,compare=compare) }}"></div>
 {% if live %}<div id="live-guide-overview-row" class="row guide-overview-row" hidden><button type="button" id="live-open-workspace">Выровнять все фото</button><label class="check"><input type="checkbox" id="live-guides-overview">Линии выравнивания</label></div>
 <div id="live-editor" class="live-editor" hidden>

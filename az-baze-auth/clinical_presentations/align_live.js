@@ -7,6 +7,7 @@
     const byId = id => document.getElementById(id);
     const model = JSON.parse(byId("live-model").textContent);
     const editor = byId("live-editor"), pair = byId("live-pair"), status = byId("live-status");
+    const saveReceipt=byId("live-save-receipt");
     const exportForm = byId("live-export"), exportStatus = byId("live-export-status");
     const fields = ["scale", "dx", "dy", "rotation"];
     const inputs = Object.fromEntries(fields.map(f => [f, byId("live-" + f)]));
@@ -121,7 +122,7 @@
         Object.assign(node.style,{left:(x-cx)/cw*100+"%",top:(y-cy)/ch*100+"%",width:w/cw*100+"%",height:h/ch*100+"%"});
     }
     pair.style.aspectRatio=boardBounds[2]+"/"+boardBounds[3];
-    let boardStarted=false;
+    let boardStarted=false, resumeGuides=true;
     function fitBoard(){
         if(editor.hidden||gesture)return;
         // Keep the entire work area (all photos + controls) visible on a desktop screen.
@@ -356,21 +357,34 @@
     function choose(r,scroll=false){
         if(!r)return;
         finish(true);
-        const changed=active!==r;active=r;message="";error=false;
+        const reopening=editor.hidden, changed=active!==r;active=r;message="";error=false;
+        saveReceipt.hidden=true;editor.hidden=false;
         if(!boardStarted){
-            boardStarted=true;editor.hidden=false;
+            boardStarted=true;
             for(const item of numbered)pair.append(makeFrame(item));
             for(const row of rows)makeHorizontalRow(row,pair,boardBounds);
             guideVisible=true;
-        }
+        }else if(reopening)guideVisible=resumeGuides;
         byId("live-position").textContent="фото "+r.number+" · "+r.date;
         const missing=model.dates.filter(date=>!records.has(keyOf({date,slide:r.slide,index:r.index})));
         const missingNote=byId("live-missing");
         missingNote.hidden=!missing.length;
         missingNote.textContent=missing.length?"Фото этого ракурса отсутствует: "+missing.join(", "):"";
-        if(changed)byId("live-confirm").checked=false;
+        if(changed||reopening)byId("live-confirm").checked=false;
         updateGuides();sync();fitBoard();
         if(scroll)editor.scrollIntoView({block:"start",behavior:"instant"});
+    }
+    function showSaveReceipt(count){
+        // Only a fully acknowledged, current save may close the workspace.
+        // Never interrupt a gesture or hide changes made while the request was pending.
+        if(gesture||numbered.some(r=>dirty(r)||r.conflict))return;
+        resumeGuides=guideVisible;guideVisible=false;
+        updateGuides();flush();
+        editor.hidden=true;byId("live-confirm").checked=false;
+        byId("live-save-receipt-count").textContent="Сохранено фото: "+count+".";
+        saveReceipt.hidden=false;
+        byId("live-save-receipt-status").focus({preventScroll:true});
+        saveReceipt.scrollIntoView({block:"start",behavior:"instant"});
     }
     for(const r of records.values()) {
         const canvas=document.createElement("canvas"), [x,y,w,h]=r.box;
@@ -385,7 +399,8 @@
     for(const r of numbered)addOverviewGuides(r);
     for(const row of rows)makeHorizontalRow(row,document.querySelector(".preview-shell"),[0,0,1920,1080]);
     byId("live-guide-overview-row").hidden=!numbered.length;
-    byId("live-open-workspace").addEventListener("click",()=>choose(active||numbered.find(r=>r.date===model.date)||numbered[0],true));
+    for(const id of ["live-open-workspace","live-reopen-workspace"])
+        byId(id).addEventListener("click",()=>choose(active||numbered.find(r=>r.date===model.date)||numbered[0],true));
     updateGuides();
     for(const b of document.querySelectorAll(".live-edit-trigger")) {
         b.disabled=false;b.addEventListener("click",()=>{
@@ -442,7 +457,7 @@
     for(const toggle of [byId("live-guides"),overviewToggle])toggle.addEventListener("change",e=>{
         const enabled=e.target.checked;
         if(gesture)finish(true);
-        if(enabled&&!boardStarted&&numbered.length)choose(numbered.find(r=>r.date===model.date)||numbered[0],true);
+        if(enabled&&editor.hidden&&numbered.length)choose(active||numbered.find(r=>r.date===model.date)||numbered[0],true);
         guideVisible=enabled;updateGuides();fitBoard();
     });
     byId("live-undo").addEventListener("click",()=>{
@@ -486,10 +501,14 @@
             const response=await fetch(model.endpoint,{method:"POST",body:form,credentials:"same-origin",cache:"no-store"});
             if(!response.ok)throw Error(response.status===409?"Данные изменились. Откройте актуальное состояние; черновик сохранён.":"Не удалось сохранить. Повторите попытку.");
             const result=await response.json();
-            if(result.changes.length!==changes.length)throw Error("Не получено подтверждение всех изменений.");
+            if(!Array.isArray(result.changes)||result.changes.length!==changes.length||typeof result.revision!=="string"||!result.revision)
+                throw Error("Не получено подтверждение всех изменений.");
+            const acknowledged=new Set();
             for(const ack of result.changes) {
                 const key=keyOf(ack), original=sent.get(key);
-                if(!original||!equal(ack.alignment,original.alignment))throw Error("Получено неверное подтверждение.");
+                if(!original||acknowledged.has(key)||typeof ack.token!=="string"||!ack.token||!ack.alignment||!equal(ack.alignment,original.alignment))
+                    throw Error("Получено неверное подтверждение.");
+                acknowledged.add(key);
             }
             model.revision=result.revision;
             for(const ack of result.changes) {
@@ -510,7 +529,10 @@
                 row.append(links);byId("live-no-versions")?.remove();const versions=byId("live-versions");versions.insertBefore(row,versions.children[1]||null);
                 exportStatus.textContent="Новая версия сохранена."+ (outstanding().length?" Есть более новые несохранённые изменения.":"");
             }
-            if(action==="save"||active===sentActive)message=action==="save"?"Сохранены изменения: "+changes.length+".":"";
+            if(action==="save"){
+                message="Сохранены изменения: "+changes.length+".";
+                showSaveReceipt(changes.length);
+            }else if(active===sentActive)message="";
         } catch(e) {
             if(action==="save"||action==="export"||active===sentActive){error=true;message=e.message;target.textContent=e.message;target.classList.add("error");}
             else {exportStatus.textContent=e.message;exportStatus.classList.add("error");}
