@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from flask import Blueprint,abort,flash,g,jsonify,redirect,render_template,request,send_file,url_for
-from .file_project import ProjectStore,PresentationAccess,MAX_UPLOAD,GEOMETRY,TITLES,cell,day,sha,ALIGN_INITIAL,alignment_token,slot_box,slide_panels,AlignmentConflict
+from .file_project import ProjectStore,PresentationAccess,MAX_UPLOAD,MAX_SLIDES,GEOMETRY,project_slides,project_cell,slide_title,day,sha,ALIGN_INITIAL,alignment_token,slot_box,slide_panels,AlignmentConflict
 
 CLINICAL_PERMISSION="clinical_presentations_create"
 VIEW_ALL="clinical_presentations_view_all"
@@ -55,7 +55,9 @@ def register(app,core,*,root=ROOT,font=FONT):
     def check():
         actor()
         if request.method=="POST":
-            request.max_content_length=MAX_UPLOAD+65536 if request.endpoint=="clinical_files.upload" else 128*1024
+            request.max_content_length=(MAX_UPLOAD+65536 if request.endpoint=="clinical_files.upload"
+                                        else 512*1024 if request.endpoint=="clinical_files.align_live"
+                                        else 128*1024)
             core.require_csrf()
 
     @bp.after_request
@@ -98,21 +100,29 @@ def register(app,core,*,root=ROOT,font=FONT):
             if d not in dates:d=dates[-1] if dates else ""
             other=request.args.get("compare","")
             if other not in dates or other==d:other=""
-            try:slide=int(request.args.get("slide","1"))
+            slides=project_slides(obj)
+            try:slide=int(request.args.get("slide",str(slides[0]["id"])))
             except ValueError:abort(400)
-            if not 1<=slide<=len(GEOMETRY):abort(400)
+            active=next((x for x in slides if x["id"]==slide),None)
+            # Old bookmarks to empty, implicit template slots can still open
+            # the case. They cannot silently create or alter any slide.
+            if active is None:
+                if "slides" not in obj and 1<=slide<=len(GEOMETRY):
+                    active=slides[0];slide=active["id"]
+                else:abort(400)
+            shapes=GEOMETRY[active["type"]-1]
             cells=[]
-            for i,shape in enumerate(GEOMETRY[slide-1],1):
-                key,_=cell(slide,i)
+            for i,shape in enumerate(shapes,1):
+                key,_=project_cell(obj,slide,i)
                 cells.append({"index":i,"kind":shape.kind,"record":obj["stages"].get(d,{}).get("cells",{}).get(key)})
             live=None
             if d and rights.allows(obj["owner_id"],"edit"):
                 selected_dates=sorted([d,other] if other else [d])
                 photos=[]
                 for dt,panel in zip(selected_dates,slide_panels(selected_dates)):
-                    for i,shape in enumerate(GEOMETRY[slide-1],1):
+                    for i,shape in enumerate(shapes,1):
                         if shape.kind=="t":continue
-                        key,_=cell(slide,i)
+                        key,_=project_cell(obj,slide,i)
                         entry=obj["stages"][dt]["cells"].get(key)
                         if entry and "file" in entry:
                             photos.append(dict(date=dt,slide=slide,index=i,box=slot_box(shape,panel),
@@ -127,15 +137,26 @@ def register(app,core,*,root=ROOT,font=FONT):
                           csrf=core.csrf_token(),can_download=rights.allows(obj["owner_id"],"download"),
                           version_base=url_for(".edit",pid=pid)+"/version/")
             return render_template("clinical_presentations_files.html",projects=None,project=obj,pid=pid,
-                                   dates=dates,date=d,compare=other,slide=slide,cells=cells,titles=TITLES,
-                                   slides=range(1,len(GEOMETRY)+1),csrf=core.csrf_token(),
+                                   dates=dates,date=d,compare=other,slide=slide,cells=cells,active_slide=active,
+                                   slides=slides,max_slides=MAX_SLIDES,
+                                   catalogue=[dict(id=i,title=slide_title(i),slots=len(shapes))
+                                              for i,shapes in enumerate(GEOMETRY,1)],csrf=core.csrf_token(),
                                    live=live,can_edit=rights.allows(obj["owner_id"],"edit"),
                                    can_download=rights.allows(obj["owner_id"],"download"))
+
+    @bp.post("/<pid>/slide")
+    def add_slide(pid):
+        template=integer("template")
+        position=request.form.get("after","")
+        if not re.fullmatch(r"0|[1-9][0-9]?",position):raise ValueError("Выберите место вставки.")
+        sid=store.add_slide(pid,access(),template,int(position),request.form.get("revision"))
+        return editor(pid,date=request.form.get("date",""),compare=request.form.get("compare",""),slide=sid)
 
     @bp.post("/<pid>/date")
     def add_date(pid):
         d=store.add_date(pid,access(),request.form.get("date",""),request.form.get("label",""))
-        return editor(pid,date=d)
+        return editor(pid,date=d,slide=request.form.get("slide") or None,
+                      compare=request.form.get("compare",""))
 
     @bp.post("/<pid>/photo")
     def upload(pid):
@@ -203,7 +224,8 @@ def register(app,core,*,root=ROOT,font=FONT):
     def save(pid):
         record=store.save_version(pid,access(),selected(),font)
         flash("Презентация сохранена: %d слайдов."%len(record["slides"]))
-        return editor(pid,date=request.form.get("date",""),compare=request.form.get("compare",""))
+        return editor(pid,date=request.form.get("date",""),compare=request.form.get("compare",""),
+                      slide=request.form.get("slide") or None)
 
     @bp.get("/<pid>/version/<vid>")
     def version(pid,vid):

@@ -33,6 +33,8 @@ MAX_PIXELS = 32_000_000
 MAX_EDGE = 2560
 MAX_PROJECT_JSON = 16 * 1024 * 1024
 MAX_VERSION = 100 * 1024 * 1024
+MAX_SLIDES = 60
+MAX_SLIDE_ID = 99
 ID = re.compile(r"[0-9a-f]{32}\Z")
 MEDIA = re.compile(r"asset-[0-9a-f]{64}\.(?:jpg|png)\Z")
 GEOMETRY = load_reference_geometry()
@@ -98,6 +100,56 @@ def cell(slide, index):
     if not 1<=index<=len(GEOMETRY[slide-1]):
         raise ValueError("Неизвестная позиция.")
     return f"{slide:02d}-{index:02d}", GEOMETRY[slide-1][index-1]
+
+
+def slide_title(template):
+    return TITLES.get(template,"Клиническое исследование")
+
+
+def project_slides(obj):
+    """Return the ordered, stable instance IDs. Never migrate on a GET.
+
+    Old cases have an implicit template order; retain every populated slide
+    across ALL dates and the passport. An empty old template remains in the
+    catalogue and may be added explicitly. No asset or version is touched.
+    """
+    stored=obj.get("slides")
+    if stored is None and "slides" not in obj:
+        ids={1}
+        for stage in obj["stages"].values():
+            for key in stage["cells"]:
+                match=re.fullmatch(r"([0-9]{2})-([0-9]{2})",key)
+                if not match:raise RuntimeError("Повреждена позиция слайда.")
+                sid,index=map(int,match.groups())
+                try:cell(sid,index)
+                except ValueError as exc:raise RuntimeError("Повреждена позиция слайда.") from exc
+                ids.add(sid)
+        stored=[{"id":sid,"type":sid} for sid in sorted(ids)]
+    if not isinstance(stored,list) or not 1<=len(stored)<=MAX_SLIDES:
+        raise RuntimeError("Повреждён порядок слайдов.")
+    seen=set();rows=[]
+    for number,item in enumerate(stored,1):
+        if (not isinstance(item,dict) or set(item)!={"id","type"}
+                or type(item["id"]) is not int or not 1<=item["id"]<=MAX_SLIDE_ID
+                or type(item["type"]) is not int or not 1<=item["type"]<=len(GEOMETRY)
+                or item["id"] in seen):
+            raise RuntimeError("Повреждён порядок слайдов.")
+        seen.add(item["id"])
+        rows.append({**item,"number":number,"title":slide_title(item["type"])})
+    return rows
+
+
+def project_slide(obj,slide):
+    if type(slide) is not int:raise ValueError("Неизвестный слайд.")
+    item=next((x for x in project_slides(obj) if x["id"]==slide),None)
+    if item is None:raise ValueError("Неизвестный слайд.")
+    return item
+
+
+def project_cell(obj,slide,index):
+    item=project_slide(obj,slide)
+    _,shape=cell(item["type"],index)
+    return f"{slide:02d}-{index:02d}",shape
 
 
 def optimize_photo(raw):
@@ -266,7 +318,8 @@ class ProjectStore:
         p=self.root/pid
         p.mkdir(mode=0o700)
         obj={"schema":1,"id":pid,"owner_id":actor,"title":title,
-             "created":now(),"updated":now(),"stages":{},"versions":[]}
+             "created":now(),"updated":now(),"stages":{},"versions":[],
+             "slides":[{"id":1,"type":1}]}
         try:self.save(p,obj)
         except BaseException:
             if not (p/"presentation.json").exists():p.rmdir()
@@ -292,12 +345,36 @@ class ProjectStore:
                 self.save(p,obj)
         return d
 
-    def put_photo(self,pid,actor,value,slide,index,raw,confirmed=False):
-        d=day(value);key,shape=cell(slide,index)
-        if shape.kind=="t":raise ValueError("Эта позиция предназначена для текста.")
-        if shape.kind=="m" and confirmed is not True:
-            raise ValueError("Подтвердите выбранный стоп-кадр видеопробы.")
+    def add_slide(self,pid,actor,template,after,expected):
+        if type(template) is not int or not 1<=template<=len(GEOMETRY):
+            raise ValueError("Выберите вид фотопротокола.")
+        if type(after) is not int or not 0<=after<=MAX_SLIDE_ID:
+            raise ValueError("Выберите место вставки.")
         with self.locked(pid,actor,action="edit") as (p,obj):
+            if expected!=obj["updated"]:
+                raise AlignmentConflict("Презентация изменилась. Откройте актуальное состояние.")
+            rows=project_slides(obj)
+            if len(rows)>=MAX_SLIDES:raise ValueError("Достигнут предел числа слайдов.")
+            ids=[x["id"] for x in rows]
+            if after and after not in ids:raise ValueError("Выберите существующий слайд.")
+            # Keep original slot identifiers for the first instance of a
+            # template, but never reuse an occupied ID for a repeated type.
+            sid=template if template not in ids else max([len(GEOMETRY),*ids])+1
+            if sid>MAX_SLIDE_ID:raise ValueError("Достигнут предел числа слайдов.")
+            insert=ids.index(after)+1 if after else 0
+            ordered=[{"id":x["id"],"type":x["type"]} for x in rows]
+            ordered.insert(insert,{"id":sid,"type":template})
+            obj["slides"]=ordered
+            self.save(p,obj)
+            return sid
+
+    def put_photo(self,pid,actor,value,slide,index,raw,confirmed=False):
+        d=day(value)
+        with self.locked(pid,actor,action="edit") as (p,obj):
+            key,shape=project_cell(obj,slide,index)
+            if shape.kind=="t":raise ValueError("Эта позиция предназначена для текста.")
+            if shape.kind=="m" and confirmed is not True:
+                raise ValueError("Подтвердите выбранный стоп-кадр видеопробы.")
             if d not in obj["stages"]:raise ValueError("Сначала добавьте дату обследования.")
             data,record=optimize_photo(raw)
             filename="asset-"+record["sha256"]+"."+record.pop("ext")
@@ -321,18 +398,19 @@ class ProjectStore:
         return record
 
     def put_text(self,pid,actor,value,slide,index,text):
-        d=day(value);key,shape=cell(slide,index)
-        if shape.kind!="t":raise ValueError("Эта позиция предназначена для фото.")
-        text=label(text,180)
+        d=day(value);text=label(text,180)
         with self.locked(pid,actor,action="edit") as (p,obj):
+            key,shape=project_cell(obj,slide,index)
+            if shape.kind!="t":raise ValueError("Эта позиция предназначена для фото.")
             if d not in obj["stages"]:raise ValueError("Сначала добавьте дату.")
             obj["stages"][d]["cells"][key]={"kind":"t","text":text}
             self.save(p,obj)
 
     def align(self,pid,actor,value,slide,index,scale,dx,dy,rotation,expected=None):
-        d=day(value);key,shape=cell(slide,index)
+        d=day(value)
         values=checked_alignment(dict(scale=scale,dx=dx,dy=dy,rotation=rotation))
         with self.locked(pid,actor,action="edit") as (p,obj):
+            key,shape=project_cell(obj,slide,index)
             entry=obj["stages"].get(d,{}).get("cells",{}).get(key)
             if not entry or shape.kind=="t" or "file" not in entry:raise FileNotFoundError
             if expected is not None and alignment_token(entry)!=expected:
@@ -347,7 +425,7 @@ class ProjectStore:
         All checks, updates, and rendering are under the existing project lock.
         No changes are persisted on a rejected or failed render.
         """
-        if not isinstance(changes,list) or len(changes)>360:
+        if not isinstance(changes,list) or len(changes)>MAX_SLIDES*max(map(len,GEOMETRY))*2:
             raise ValueError("Недопустимый список положений.")
         with self.locked(pid,actor,action="edit") as (p,obj):
             if expected_project!=obj["updated"]:
@@ -358,7 +436,7 @@ class ProjectStore:
             for item in changes:
                 if not isinstance(item,dict) or set(item)!={"date","slide","index","token","alignment"}:
                     raise ValueError("Недопустимое положение.")
-                d=day(item["date"]);key,shape=cell(item["slide"],item["index"])
+                d=day(item["date"]);key,shape=project_cell(obj,item["slide"],item["index"])
                 if (d,key) in seen or (version_dates is not None and d not in version_dates):
                     raise ValueError("Повторная или чужая позиция.")
                 seen.add((d,key))
@@ -386,8 +464,9 @@ class ProjectStore:
         return raw
 
     def get_photo(self,pid,actor,d,slide,index,asset=None):
-        d=day(d);key,_=cell(slide,index)
+        d=day(d)
         with self.locked(pid,actor) as (p,obj):
+            key,_=project_cell(obj,slide,index)
             entry=obj["stages"].get(d,{}).get("cells",{}).get(key)
             if not entry or "file" not in entry:raise FileNotFoundError
             if asset is not None and entry["sha256"]!=asset:raise FileNotFoundError
@@ -404,22 +483,27 @@ class ProjectStore:
             return self._make_version(p,obj,dates,font)
 
     def _make_version(self,p,obj,dates,font):
-        used=sorted({int(k.split("-")[0]) for d in dates for k in obj["stages"][d]["cells"]})
+        used={int(k.split("-")[0]) for d in dates for k in obj["stages"][d]["cells"]}
+        ordered=project_slides(obj)
         if not used:raise ValueError("Добавьте хотя бы одну фотографию или подпись.")
+        if not used<={x["id"] for x in ordered}:raise RuntimeError("Нарушена структура презентации.")
         vid=uuid.uuid4().hex;out=io.BytesIO();rows=[]
         with zipfile.ZipFile(out,"w") as z:
-            for slide in used:
+            for item in ordered:
+                slide=item["id"]
+                if slide not in used:continue
                 data=render_page(p,obj,dates,slide,font)
                 name=f"{slide:02d}.jpg"
                 z.writestr(_zip_file(name,data),data)
-                rows.append({"slide":slide,"name":name,"sha256":sha(data)})
+                rows.append({"slide":slide,"number":item["number"],"type":item["type"],
+                             "title":item["title"],"name":name,"sha256":sha(data)})
                 if out.tell()>MAX_VERSION:raise ValueError("Презентация слишком велика.")
-            manifest={"dates":dates,"slides":rows,"canvas":[1920,1080]}
+            manifest={"dates":dates,"slides":rows,"canvas":[1920,1080],"slide_order_version":1}
             raw=json.dumps(manifest,ensure_ascii=False).encode()
             z.writestr(_zip_file("manifest.json",raw),raw)
         bundle=out.getvalue()
         if len(bundle)>MAX_VERSION:raise ValueError("Презентация слишком велика.")
-        record={"id":vid,"dates":dates,"created":now(),"slides":rows,
+        record={"id":vid,"dates":dates,"created":now(),"slides":rows,"slide_order_version":1,
                 "sha256":sha(bundle),"size":len(bundle)}
         _write(p/("version-"+vid+".zip"),bundle)
         obj["versions"].append(record)
@@ -437,7 +521,7 @@ class ProjectStore:
                 if slide is None:
                     # Reuse the immutable, verified pages of every saved version,
                     # including versions created before PDF export was introduced.
-                    rows=sorted(v["slides"],key=lambda item:item["slide"])
+                    rows=v["slides"] if v.get("slide_order_version")==1 else sorted(v["slides"],key=lambda item:item["slide"])
                     return _presentation_pdf(_version_jpeg(z,item) for item in rows),"application/pdf"
                 item=next((x for x in v["slides"] if x["slide"]==slide),None)
                 if item is None:raise FileNotFoundError
@@ -487,7 +571,7 @@ def _presentation_pdf(jpegs):
         stream=b"q\n960 0 0 540 0 0 cm\n/Im0 Do\nQ\n"
         obj(contents,f"<< /Length {len(stream)} >>\nstream\n".encode("ascii")+stream+b"endstream")
         if out.tell()>MAX_VERSION:raise ValueError("Презентация слишком велика.")
-    if not pages or len(pages)>len(GEOMETRY):
+    if not pages or len(pages)>MAX_SLIDES:
         raise RuntimeError("Недопустимое число сохранённых слайдов.")
     refs=" ".join(f"{page} 0 R" for page in pages)
     obj(2,f"<< /Type /Pages /Count {len(pages)} /Kids [{refs}] >>".encode("ascii"))
@@ -525,34 +609,77 @@ def _fit(draw,text,font,width):
 
 
 
-def _passport_text(draw,text,font_path,box,preferred,weight=400,anchor_y=None):
-    """Largest legible text that fits the existing passport text area."""
-    x,y,w,h=box
+def _passport_text_layout(draw,text,font_path,width,height,preferred,weight=400):
+    """Wrap without losing characters; measure the actual ink of every line."""
+    words=str(text).split()
+    if not words:return None
     for size in range(preferred,7,-1):
         font=_font(font_path,size,weight)
         lines=[];line=""
-        for word in str(text).split():
+        def fits(value):
+            box=draw.textbbox((0,0),value,font=font)
+            return box[2]-box[0]<=width
+        for word in words:
             candidate=(line+" "+word).strip()
-            if draw.textlength(candidate,font=font)<=w-4:
+            if fits(candidate):
                 line=candidate
-            else:
-                if line:lines.append(line)
-                line=word
+                continue
+            if line:lines.append(line);line=""
+            # A long unbroken value is wrapped, never silently truncated.
+            while word and not fits(word):
+                end=1
+                while end<len(word) and fits(word[:end+1]):end+=1
+                lines.append(word[:end]);word=word[end:]
+            line=word
         if line:lines.append(line)
-        if not lines or any(draw.textlength(line,font=font)>w-4 for line in lines):
+        boxes=[draw.textbbox((0,0),line,font=font) for line in lines]
+        spacing=max(2,round(size*.18))
+        heights=[box[3]-box[1] for box in boxes]
+        total=sum(heights)+spacing*(len(lines)-1)
+        if total<=height and all(box[2]-box[0]<=width for box in boxes):
+            return font,lines,boxes,spacing,total
+    raise ValueError("Подпись паспорта не помещается в область слайда.")
+
+
+def _passport_fields(draw,entries,slide,panel,font_path):
+    """Three separate centered areas in the right column; photos stay unchanged."""
+    px,py,pw,ph=panel
+    photo_x,photo_y,photo_w,photo_h=slot_box(GEOMETRY[0][3],panel)
+    factor=pw/1600
+    margin=max(8,round(35*factor))
+    left=photo_x+photo_w+margin
+    right=px+pw-margin
+    width=max(1,right-left)
+    center=(left+right)/2
+    # Use the same horizontal axis for every field. Name and date form
+    # one vertically centered block, with a measured gap; the diagnosis
+    # has its own lower area so even long multi-line captions cannot overlap.
+    limits=(round(photo_h*.28),round(photo_h*.15),round(photo_h*.24))
+    preferred=tuple(max(8,round(size*factor)) for size in (54,38,43))
+    weights=(600,400,500)
+    items=[]
+    for index in range(1,4):
+        item=entries.get(f"{slide:02d}-{index:02d}")
+        layout=(_passport_text_layout(draw,item["text"],font_path,width,limits[index-1],
+                                      preferred[index-1],weights[index-1]) if item else None)
+        items.append(layout)
+    heights=[item[4] if item else max(16,round(preferred[i]*1.15))
+             for i,item in enumerate(items)]
+    gap=max(8,round(photo_h*.035))
+    group_height=heights[0]+gap+heights[1]
+    group_top=round(photo_y+photo_h*.45-group_height/2)
+    tops=(group_top,group_top+heights[0]+gap,
+          round(photo_y+photo_h*.86-heights[2]/2))
+    for index,(layout,top,height) in enumerate(zip(items,tops,heights),1):
+        if layout is None:
+            draw.rectangle((left,top,right-1,top+height-1),fill="#f3f6f7",outline="#d5dfe6")
+            draw.text((left+5,top+3),str(index),font=_font(font_path,max(8,round(17*factor))),fill="#647482")
             continue
-        joined="\n".join(lines)
-        spacing=max(1,size//8)
-        bbox=draw.multiline_textbbox((0,0),joined,font=font,spacing=spacing)
-        if bbox[2]-bbox[0]<=w-4 and bbox[3]-bbox[1]<=h-4:
-            height=bbox[3]-bbox[1]
-            top=y+2 if anchor_y is None else min(anchor_y+2,y+h-2-height)
-            draw.multiline_text((x+2-bbox[0],top-bbox[1]),joined,font=font,
-                                spacing=spacing,fill="#172a38")
-            return
-    # Long unbroken inputs still stay inside the field, as in the other slides.
-    font=_font(font_path,8,weight)
-    draw.text((x+2,y+2),_fit(draw,text,font,max(1,w-4)),font=font,fill="#172a38")
+        font,lines,boxes,spacing,_=layout
+        for line,box in zip(lines,boxes):
+            ink_width=box[2]-box[0]
+            draw.text((round(center-ink_width/2-box[0]),top-box[1]),line,font=font,fill="#172a38")
+            top+=box[3]-box[1]+spacing
 
 
 def _place(canvas,photo,box,alignment):
@@ -567,15 +694,15 @@ def _place(canvas,photo,box,alignment):
 
 
 def render_page(p,obj,dates,slide,font):
-    if type(slide) is not int or not 1<=slide<=len(GEOMETRY):raise ValueError("Неизвестный слайд.")
+    item_slide=project_slide(obj,slide);template=item_slide["type"];number=item_slide["number"]
     canvas=Image.new("RGB",CANVAS,"white");draw=ImageDraw.Draw(canvas)
     bold=_font(font,38,700);regular=_font(font,24);tiny=_font(font,17)
     logo=_read_logo();logo=logo.crop(logo.getchannel("A").getbbox())
     logo.thumbnail((130,100),Image.Resampling.LANCZOS)
     canvas.paste(logo,(1920-logo.width-65,17),logo)
     draw.rectangle((0,0,1919,12),fill=BLUE)
-    draw.text((64,28),_fit(draw,f"{slide:02d} · {TITLES.get(slide,'Клиническое исследование')}",bold,1530),font=bold,fill="#172a38")
-    title_font=_font(font,36,600) if slide==1 else regular
+    draw.text((64,28),_fit(draw,f"{number:02d} · {item_slide['title']}",bold,1530),font=bold,fill="#172a38")
+    title_font=_font(font,36,600) if template==1 else regular
     draw.text((66,78),_fit(draw,obj["title"],title_font,1510),font=title_font,fill="#405261")
     # Same reference geometry and uniform scale for every slot and every date.
     # A single date uses one full layout; comparison uses the same layout twice.
@@ -583,38 +710,22 @@ def render_page(p,obj,dates,slide,font):
     for d,(px,py,pw,ph) in zip(dates,panels):
         draw.text((px,py-40),d,font=regular,fill=BLUE)
         entries=obj["stages"][d]["cells"]
-        for index,rect in enumerate(GEOMETRY[slide-1],1):
-            key,_=cell(slide,index)
+        for index,rect in enumerate(GEOMETRY[template-1],1):
+            key=f"{slide:02d}-{index:02d}"
             x,y,w,h=slot_box(rect,(px,py,pw,ph))
-            bottom=y+h
+            if template==1 and rect.kind=="t":continue
             item=entries.get(key)
             if item is None:
                 draw.rectangle((x,y,x+w-1,y+h-1),fill="#f3f6f7",outline="#d5dfe6")
                 if h>=20 and w>=30:draw.text((x+5,y+3),str(index),font=tiny,fill="#647482")
             elif rect.kind=="t":
-                if slide==1:
-                    # Passport text occupies the right side, separate from the
-                    # photo. The unused right margin is available for full dates
-                    # and names; do not extend into the next text box.
-                    text_right=px+pw-4
-                    next_y=min((py+round(r.y*ph/CANVAS_EMU[1])
-                                for r in GEOMETRY[0] if r.kind=="t" and r.y>rect.y),
-                               default=py+ph)
-                    # For a long name, allow extra lines above its original
-                    # anchor rather than reducing it to the old tiny font.
-                    text_top=y-round(120*pw/1600) if index==1 else y
-                    text_height=min(bottom,next_y)-text_top
-                    preferred=(48 if index==1 else 36) if len(dates)==1 else (34 if index==1 else 28)
-                    _passport_text(draw,item["text"],font,
-                                   (x,text_top,max(w,text_right-x),max(1,text_height)),
-                                   preferred,600 if index==1 else 400,anchor_y=y)
-                else:
-                    text=_fit(draw,item["text"],tiny,max(1,w-4))
-                    draw.text((x+2,y+2),text,font=tiny,fill="#172a38")
+                text=_fit(draw,item["text"],tiny,max(1,w-4))
+                draw.text((x+2,y+2),text,font=tiny,fill="#172a38")
             else:
                 raw=ProjectStore.photo(p,item)
                 with Image.open(io.BytesIO(raw)) as im:
                     im.load();_place(canvas,im.convert("RGB"),(x,y,w,h),item.get("alignment"))
+        if template==1:_passport_fields(draw,entries,slide,(px,py,pw,ph),font)
     draw.rectangle((65,1068,1855,1071),fill=GOLD)
     out=io.BytesIO();canvas.save(out,"JPEG",quality=95,subsampling=0,optimize=True)
     return out.getvalue()

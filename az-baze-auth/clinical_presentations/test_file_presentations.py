@@ -2,6 +2,7 @@
 import io
 import json
 from pathlib import Path
+from urllib.parse import urlparse,parse_qs
 import tempfile
 import unittest
 import zipfile
@@ -37,6 +38,16 @@ class PresentationTest(unittest.TestCase):
         register(self.app,Core(),root=self.root,font=Path(__file__).parent/"assets"/"Montserrat.ttf")
         self.client=self.app.test_client()
 
+    def metadata(self,route):
+        return self.root/urlparse(route).path.rsplit('/',1)[1]/'presentation.json'
+
+    def add_slide(self,route,template,after=1,date='',compare=''):
+        r=self.client.post(route+'/slide',data={'csrf':'synthetic-csrf','template':str(template),
+            'after':str(after),'revision':json.loads(self.metadata(route).read_bytes())['updated'],
+            'date':date,'compare':compare})
+        self.assertEqual(r.status_code,303,r.data)
+        return int(parse_qs(urlparse(r.location).query)['slide'][0])
+
     def photo(self):
         # Invented geometric photograph-like pattern, never patient data.
         im=Image.effect_noise((3200,2400),36).convert("RGB")
@@ -52,6 +63,7 @@ class PresentationTest(unittest.TestCase):
         pid=route.rsplit("/",1)[1]
         d="2026-01-15"
         self.assertEqual(self.client.post(route+"/date",data={"date":d,"csrf":"synthetic-csrf"}).status_code,303)
+        self.assertEqual(self.add_slide(route,2),2)
         raw=self.photo()
         r=self.client.post(route+"/photo",data={"date":d,"slide":"2","index":"1","csrf":"synthetic-csrf",
                          "photo":(io.BytesIO(raw),"input.jpg")},content_type="multipart/form-data")
@@ -118,6 +130,7 @@ class PresentationTest(unittest.TestCase):
         owner_route=self.client.post("/clinical-presentations/create",
             data={"title":"Synthetic owner presentation","csrf":"synthetic-csrf"}).location
         self.client.post(owner_route+"/date",data={"date":day,"csrf":"synthetic-csrf"})
+        self.add_slide(owner_route,2)
         image=io.BytesIO()
         Image.new("RGB",(640,480),"#286f83").save(image,"PNG")
         raw=image.getvalue()
@@ -188,6 +201,7 @@ class PresentationTest(unittest.TestCase):
         route=self.client.post("/clinical-presentations/create",
             data={"title":"Synthetic alignment","csrf":"synthetic-csrf"}).location
         self.client.post(route+"/date",data={"date":day,"csrf":"synthetic-csrf"})
+        self.add_slide(route,2)
         image=io.BytesIO()
         Image.new("RGB",(640,480),"#286f83").save(image,"PNG")
         self.assertEqual(self.client.post(route+"/photo",data={
@@ -215,6 +229,7 @@ class PresentationTest(unittest.TestCase):
         d="2026-03-15";route=self.client.post("/clinical-presentations/create",
             data={"title":"Synthetic race","csrf":"synthetic-csrf"}).location
         self.client.post(route+"/date",data={"date":d,"csrf":"synthetic-csrf"})
+        self.add_slide(route,2)
         image=io.BytesIO();Image.new("RGB",(900,1200),"#286f83").save(image,"PNG")
         self.client.post(route+"/photo",data={"date":d,"slide":"2","index":"1","csrf":"synthetic-csrf",
             "photo":(io.BytesIO(image.getvalue()),"input.png")},content_type="multipart/form-data")
@@ -303,7 +318,9 @@ class PresentationTest(unittest.TestCase):
         route=self.client.post("/clinical-presentations/create",
             data={"title":"Synthetic PDF","csrf":"synthetic-csrf"}).location
         self.client.post(route+"/date",data={"date":day,"csrf":"synthetic-csrf"})
-        # Insert out of order; only filled slides are exported in template order.
+        self.add_slide(route,2)
+        self.add_slide(route,30,after=2)
+        # Upload out of order; only filled slides are exported in presentation order.
         for slide,color in ((30,"#347fac"),(2,"#ac7134")):
             image=io.BytesIO()
             Image.new("RGB",(640,480),color).save(image,"PNG")
@@ -339,6 +356,180 @@ class PresentationTest(unittest.TestCase):
         # Direct URL must not export corrupted private content.
         archive.write_bytes(before[1]+b"x")
         self.assertEqual(self.client.get(version).status_code,503)
+
+    def test_ordered_slides_insert_repeat_compare_and_pdf(self):
+        day,other="2026-03-15","2026-04-15"
+        route=self.client.post("/clinical-presentations/create",
+            data={"title":"Synthetic flexible","csrf":"synthetic-csrf"}).location
+        meta=self.metadata(route)
+        def obj():return json.loads(meta.read_bytes())
+        self.assertEqual(obj()["slides"],[{"id":1,"type":1}])
+        self.assertIn("Добавить слайд".encode(),self.client.get(route).data)
+        self.assertEqual(self.add_slide(route,2),2)
+        self.assertEqual(self.add_slide(route,3,after=2),3)
+        for d in (day,other):
+            self.assertEqual(self.client.post(route+"/date",data={"date":d,"csrf":"synthetic-csrf"}).status_code,303)
+        def upload(sid,d,color):
+            image=io.BytesIO();Image.new("RGB",(640,480),color).save(image,"PNG")
+            self.assertEqual(self.client.post(route+"/photo",data={"date":d,"slide":str(sid),"index":"1",
+                "csrf":"synthetic-csrf","photo":(io.BytesIO(image.getvalue()),"input.png")},
+                content_type="multipart/form-data").status_code,303)
+        upload(2,day,"red");upload(3,day,"blue");upload(2,other,"green")
+        original=obj()["stages"]
+        self.assertEqual(self.client.post(route+"/save",data={"date":day,"csrf":"synthetic-csrf"}).status_code,303)
+        before=obj()["versions"][0];vid=before["id"]
+        archive=meta.parent/("version-"+vid+".zip");saved_zip=archive.read_bytes()
+        old_pdf=self.client.get(route+"/version/"+vid).data
+        self.assertEqual(self.add_slide(route,2,after=1,date=other,compare=day),31)
+        self.assertEqual(self.add_slide(route,7,after=0),7)
+        self.assertEqual(self.add_slide(route,6,after=3),6)
+        self.assertEqual([x["id"] for x in obj()["slides"]],[7,1,31,2,3,6])
+        self.assertEqual(obj()["stages"],original)
+        upload(31,day,"yellow");upload(31,other,"orange")
+        self.assertEqual(obj()["stages"][day]["cells"]["02-01"],original[day]["cells"]["02-01"])
+        self.assertNotEqual(obj()["stages"][day]["cells"]["02-01"]["sha256"],obj()["stages"][day]["cells"]["31-01"]["sha256"])
+        page=self.client.get(route,query_string={"date":other,"compare":day,"slide":31})
+        self.assertEqual(page.status_code,200)
+        self.assertIn("Слайд 03 · Осанка".encode(),page.data)
+        self.assertIn(b'id="live-model"',page.data)
+        entry=obj()["stages"][other]["cells"]["31-01"]
+        state={"scale":1.0125,"dx":0.005,"dy":0,"rotation":0}
+        form={"csrf":"synthetic-csrf","action":"export","date":other,"compare":day,
+            "revision":obj()["updated"],"changes":json.dumps([{"date":other,"slide":31,"index":1,
+            "token":alignment_token(entry),"alignment":state}])}
+        result=self.client.post(route+"/align-live",data=form)
+        self.assertEqual(result.status_code,200,result.data)
+        v=result.json["version"]
+        self.assertEqual([x["slide"] for x in v["slides"]],[31,2,3])
+        self.assertEqual([x["number"] for x in v["slides"]],[3,4,5])
+        self.assertEqual([x["type"] for x in v["slides"]],[2,2,3])
+        pdf=self.client.get(route+"/version/"+v["id"]).data
+        offsets=[]
+        for sid in (31,2,3):
+            jpeg=self.client.get(route+"/version/"+v["id"]+"/"+str(sid)).data
+            preview=self.client.get(route+"/preview/"+str(sid),query_string={"date":other,"compare":day}).data
+            self.assertEqual(jpeg,preview)
+            offsets.append(pdf.index(jpeg))
+        self.assertEqual(offsets,sorted(offsets))
+        self.assertEqual(obj()["stages"][other]["cells"]["31-01"]["alignment"],state)
+        self.assertEqual(obj()["stages"][other]["cells"]["02-01"],original[other]["cells"]["02-01"])
+        self.assertEqual(self.client.post(route+"/align-live",data=form).status_code,409)
+        self.assertEqual(self.client.get(route+"/version/"+vid).data,old_pdf)
+        self.assertEqual(archive.read_bytes(),saved_zip)
+
+    def test_slide_insertion_rights_and_stale_revision(self):
+        route=self.client.post("/clinical-presentations/create",
+            data={"title":"Synthetic restricted","csrf":"synthetic-csrf"}).location
+        meta=self.metadata(route)
+        old=meta.read_bytes()
+        form={"csrf":"synthetic-csrf","template":"2","after":"1","revision":json.loads(old)["updated"]}
+        self.assertEqual(self.client.post(route+"/slide",data={**form,"csrf":""}).status_code,403)
+        for change in ({"template":"0"},{"template":"31"},{"after":"99"},{"revision":"stale"}):
+            self.assertEqual(self.client.post(route+"/slide",data={**form,**change}).status_code,
+                             409 if "revision" in change else 400)
+        self.assertEqual(meta.read_bytes(),old)
+        self.user={"id":8,"active":1,"must_change_password":0}
+        self.owner=False;self.clinical_grants.add(8);self.extra_grants[8]={"clinical_presentations_view_all"}
+        self.assertNotIn("Добавить слайд".encode(),self.client.get(route).data)
+        self.assertEqual(self.client.post(route+"/slide",data=form).status_code,404)
+        self.assertEqual(meta.read_bytes(),old)
+        self.extra_grants[8].add("clinical_presentations_edit_all")
+        self.assertEqual(self.client.post(route+"/slide",data=form).status_code,303)
+        self.assertEqual(self.client.post(route+"/slide",data=form).status_code,409)
+        self.assertEqual([x["id"] for x in json.loads(meta.read_bytes())["slides"]],[1,2])
+        self.user=None
+        self.assertEqual(self.client.post(route+"/slide",data=form).status_code,403)
+
+    def test_legacy_implicit_layout_preserves_every_date_and_old_version(self):
+        # Equivalent legacy metadata: no explicit slide list, old version row shape.
+        route=self.client.post("/clinical-presentations/create",
+            data={"title":"Synthetic legacy","csrf":"synthetic-csrf"}).location
+        meta=self.metadata(route)
+        for sid in (2,7):
+            self.add_slide(route,sid,after=1 if sid==2 else 2)
+        for d,sid in (("2026-01-15",2),("2026-06-15",7)):
+            self.client.post(route+"/date",data={"date":d,"csrf":"synthetic-csrf"})
+            image=io.BytesIO();Image.new("RGB",(640,480),"blue").save(image,"PNG")
+            self.assertEqual(self.client.post(route+"/photo",data={"date":d,"slide":str(sid),"index":"1",
+                "csrf":"synthetic-csrf","photo":(io.BytesIO(image.getvalue()),"input.png")},
+                content_type="multipart/form-data").status_code,303)
+        self.assertEqual(self.client.post(route+"/save",data={"date":"2026-01-15","compare":"2026-06-15",
+            "csrf":"synthetic-csrf"}).status_code,303)
+        obj=json.loads(meta.read_bytes());obj.pop("slides")
+        old=obj["versions"][0];old.pop("slide_order_version")
+        old["slides"]=[{k:s[k] for k in ("slide","name","sha256")} for s in old["slides"]]
+        meta.write_text(json.dumps(obj,ensure_ascii=False))
+        before=meta.read_bytes();archive=meta.parent/("version-"+old["id"]+".zip")
+        zip_before=archive.read_bytes();pdf_before=self.client.get(route+"/version/"+old["id"]).data
+        for sid in (1,2,7):
+            self.assertEqual(self.client.get(route,query_string={"slide":sid}).status_code,200)
+        self.assertEqual(meta.read_bytes(),before)
+        self.assertEqual(self.add_slide(route,2,after=2),31)
+        after=json.loads(meta.read_bytes())
+        self.assertEqual([x["id"] for x in after["slides"]],[1,2,31,7])
+        self.assertEqual(after["stages"],obj["stages"])
+        self.assertEqual(after["versions"],obj["versions"])
+        self.assertEqual(archive.read_bytes(),zip_before)
+        self.assertEqual(self.client.get(route+"/version/"+old["id"]).data,pdf_before)
+
+    def test_passport_centered_text_separated_and_full_length(self):
+        from clinical_presentations.file_project import (
+            _passport_fields,_passport_text_layout,slide_panels,slot_box,GEOMETRY)
+        font=Path(__file__).parent/"assets"/"Montserrat.ttf"
+        # Capture actual paint positions, not just the requested font sizes.
+        for dates in (["2026-03-15"],["2026-03-15","2026-04-15"]):
+            for panel in slide_panels(dates):
+                for values in (
+                    ("Синтетический Александр Александрович","10 янв 2018",
+                     "Функциональная диагностика 12.12.2026"),
+                    ("ДлинноеИмя"*15,"Дата рождения "+"Я"*160,"Функциональная диагностика "+"Д"*150)):
+                    im=Image.new("RGB",(1920,1080),"white")
+                    draw=ImageDraw.Draw(im)
+                    calls=[]
+                    class RecordingDraw:
+                        def __getattr__(self,name):return getattr(draw,name)
+                        def text(self,xy,value,**kw):
+                            box=draw.textbbox(xy,value,font=kw["font"])
+                            calls.append((value,box,kw["font"].size))
+                            return draw.text(xy,value,**kw)
+                    entries={f"01-{i:02d}":{"text":value} for i,value in enumerate(values,1)}
+                    _passport_fields(RecordingDraw(),entries,1,panel,font)
+                    px,py,pw,ph=panel
+                    photo_x,photo_y,photo_w,photo_h=slot_box(GEOMETRY[0][3],panel)
+                    margin=max(8,round(35*pw/1600))
+                    left,right=photo_x+photo_w+margin,px+pw-margin
+                    center=(left+right)/2
+                    last=photo_y
+                    for value,box,size in calls:
+                        self.assertGreaterEqual(box[0],left-1)
+                        self.assertLessEqual(box[2],right+1)
+                        self.assertAlmostEqual((box[0]+box[2])/2,center,delta=1)
+                        self.assertGreaterEqual(box[1],last)
+                        self.assertLessEqual(box[3],photo_y+photo_h)
+                        last=box[3]
+                    self.assertEqual("".join(x[0].replace(" ","") for x in calls),
+                                     "".join(v.replace(" ","") for v in values))
+                    if values[1]=="10 янв 2018":
+                        date_index=next(i for i,x in enumerate(calls) if x[0]==values[1])
+                        self.assertGreater(date_index,0)
+                        self.assertGreaterEqual(calls[date_index][1][1]-calls[date_index-1][1][3],round(photo_h*.035)-1)
+                        self.assertGreater(calls[date_index+1][1][1],calls[date_index][1][3])
+                        self.assertGreaterEqual(calls[date_index+1][2],round(38*pw/1600))
+        # Render through the real routes, preserve the saved JPEG/PDF and compare.
+        route=self.client.post("/clinical-presentations/create",
+            data={"title":"Synthetic passport","csrf":"synthetic-csrf"}).location
+        for d in ("2026-03-15","2026-04-15"):
+            self.client.post(route+"/date",data={"date":d,"csrf":"synthetic-csrf"})
+            for i,value in enumerate(("Синтетический Александр Александрович","10 янв 2018",
+                                      "Функциональная диагностика 12.12.2026"),1):
+                self.assertEqual(self.client.post(route+"/text",data={"date":d,"slide":"1","index":str(i),
+                    "text":value,"csrf":"synthetic-csrf"}).status_code,303)
+        fields={"date":"2026-04-15","compare":"2026-03-15"}
+        jpeg=self.client.get(route+"/preview/1",query_string=fields).data
+        self.assertEqual(self.client.post(route+"/save",data={**fields,"csrf":"synthetic-csrf"}).status_code,303)
+        vid=json.loads(self.metadata(route).read_bytes())["versions"][0]["id"]
+        self.assertEqual(self.client.get(route+"/version/"+vid+"/1").data,jpeg)
+        self.assertIn(jpeg,self.client.get(route+"/version/"+vid).data)
 
     def test_invalid_images_and_paths(self):
         with self.assertRaises(ValueError):optimize_photo(b"<html>not an image</html>")

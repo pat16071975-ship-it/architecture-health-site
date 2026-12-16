@@ -511,6 +511,7 @@
                 acknowledged.add(key);
             }
             model.revision=result.revision;
+            const slideRevision=byId("slide-add-revision");if(slideRevision)slideRevision.value=result.revision;
             for(const ack of result.changes) {
                 const key=keyOf(ack), r=records.get(key), draft=drafts[key];
                 if(r){r.saved=copy(ack.alignment);r.token=ack.token;delete r.pendingSnapshot;remember(r);}
@@ -525,7 +526,7 @@
                 head.append(label,stamp);
                 if(model.can_download){const a=document.createElement("a");a.className="button";a.href=model.version_base+v.id;a.textContent="Скачать PDF";head.append(a);}
                 row.append(head);const links=document.createElement("div");links.className="row";
-                for(const s of v.slides){const a=document.createElement("a");a.href=model.version_base+v.id+"/"+s.slide;a.target="_blank";a.rel="noopener";a.textContent="Слайд "+s.slide;links.append(a);}
+                for(const s of v.slides){const a=document.createElement("a");a.href=model.version_base+v.id+"/"+s.slide;a.target="_blank";a.rel="noopener";a.textContent="Слайд "+(s.number??s.slide)+(s.title?" · "+s.title:"");links.append(a);}
                 row.append(links);byId("live-no-versions")?.remove();const versions=byId("live-versions");versions.insertBefore(row,versions.children[1]||null);
                 exportStatus.textContent="Новая версия сохранена."+ (outstanding().length?" Есть более новые несохранённые изменения.":"");
             }
