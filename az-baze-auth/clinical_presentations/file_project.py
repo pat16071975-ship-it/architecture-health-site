@@ -26,7 +26,7 @@ import zipfile
 from PIL import Image, ImageCms, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 
 from .engine import BLUE, GOLD, CANVAS, _read_logo, _paste_contained, _zip_file
-from .template_geometry import CANVAS_EMU, load_reference_geometry
+from .template_geometry import CANVAS_EMU, ReferenceShape, load_reference_geometry
 
 MAX_UPLOAD = 12 * 1024 * 1024
 MAX_PIXELS = 32_000_000
@@ -37,7 +37,36 @@ MAX_SLIDES = 60
 MAX_SLIDE_ID = 99
 ID = re.compile(r"[0-9a-f]{32}\Z")
 MEDIA = re.compile(r"asset-[0-9a-f]{64}\.(?:jpg|png)\Z")
-GEOMETRY = load_reference_geometry()
+REFERENCE_GEOMETRY = load_reference_geometry()
+UNIVERSAL_LAYOUTS = {31:(1,4),32:(2,3),33:(3,2),34:(4,0)}
+
+def _shape(kind,x,y,w,h):
+    return ReferenceShape(kind,*(v*7620 for v in (x,y,w,h)))
+
+def _strip(kind,count,x,y,w,h,gap=16):
+    available=w-gap*(count-1)
+    return tuple(_shape(kind,x+round(i*available/count)+i*gap,y,
+                        round((i+1)*available/count)-round(i*available/count),h)
+                 for i in range(count))
+
+def _universal_geometry(photos,texts):
+    caption=(_shape("t",12,8,1576,98),)
+    if photos==1:
+        return caption+(_shape("p",12,120,740,768),)+tuple(
+            _shape("t",776,120+i*196,812,180) for i in range(texts))
+    pictures=_strip("p",photos,12,120,1576,505 if texts else 768)
+    return caption+pictures+(_strip("t",texts,12,644,1576,244) if texts else ())
+
+GEOMETRY = REFERENCE_GEOMETRY+tuple(_universal_geometry(*layout)
+                                     for layout in UNIVERSAL_LAYOUTS.values())
+
+def universal_slot(template,index):
+    if template not in UNIVERSAL_LAYOUTS:return None
+    photos,_=UNIVERSAL_LAYOUTS[template]
+    if index==1:return {"role":"caption","label":"Верхняя подпись"}
+    if index<=photos+1:return {"role":"photo","label":f"Фото {index-1}"}
+    return {"role":"body","label":f"Текстовый блок {index-photos-1}"}
+
 ALIGN_INITIAL = {"scale":1,"dx":0,"dy":0,"rotation":0}
 ALIGN_LIMITS = {"scale":(.6,1.5),"dx":(-.2,.2),"dy":(-.2,.2),"rotation":(-12,12)}
 
@@ -69,7 +98,9 @@ def slide_panels(dates):
 TITLES = {1:"Паспорт исследования", 2:"Осанка", 3:"Лицо",
           4:"Лицо · улыбка", 5:"Ретракторы", 6:"Окклюзия",
           7:"Зубные дуги", 8:"Движения челюсти",
-          9:"Функциональные видеопробы", 10:"Движение и функция"}
+          9:"Функциональные видеопробы", 10:"Движение и функция",
+          31:"1 фото + 4 текстовых блока",32:"2 фото + 3 текстовых блока",
+          33:"3 фото + 2 текстовых блока",34:"4 фото"}
 
 
 def now():
@@ -121,7 +152,9 @@ def project_slides(obj):
                 match=re.fullmatch(r"([0-9]{2})-([0-9]{2})",key)
                 if not match:raise RuntimeError("Повреждена позиция слайда.")
                 sid,index=map(int,match.groups())
-                try:cell(sid,index)
+                try:
+                    if sid>len(REFERENCE_GEOMETRY):raise ValueError("Неизвестный слайд.")
+                    cell(sid,index)
                 except ValueError as exc:raise RuntimeError("Повреждена позиция слайда.") from exc
                 ids.add(sid)
         stored=[{"id":sid,"type":sid} for sid in sorted(ids)]
@@ -359,7 +392,7 @@ class ProjectStore:
             if after and after not in ids:raise ValueError("Выберите существующий слайд.")
             # Keep original slot identifiers for the first instance of a
             # template, but never reuse an occupied ID for a repeated type.
-            sid=template if template not in ids else max([len(GEOMETRY),*ids])+1
+            sid=template if template not in ids else max([len(REFERENCE_GEOMETRY),*ids])+1
             if sid>MAX_SLIDE_ID:raise ValueError("Достигнут предел числа слайдов.")
             insert=ids.index(after)+1 if after else 0
             ordered=[{"id":x["id"],"type":x["type"]} for x in rows]
@@ -397,13 +430,31 @@ class ProjectStore:
                     _private(p/old);(p/old).unlink()
         return record
 
-    def put_text(self,pid,actor,value,slide,index,text):
-        d=day(value);text=label(text,180)
+    def put_text(self,pid,actor,value,slide,index,text,*,font=None):
+        d=day(value)
         with self.locked(pid,actor,action="edit") as (p,obj):
             key,shape=project_cell(obj,slide,index)
             if shape.kind!="t":raise ValueError("Эта позиция предназначена для фото.")
             if d not in obj["stages"]:raise ValueError("Сначала добавьте дату.")
-            obj["stages"][d]["cells"][key]={"kind":"t","text":text}
+            slot=universal_slot(project_slide(obj,slide)["type"],index)
+            if slot is None:
+                text=label(text,180)
+            else:
+                role=slot["role"]
+                if not isinstance(text,str):raise ValueError("Недопустимый текст.")
+                text=text.replace("\r\n","\n").replace("\r","\n").strip()
+                if len(text)>(400 if role=="body" else 180) or any(
+                        (ord(c)<32 and not (c=="\n" and role=="body")) or ord(c)==127 for c in text):
+                    raise ValueError("Недопустимый текст или превышена длина.")
+                if text:
+                    draw=ImageDraw.Draw(Image.new("RGB",(1,1)))
+                    for dates in ([d],[d,d]):
+                        panel=slide_panels(dates)[0]
+                        _universal_text(draw,text,font or Path(__file__).parent/"assets/Montserrat.ttf",
+                                        slot_box(shape,panel),panel[2]/1600,role,paint=False)
+            entries=obj["stages"][d]["cells"]
+            if text:entries[key]={"kind":"t","text":text}
+            else:entries.pop(key,None)
             self.save(p,obj)
 
     def align(self,pid,actor,value,slide,index,scale,dx,dy,rotation,expected=None):
@@ -682,6 +733,47 @@ def _passport_fields(draw,entries,slide,panel,font_path):
             top+=box[3]-box[1]+spacing
 
 
+def _universal_text(draw,text,font_path,box,factor,role,*,paint=True):
+    """Wrap and measure each paragraph, retaining line breaks; never clip."""
+    x,y,w,h=box
+    centered=role=="caption"
+    pad=max(5,round((12 if centered else 18)*factor))
+    width,height=w-2*pad,h-2*pad
+    preferred=max(10,round((42 if centered else 30)*factor))
+    minimum=max(9,round(16*factor))
+    for size in range(preferred,minimum-1,-1):
+        font=_font(font_path,size,600 if centered else 400)
+        lines=[]
+        def fits(value):
+            b=draw.textbbox((0,0),value,font=font)
+            return b[2]-b[0]<=width
+        for paragraph in text.split("\n"):
+            line=""
+            for word in paragraph.split():
+                candidate=(line+" "+word).strip()
+                if fits(candidate):line=candidate;continue
+                if line:lines.append(line);line=""
+                while word and not fits(word):
+                    cut=1
+                    while cut<len(word) and fits(word[:cut+1]):cut+=1
+                    lines.append(word[:cut]);word=word[cut:]
+                line=word
+            lines.append(line)
+        boxes=[draw.textbbox((0,0),line,font=font) for line in lines]
+        spacing=max(2,round(size*.23))
+        heights=[max(round(size*.85),b[3]-b[1]) for b in boxes]
+        total=sum(heights)+spacing*(len(lines)-1)
+        if total>height or any(b[2]-b[0]>width for b in boxes):continue
+        if not paint:return
+        if not centered:draw.rectangle((x,y,x+w-1,y+h-1),fill="#f3f6f7")
+        top=y+(h-total)//2 if centered else y+pad
+        for line,b,lh in zip(lines,boxes,heights):
+            left=x+(w-(b[2]-b[0]))//2 if centered else x+pad
+            draw.text((left-b[0],top-b[1]),line,font=font,fill="#172a38")
+            top+=lh+spacing
+        return
+    raise ValueError("Текст не помещается на слайде. Сократите его.")
+
 def _place(canvas,photo,box,alignment):
     x,y,w,h=box
     a=alignment or {}
@@ -715,6 +807,10 @@ def render_page(p,obj,dates,slide,font):
             x,y,w,h=slot_box(rect,(px,py,pw,ph))
             if template==1 and rect.kind=="t":continue
             item=entries.get(key)
+            slot=universal_slot(template,index)
+            if slot and rect.kind=="t":
+                if item:_universal_text(draw,item["text"],font,(x,y,w,h),pw/1600,slot["role"])
+                continue
             if item is None:
                 draw.rectangle((x,y,x+w-1,y+h-1),fill="#f3f6f7",outline="#d5dfe6")
                 if h>=20 and w>=30:draw.text((x+5,y+3),str(index),font=tiny,fill="#647482")

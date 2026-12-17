@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from flask import Blueprint,abort,flash,g,jsonify,redirect,render_template,request,send_file,url_for
-from .file_project import ProjectStore,PresentationAccess,MAX_UPLOAD,MAX_SLIDES,GEOMETRY,project_slides,project_cell,slide_title,day,sha,ALIGN_INITIAL,alignment_token,slot_box,slide_panels,AlignmentConflict
+from .file_project import ProjectStore,PresentationAccess,MAX_UPLOAD,MAX_SLIDES,GEOMETRY,project_slides,project_cell,slide_title,day,sha,ALIGN_INITIAL,alignment_token,slot_box,slide_panels,AlignmentConflict,universal_slot
 
 CLINICAL_PERMISSION="clinical_presentations_create"
 VIEW_ALL="clinical_presentations_view_all"
@@ -114,7 +114,7 @@ def register(app,core,*,root=ROOT,font=FONT):
             cells=[]
             for i,shape in enumerate(shapes,1):
                 key,_=project_cell(obj,slide,i)
-                cells.append({"index":i,"kind":shape.kind,"record":obj["stages"].get(d,{}).get("cells",{}).get(key)})
+                cells.append({"index":i,"kind":shape.kind,"universal":universal_slot(active["type"],i),"record":obj["stages"].get(d,{}).get("cells",{}).get(key)})
             live=None
             if d and rights.allows(obj["owner_id"],"edit"):
                 selected_dates=sorted([d,other] if other else [d])
@@ -139,7 +139,7 @@ def register(app,core,*,root=ROOT,font=FONT):
             return render_template("clinical_presentations_files.html",projects=None,project=obj,pid=pid,
                                    dates=dates,date=d,compare=other,slide=slide,cells=cells,active_slide=active,
                                    slides=slides,max_slides=MAX_SLIDES,
-                                   catalogue=[dict(id=i,title=slide_title(i),slots=len(shapes))
+                                   catalogue=[dict(id=i,title=slide_title(i),slots=sum(shape.kind!="t" for shape in shapes))
                                               for i,shapes in enumerate(GEOMETRY,1)],csrf=core.csrf_token(),
                                    live=live,can_edit=rights.allows(obj["owner_id"],"edit"),
                                    can_download=rights.allows(obj["owner_id"],"download"))
@@ -172,7 +172,7 @@ def register(app,core,*,root=ROOT,font=FONT):
     @bp.post("/<pid>/text")
     def caption(pid):
         d=day(request.form.get("date",""));s=integer("slide");i=integer("index")
-        store.put_text(pid,access(),d,s,i,request.form.get("text",""))
+        store.put_text(pid,access(),d,s,i,request.form.get("text",""),font=font)
         return editor(pid,date=d,slide=s,compare=request.form.get("compare",""))
 
     @bp.post("/<pid>/align")

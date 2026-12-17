@@ -424,7 +424,7 @@ class PresentationTest(unittest.TestCase):
         old=meta.read_bytes()
         form={"csrf":"synthetic-csrf","template":"2","after":"1","revision":json.loads(old)["updated"]}
         self.assertEqual(self.client.post(route+"/slide",data={**form,"csrf":""}).status_code,403)
-        for change in ({"template":"0"},{"template":"31"},{"after":"99"},{"revision":"stale"}):
+        for change in ({"template":"0"},{"template":"35"},{"after":"99"},{"revision":"stale"}):
             self.assertEqual(self.client.post(route+"/slide",data={**form,**change}).status_code,
                              409 if "revision" in change else 400)
         self.assertEqual(meta.read_bytes(),old)
@@ -530,6 +530,75 @@ class PresentationTest(unittest.TestCase):
         vid=json.loads(self.metadata(route).read_bytes())["versions"][0]["id"]
         self.assertEqual(self.client.get(route+"/version/"+vid+"/1").data,jpeg)
         self.assertIn(jpeg,self.client.get(route+"/version/"+vid).data)
+
+    def test_universal_slides_catalogue_insert_edit_export(self):
+        from clinical_presentations.file_project import GEOMETRY,REFERENCE_GEOMETRY,UNIVERSAL_LAYOUTS,slot_box,slide_panels
+        self.assertEqual(GEOMETRY[:30],REFERENCE_GEOMETRY)
+        date,other="2026-03-15","2026-04-15"
+        route=self.client.post("/clinical-presentations/create",
+              data={"title":"Synthetic universal","csrf":"synthetic-csrf"}).location
+        meta=self.metadata(route)
+        def obj():return json.loads(meta.read_bytes())
+        def post(path,**values):return self.client.post(route+path,data={"csrf":"synthetic-csrf",**values})
+        for d in (date,other):self.assertEqual(post("/date",date=d).status_code,303)
+        self.assertEqual(self.add_slide(route,2),2)
+        self.assertEqual(self.add_slide(route,2,after=2),31)
+        self.assertEqual(post("/text",date=date,slide="1",index="1",text="Original").status_code,303)
+        self.assertEqual(post("/save",date=date).status_code,303)
+        old=obj()["versions"][0]["id"]
+        old_pdf=self.client.get(route+"/version/"+old).data
+        old_zip=(meta.parent/("version-"+old+".zip")).read_bytes()
+        page=self.client.get(route).data.decode()
+        for template in range(31,35):
+            self.assertIn(f'<option value="{template}">',page)
+        raw=io.BytesIO();Image.new("RGB",(640,480),"#78a1b3").save(raw,"PNG")
+        ids=[]
+        for template,(np,nt) in UNIVERSAL_LAYOUTS.items():
+            shape=GEOMETRY[template-1]
+            self.assertEqual([x.kind for x in shape],["t"]+["p"]*np+["t"]*nt)
+            for panel in [slide_panels([date])[0],slide_panels([date,other])[0]]:
+                boxes=[slot_box(x,panel) for x in shape]
+                px,py,pw,ph=panel
+                for i,(x,y,w,h) in enumerate(boxes):
+                    self.assertTrue(px<=x<x+w<=px+pw and py<=y<y+h<=py+ph)
+                    for a,b,c,d in boxes[:i]:
+                        self.assertTrue(x+w<=a or a+c<=x or y+h<=b or b+d<=y)
+            sid=self.add_slide(route,template,after=ids[-1] if ids else 1,date=date)
+            ids.append(sid)
+            self.assertNotEqual(sid,31)
+            for d in (date,other):
+                self.assertEqual(post("/text",date=d,slide=str(sid),index="1",text="Общая подпись").status_code,303)
+                for i in range(2,np+2):
+                    self.assertEqual(post("/photo",date=d,slide=str(sid),index=str(i),photo=(io.BytesIO(raw.getvalue()),"input.png")).status_code,303)
+                for i in range(np+2,np+nt+2):
+                    self.assertEqual(post("/text",date=d,slide=str(sid),index=str(i),text="Первая строка\nВторая строка").status_code,303)
+            page=self.client.get(route,query_string={"date":date,"compare":other,"slide":sid})
+            self.assertEqual(page.status_code,200)
+            self.assertEqual(page.data.count("Верхняя подпись".encode()),1)
+            self.assertEqual(page.data.count(b'<textarea name="text"'),nt)
+            self.assertEqual(post("/text",date=date,slide=str(sid),index="2",text="Not photo").status_code,400)
+            if nt:
+                self.assertEqual(post("/text",date=date,slide=str(sid),index=str(np+2),text="x"*401).status_code,400)
+                self.assertEqual(post("/text",date=date,slide=str(sid),index=str(np+2),text="").status_code,303)
+            entry=obj()["stages"][date]["cells"][f"{sid:02d}-02"]
+            result=post("/align-live",action="save",date=date,compare=other,revision=obj()["updated"],
+                changes=json.dumps([{"date":date,"slide":sid,"index":2,"token":alignment_token(entry),
+                    "alignment":{"scale":1.0125,"dx":0.005,"dy":0,"rotation":0}}]))
+            self.assertEqual(result.status_code,200,result.data)
+        self.assertEqual([v["type"] for v in obj()["slides"]],[1,31,32,33,34,2,2])
+        self.assertEqual(post("/save",date=date,compare=other).status_code,303)
+        v=obj()["versions"][-1]
+        pdf=self.client.get(route+"/version/"+v["id"]).data
+        offsets=[]
+        for sid in ids:
+            jpeg=self.client.get(route+"/version/"+v["id"]+"/"+str(sid)).data
+            preview=self.client.get(route+"/preview/"+str(sid),query_string={"date":date,"compare":other}).data
+            self.assertEqual(jpeg,preview)
+            offsets.append(pdf.index(jpeg))
+        self.assertEqual(offsets,sorted(offsets))
+        self.assertEqual(self.client.get(route+"/version/"+old).data,old_pdf)
+        self.assertEqual((meta.parent/("version-"+old+".zip")).read_bytes(),old_zip)
+        self.assertEqual(obj()["slides"][-1],{"id":31,"type":2})
 
     def test_invalid_images_and_paths(self):
         with self.assertRaises(ValueError):optimize_photo(b"<html>not an image</html>")
