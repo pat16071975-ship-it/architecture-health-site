@@ -1,0 +1,33 @@
+{% extends 'base.html' %}
+{% block content %}
+<style>
+.shell{width:98vw!important;padding:12px 0 24px!important}.brand{margin-bottom:10px!important}.az-pr{width:100%;max-width:none;margin:0 auto;padding:10px 12px;color:#303b34;font-size:13px}.az-pr h1{font-size:20px;margin:0 0 8px}.az-pr h2{font-size:15px;margin:0}.az-pr .pr-section{background:#fffefa;border:1px solid #d6d4c8;border-radius:9px;margin:8px 0;padding:8px 10px}.az-pr .pr-note{font-size:12px;color:#617069;margin:4px 0 8px}.az-pr .pr-list{display:grid;gap:0}.az-pr .pr-row{display:grid;grid-template-columns:minmax(210px,1.3fr) minmax(120px,.8fr) minmax(300px,1.5fr);align-items:center;gap:10px;padding:5px 0;border-top:1px solid #e8e5da}.az-pr .pr-person{font-weight:600;line-height:1.25}.az-pr small{display:block;color:#69756f;font-size:11px;font-weight:400}.az-pr .pr-form{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:0}.az-pr select,.az-pr button{font:inherit;height:30px;padding:3px 8px;border:1px solid #cbcfc7;border-radius:6px}.az-pr select{min-width:145px;background:#fff}.az-pr button{background:#3e6452;color:white;border-color:#3e6452;font-weight:600;cursor:pointer}.az-pr details{margin:8px 0}.az-pr summary{cursor:pointer;font-weight:600;padding:5px 0}.az-pr .pr-ok,.az-pr .pr-error{padding:7px 10px;border-radius:6px;margin:5px 0}.az-pr .pr-ok{background:#e5f1e8;color:#25583e}.az-pr .pr-error{background:#fbece3;color:#8b3c23}.az-pr .pr-confirm{font-size:11px;display:inline-flex;align-items:center;gap:3px;white-space:normal}.az-pr .pr-confirm input{margin:0}.az-pr .pr-edit{display:inline-block;margin:0}.az-pr .pr-edit summary{font-size:12px;color:#3e6452;padding:0}.az-pr .pr-empty{padding:5px 0;color:#69756f}
+@media(max-width:760px){.az-pr{padding:6px 3px}.az-pr .pr-row{grid-template-columns:minmax(0,1fr);gap:3px;padding:8px 0}.az-pr .pr-form{gap:5px}.az-pr select{flex:1;min-width:0}.az-pr .pr-confirm{width:100%}.az-pr .pr-section{padding:6px 8px}}
+</style>
+<div class="az-pr">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><h1>Сотрудники IDENT</h1><a href="/" style="font-size:12px;color:#3e6452">На главную</a></div>
+  <p class="pr-note">Назначайте направление по постоянному IDENT ID. Новое ФИО и увольнение не удаляют историю. Изменение уже назначенного направления влияет на отчёты за все периоды.</p>
+  {% if message == 'ok' %}<div class="pr-ok" role="status">Направление сохранено. Отчёты используют новое назначение.</div>{% elif message == 'deferred' %}<div class="pr-ok" role="status">Направление сохранено. Аналитика врачей обновится по штатному расписанию.</div>{% endif %}
+  {% if error %}<div class="pr-error" role="alert">{{ error }}</div>{% endif %}
+  {% if missing_ids %}<div class="pr-error">Есть оплаты исполнителей, которых нет в текущем справочнике IDENT: {{ missing_ids|join(', ') }}. Их направление не подставляется автоматически.</div>{% endif %}
+  {% macro person(p) %}
+  <div class="pr-row">
+    <div class="pr-person">{{ p.name }}<small>IDENT ID {{ p.id }}{% if p.specialty %} · {{ p.specialty }}{% endif %}{% if p.display and p.display != p.name %} · В отчётах: {{ p.display }}{% endif %}{% if p.active is not sameas true %} · Неактивен{% endif %}{% if p.absent %} · Нет в текущем справочнике{% endif %}</small></div>
+    <div>{{ directions.get(p.direction, 'Не назначено') }}{% if p.financial %}<small>Есть данные в текущем периоде</small>{% endif %}</div>
+    <div>
+      {% if p.linked %}<details class="pr-edit"><summary>Изменить направление</summary>{% endif %}
+      <form class="pr-form" method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="id" value="{{ p.id }}"><input type="hidden" name="revision" value="{{ revision }}">
+        <select name="direction" aria-label="Направление {{ p.name }}" required><option value="" disabled {% if not p.direction %}selected{% endif %}>Выберите направление</option>{% for key,label in directions.items() %}<option value="{{ key }}" {% if p.direction==key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+        <button type="submit">Сохранить</button>
+        {% if p.linked %}<label class="pr-confirm"><input type="checkbox" name="change" value="1" required> Изменить за все периоды</label>{% else %}<details class="pr-edit"><summary>При совпадении ФИО</summary><label class="pr-confirm"><input type="checkbox" name="separate" value="1"> Это отдельный сотрудник, не объединять</label><label class="pr-confirm"><input type="checkbox" name="change" value="1"> Если направление уже назначено, изменить за все периоды</label></details>{% endif %}
+      </form>
+      {% if p.linked %}</details>{% endif %}
+    </div>
+  </div>
+  {% endmacro %}
+  <section class="pr-section"><h2>Требуют назначения ({{ pending|length }})</h2><div class="pr-list">{% for p in pending %}{{ person(p) }}{% else %}<div class="pr-empty">Новых несопоставленных сотрудников нет.</div>{% endfor %}</div></section>
+  <details class="pr-section"><summary>Назначенные, активные ({{ confirmed|length }})</summary><div class="pr-list">{% for p in confirmed %}{{ person(p) }}{% endfor %}</div></details>
+  <details class="pr-section"><summary>Неактивные и исторические ({{ inactive|length }})</summary><div class="pr-list">{% for p in inactive %}{{ person(p) }}{% endfor %}</div></details>
+</div>
+{% endblock %}
