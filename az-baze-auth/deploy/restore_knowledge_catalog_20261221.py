@@ -141,11 +141,14 @@ def insert(c, rows, expected):
         raise
 
 def mount_guard(source, address, interface):
-    line = subprocess.check_output(["findmnt", "-rn", "-M", str(ROOT), "-o",
-                                    "SOURCE,FSTYPE,VFS-OPTIONS"], text=True).strip()
-    a = line.split()
-    require(len(a) == 3 and a[0] == source and a[1] == "cifs"
-            and "ro" in a[2].split(","), "QNAP_MOUNT_GUARD")
+    filesystems = json.loads(subprocess.check_output(
+        ["findmnt", "-J", "-M", str(ROOT), "-o", "TARGET,SOURCE,FSTYPE,VFS-OPTIONS"],
+        encoding="utf-8"))["filesystems"]
+    require(isinstance(filesystems, list) and len(filesystems) == 1, "QNAP_MOUNT_GUARD")
+    fs = filesystems[0]
+    require(fs.get("target") == str(ROOT) and fs.get("source") == source
+            and fs.get("fstype") == "cifs"
+            and "ro" in fs.get("vfs-options", "").split(","), "QNAP_MOUNT_GUARD")
     route = subprocess.check_output(["ip", "-4", "route", "get", address], text=True)
     require(f"dev {interface} " in route, "VPN_ROUTE_GUARD")
 
