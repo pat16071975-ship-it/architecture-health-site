@@ -23,7 +23,7 @@ EXPECTED={
 'book_formula.py':'42402c108d7842c40f027ef4f09b84d250fb835c651cf774603d46170d4237d7',
 'payment_schedule.py':'c178fe4ab298bb398304b5666fd7e5692af5b560a1b65e89bfcfb2c48a9a20ec',
 'unified_bookkeeping.py':'5fd8041552e56038ef75d6cc49012d01e13bbbc50c69c2f73e08471bdff078db'}
-OPU_SHA='bf93a553ef1b3e86e987a3060c36aae8a97269fe70507d8efa0b6768b7678c1f'
+OPU_SHA='7e0fb6a16467de0be527f6e093c88073ac0502fbd6e3ae2603625a05ac32ace1'
 OPU_ID_SHA='a163413bbf9995011ecf74a0e9246ec61399a9b28a5126aab25ad7269bbf1435'
 ACTOR='owner-20261225-finance-reconcile-r3'
 ORDINARY={'rent','utilities','med','it','repair','supplies','training','professional','marketing'}
@@ -94,29 +94,71 @@ def load_opu_snapshot():
     enc=os.environ.get('AZ_OPU_SNAPSHOT_Z64','')
     require(0<len(enc)<12000,'OPU_SNAPSHOT_MISSING')
     b=zlib.decompress(base64.b64decode(enc,validate=True));require(len(b)<30000 and digest(b)==OPU_SHA,'OPU_SOURCE_CHECKSUM')
-    p=json.loads(b);require(digest(p['source_id'].encode())==OPU_ID_SHA and p['months']==NEW and p['cols']==[38,41,43] and p['asof']=='2026-12-25','OPU_SOURCE_IDENTITY')
+    p=json.loads(b);require(digest(p['source_id'].encode())==OPU_ID_SHA and p['months']==MONTHS[7:11] and p['cols']==[35,38,41,43] and p['asof']=='2026-12-25','OPU_SOURCE_IDENTITY')
     return p
 
 def opu_projection(econ,p):
     rows={}
     for n,label,*vals in p['rows']:
-        require(n not in rows and len(vals)==3 and isinstance(label,str),'OPU_SOURCE_ROW')
+        require(n not in rows and len(vals)==len(p['months']) and isinstance(label,str),'OPU_SOURCE_ROW')
         require(all(v is None or v=='' or isinstance(v,(int,float)) and not isinstance(v,bool) for v in vals),'OPU_SOURCE_NONNUMERIC')
         rows[n]={4:label,**dict(zip(p['cols'],vals))}
     for n in (40,88,139,142,143,158,159,214,223):
         require(n in rows and all(rows[n].get(c) not in (None,'') for c in p['cols']),'OPU_REQUIRED_SOURCE_VALUE')
     original_period,original_cols=econ.PERIOD,econ.OPU_COLS
     try:
-        econ.PERIOD=NEW;econ.OPU_COLS=p['cols']
+        econ.PERIOD=p['months'];econ.OPU_COLS=p['cols']
         opu=econ._parse_opu(econ._Sheet(rows,max(rows)))
         ident=econ._ident_revenue()
     finally:econ.PERIOD=original_period;econ.OPU_COLS=original_cols
-    for m in NEW:
+    for m in p['months']:
         require(opu['revenue_net'][m]>0 and opu['direct_expenses'][m]>0 and opu['indirect_expenses'][m]>0,'OPU_EMPTY_CLOSED_PERIOD')
         require(econ._close(sum(x['months'][m] for x in opu['expense_lines']),opu['direct_expenses'][m]+opu['indirect_expenses'][m]),'OPU_EXPENSE_CONTROL')
     return opu,ident
 
 def rowkey(x):return (x['section'],x['normalized_name'],x['category'])
+
+def subset_snapshot(snapshot,months):
+    ii=[snapshot['months'].index(m) for m in months]
+    return {**snapshot,'months':months,'cols':[snapshot['cols'][i] for i in ii],
+            'rows':[[n,label,*[v[i] for i in ii]] for n,label,*v in snapshot['rows']]}
+
+def correct_aug(data,aug,econ):
+    """Replace only the closed August source breakdown, using the existing parser."""
+    m='2026-08';out=deepcopy(data);old=out['opu'];period=list(old['revenue_net'])
+    require(m in period,'AUGUST_MISSING')
+    # The source-revenue control uses its original IDENT comparison. Do not
+    # change its historical source or silently substitute another revenue series.
+    require(cents(old['revenue_net'][m])==cents(aug['revenue_net'][m]),'AUGUST_REVENUE_MISMATCH')
+    for k,v in aug.items():
+        if isinstance(v,dict):old[k][m]=v[m]
+    by={rowkey(x):x for x in aug['expense_lines']};idx={rowkey(x):x for x in old['expense_lines']}
+    require(len(by)==len(aug['expense_lines']) and len(idx)==len(old['expense_lines']),'AUGUST_DUPLICATE_LINE')
+    for key,line in idx.items():
+        n=by[key]['months'][m] if key in by else 0.0
+        if line['months'][m]!=n:
+            line['months'][m]=n;line['total']=sum(line['months'].values())
+    for key,line in by.items():
+        if key not in idx:
+            row=deepcopy(line);row['months']={mm:row['months'][m] if mm==m else 0.0 for mm in period};old['expense_lines'].append(row)
+    if [x for x in old['expense_entries'] if x['month']==m]!=aug['expense_entries']:
+        old['expense_entries']=[x for x in old['expense_entries'] if x['month']!=m]+deepcopy(aug['expense_entries'])
+    norm=sum(x['months'][m] for x in old['expense_lines']);v=old['direct_expenses'][m]+old['indirect_expenses'][m]
+    require(econ._close(norm,v),'AUGUST_EXPENSE_CONTROL')
+    out['control']['expense_month_reconcile'][m]={'normalized':norm,'source':v,'difference':norm-v,'ok':True}
+    # These legacy summary fields cover the original stored period; update only
+    # their August component, without redefining their financial aggregation.
+    for field,key in (('materials_jan_jun','materials'),('assistants_jan_jun','assistant_salary')):
+        if field in out['control'] and old[key][m]!=data['opu'][key][m]:
+            out['control'][field]+=old[key][m]-data['opu'][key][m]
+    for k,v in data['opu'].items():
+        if isinstance(v,dict):require(all(old[k][mm]==a for mm,a in v.items() if mm!=m),'AUGUST_OUTSIDE_SCOPE')
+    require([x for x in old['expense_entries'] if x['month']!=m]==[x for x in data['opu']['expense_entries'] if x['month']!=m],'AUGUST_OUTSIDE_ENTRIES')
+    for line in data['opu']['expense_lines']:
+        other=next(x for x in old['expense_lines'] if rowkey(x)==rowkey(line))
+        require(all(other['months'][mm]==a for mm,a in line['months'].items() if mm!=m),'AUGUST_OUTSIDE_LINE')
+    require(out['payroll']==data['payroll'],'AUGUST_PAYROLL_CHANGED')
+    return out
 
 def extend_opu(data,extra,ident,econ):
     out=deepcopy(data);old=out['opu']
@@ -159,7 +201,7 @@ def extend_opu(data,extra,ident,econ):
         norm=sum(x['months'][m] for x in old['expense_lines']);v=old['direct_expenses'][m]+old['indirect_expenses'][m]
         require(econ._close(norm,v),'OPU_MERGED_EXPENSE_CONTROL')
         out['control']['expense_month_reconcile'][m]={'normalized':norm,'source':v,'difference':norm-v,'ok':True}
-    out['opu_supplement']={'source_id_sha256':OPU_ID_SHA,'source_sheet':'ОПУ','source_sha256':OPU_SHA,'asof':'2026-12-25','period':NEW,'previous_periods_unchanged':True,'december':'SOURCE_INCOMPLETE'}
+    out['opu_supplement']={'source_id_sha256':OPU_ID_SHA,'source_sheet':'ОПУ','source_sha256':OPU_SHA,'asof':'2026-12-25','period':MONTHS[7:11],'jan_jul_unchanged':True,'december':'SOURCE_INCOMPLETE'}
     # Preserve the old OPU identity of every existing value & every old entry.
     for k,v in data['opu'].items():
         if isinstance(v,dict):require(all(old[k][m]==a for m,a in v.items()),'OPU_HISTORICAL_VALUE_CHANGED')
@@ -480,16 +522,15 @@ def prepare_opu(econ,pr,fot):
     snapshot=load_opu_snapshot();raw=econ.DATA_PATH.read_bytes();data=json.loads(raw)
     require(data['control']['status']=='OK','OPU_BASE_CONTROL')
     econ._validate_payload(data)
-    # Verify August against the current accountant Google values; no rewrite.
-    aug={'revenue_net':778297000,'direct_expenses':146581428,'indirect_expenses':306798704,
-         'assistant_salary':33150900,'operating_profit':68478508,'net_profit':2205805}
-    require(all(cents(data['opu'][k]['2026-08'])==v for k,v in aug.items()),'AUGUST_SOURCE_MISMATCH')
-    extra,ident=opu_projection(econ,snapshot)
+    august,_=opu_projection(econ,subset_snapshot(snapshot,['2026-08']))
+    extra,ident=opu_projection(econ,subset_snapshot(snapshot,NEW))
+    corrected=correct_aug(data,august,econ)
+    require(correct_aug(corrected,august,econ)==corrected,'AUGUST_REPLAY_CHANGED')
     if data.get('opu_period'):
         require(data['opu_period']==MONTHS[:11] and data['period']==MONTHS[:8],'UNEXPECTED_OPU_PERIOD')
-        out=extend_opu(data,extra,ident,econ)
+        out=extend_opu(corrected,extra,ident,econ)
     else:
-        out=extend_opu(data,extra,ident,econ)
+        out=extend_opu(corrected,extra,ident,econ)
         # Keep the canonical stored payroll scope byte-semantically unchanged.
         # Expose the OPU scope only *after* the existing payroll projection.
         out['opu_period']=out['period']
@@ -542,7 +583,7 @@ def apply_opu(econ,pr,fot,preflight):
     raw,data,out,extra,ident=prepare_opu(econ,pr,fot)
     baseline=verify_opu_projection(econ,pr,fot,data,out,simulate=preflight)
     if preflight:
-        emit('OPU_R3_PREFLIGHT',{'status':'PASS','august_matches':True,'new_months':NEW,'payroll_and_january_unchanged':True,
+        emit('OPU_R3_PREFLIGHT',{'status':'PASS','august_reconciled':True,'new_months':NEW,'payroll_and_january_unchanged':True,
              'accountant_source_rechecked':'2026-12-25','december':'SOURCE_OPEN_MISSING','no_writes':True})
         return
     if data!=out:
@@ -561,11 +602,12 @@ def apply_opu(econ,pr,fot,preflight):
             if path.read_bytes()==new:atomic(path,raw,meta)
             raise
         emit('OPU_BACKUP',backup)
+    emit('OPU_AUGUST_SOURCE',{'before':{k:cents(v['2026-08']) for k,v in data['opu'].items() if isinstance(v,dict)},'after':{k:cents(v['2026-08']) for k,v in out['opu'].items() if isinstance(v,dict)},'expense_breakdown_reconciled':True})
     for m in NEW:
         emit('OPU_MONTH',{'month':m,'revenue_net_kopecks':cents(extra['revenue_net'][m]),
                           'expenses_kopecks':cents(extra['direct_expenses'][m]+extra['indirect_expenses'][m]),
                           'net_profit_kopecks':cents(extra['net_profit'][m]),'ident_revenue_kopecks':cents(ident.get(m))})
-    emit('OPU_R3',{'status':'APPLIED' if data!=out else 'ALREADY_APPLIED','months':NEW,'august_unchanged':True,'historical_unchanged':True,'payroll_projection_identical':True,'december':'OPEN'})
+    emit('OPU_R3',{'status':'APPLIED' if data!=out else 'ALREADY_APPLIED','months':NEW,'august_reconciled':True,'jan_jul_unchanged':True,'payroll_projection_identical':True,'december':'OPEN'})
 
 def runtime_check():
     require(os.uname().nodename.split('.')[0]=='vdska' and Path.cwd()==ROOT,'WRONG_RUNTIME')
